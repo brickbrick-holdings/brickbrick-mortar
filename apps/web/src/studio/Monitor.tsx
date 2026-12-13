@@ -8,7 +8,9 @@ import {
   type Asset,
   type Project,
 } from "./model";
-import { ui, useUI, useProject, seek, edit } from "./session";
+import { dimensions, playable } from "./edits";
+import { VU, Grades, channelStrip } from "./Signal";
+import { ipc, error, ui, useUI, useProject, seek, edit } from "./session";
 let audio: AudioContext | undefined;
 export function play(direction = 1) {
   if (!audio) audio = new AudioContext();
@@ -36,6 +38,7 @@ type Source = {
   gain?: GainNode;
   node?: MediaElementAudioSourceNode;
   url: string;
+  strip?: ReturnType<typeof channelStrip>;
 };
 export function Monitor() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -64,12 +67,42 @@ export function Monitor() {
     let last = performance.now(),
       carry = 0,
       raf = 0;
-    const source = (id: string, a: Asset, audioOnly: boolean) => {
-      const url = useUI.getState().paths[a.id]?.proxy;
+    const reversed = new Map<string, string>();
+    const source = (
+      id: string,
+      a: Asset,
+      audioOnly: boolean,
+      c: import("./model").Clip,
+      fps: number,
+    ) => {
+      let url = useUI.getState().paths[a.id]?.proxy;
+      if (c.reverse && a.kind !== "image") {
+        const k = [a.id, c.sourceIn, c.duration, c.speed, fps, audioOnly].join(
+          "/",
+        );
+        if (!reversed.has(k)) {
+          reversed.set(k, "");
+          ipc<string>("reverse_media", {
+            id: a.id,
+            start: c.sourceIn,
+            duration: (c.duration * c.speed) / fps,
+            audio: audioOnly,
+          })
+            .then((path) => {
+              reversed.set(k, window.__TAURI__.core.convertFileSrc(path));
+              previous = null;
+            })
+            .catch(error);
+        }
+        url = reversed.get(k) || "";
+      }
       if (!url) return;
       let v = cache.get(id);
       if (v?.url === url) return v;
       if (v?.el instanceof HTMLMediaElement) v.el.pause();
+      v?.strip?.disconnect();
+      v?.node?.disconnect();
+      v?.gain?.disconnect();
       let el: Source["el"];
       if (a.kind === "image") el = new Image();
       else {
@@ -85,7 +118,7 @@ export function Monitor() {
       return v;
     };
     function draw(now: number) {
-      const p = useProject.getState().project,
+      const p = playable(useProject.getState().project),
         st = useUI.getState(),
         total = end(p);
       if (st.playing) {
@@ -103,8 +136,10 @@ export function Monitor() {
       last = now;
       const { frame, playing, shuttle } = useUI.getState(),
         f = Math.min(frame, Math.max(0, total - 1)),
-        w = p.aspect === "16:9" ? 1280 : 720,
-        h = p.aspect === "9:16" ? 1280 : 720;
+        [pw, ph] = dimensions(p),
+        factor = Math.min(1, 1280 / Math.max(pw, ph)),
+        w = Math.max(1, Math.round(pw * factor)),
+        h = Math.max(1, Math.round(ph * factor));
       if (
         !playing &&
         !waiting &&
@@ -138,16 +173,18 @@ export function Monitor() {
           .sort((x, y) => x.c.start - y.c.start);
         if (!sound) ctx.clearRect(0, 0, w, h);
         for (const { c, s } of layers) {
-          if (!s) continue;
+          if (!s || c.disabled) continue;
           const a = p.assets.find((a) => a.id === c.assetId);
           let drawable: CanvasImageSource | undefined;
           if (a) {
-            const src = source(c.id, a, sound);
+            const src = source(c.id, a, sound, c, p.fps);
             if (!src) continue;
             alive.add(c.id);
             const el = src.el;
             if (el instanceof HTMLMediaElement) {
-              const offset = c.sourceIn + (s.local * c.speed) / p.fps,
+              el.preservesPitch = c.maintainPitch;
+              const offset =
+                  (c.reverse ? 0 : c.sourceIn) + (s.local * c.speed) / p.fps,
                 rate = c.speed * s.rate;
               el.playbackRate = Math.max(0.0625, rate);
               if (
@@ -167,9 +204,9 @@ export function Monitor() {
                 if (!src.node) {
                   src.gain = audio.createGain();
                   src.node = audio.createMediaElementSource(el);
-                  src.node.connect(src.gain);
-                  src.gain.connect(audio.destination);
+                  src.strip = channelStrip(audio, src.node, src.gain);
                 }
+                src.strip!.set(c);
                 const level = (n: number) => {
                   const x = sample(p, c, n);
                   if (!x) return 0;
@@ -217,6 +254,19 @@ export function Monitor() {
             ctx.clip();
           } else if (s.effect === "slideleft")
             x += (s.incoming ? 1 - s.mix : -s.mix) * w;
+          if (
+            drawable &&
+            (c.exposure ||
+              c.contrast !== 1 ||
+              c.saturation !== 1 ||
+              c.temperature)
+          ) {
+            ctx.filter =
+              (ctx.filter === "none" ? "" : ctx.filter + " ") +
+              "url(#grade-" +
+              c.id +
+              ")";
+          }
           ctx.globalAlpha = alpha;
           let ww = 0,
             hh = 0;
@@ -260,6 +310,7 @@ export function Monitor() {
         )
           src.el.pause();
         if (!p.tracks.some((t) => t.clips.some((c) => c.id === id))) {
+          src.strip?.disconnect();
           src.node?.disconnect();
           src.gain?.disconnect();
           cache.delete(id);
@@ -273,6 +324,7 @@ export function Monitor() {
       for (const src of cache.values()) {
         if (src.el instanceof HTMLMediaElement) src.el.pause();
         src.gain?.disconnect();
+        src.strip?.disconnect();
         src.node?.disconnect();
       }
     };
@@ -286,6 +338,11 @@ export function Monitor() {
   };
   return (
     <section className="screen">
+      <Grades
+        clips={playable(project)
+          .tracks.filter((t) => t.kind === "visual")
+          .flatMap((t) => t.clips)}
+      />
       <div className="monitor-head">
         <strong>Program</strong>
         <span>{project.fps} FPS</span>
@@ -294,7 +351,7 @@ export function Monitor() {
         <canvas
           aria-label="Program preview"
           ref={canvas}
-          style={{ aspectRatio: project.aspect.replace(":", "/") }}
+          style={{ aspectRatio: dimensions(project).join(" / ") }}
           onPointerDown={(e) => {
             const pt = pos(e),
               w = e.currentTarget.width,
@@ -349,6 +406,7 @@ export function Monitor() {
         />
       </div>
       <div className="transport3">
+        <VU />
         <span>
           {time(s.frame, project.fps)}{" "}
           <small>/ {time(end(project), project.fps)}</small>
@@ -387,7 +445,13 @@ export function Monitor() {
             })
           }
         >
-          {["16:9", "9:16", "1:1"].map((n) => (
+          {[
+            "16:9",
+            "9:16",
+            "4:3",
+            "1:1",
+            ...(project.aspect === "custom" ? ["custom"] : []),
+          ].map((n) => (
             <option key={n}>{n}</option>
           ))}
         </select>

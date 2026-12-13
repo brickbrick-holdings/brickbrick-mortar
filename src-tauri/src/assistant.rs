@@ -14,13 +14,19 @@ use windows_sys::Win32::{
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub provider: String,
+    pub managed: bool,
+    #[serde(default = "dynamic_budget")]
+    pub thinking_budget: i32,
     pub model: String,
     pub local_url: String,
     pub speech: String,
     pub vision_model: String,
     pub keys: BTreeMap<String, String>,
 }
-fn protect(bytes: &[u8], encrypt: bool) -> R<Vec<u8>> {
+fn dynamic_budget() -> i32 {
+    -1
+}
+pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> R<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len() as u32,
         pbData: bytes.as_ptr() as *mut u8,
@@ -47,6 +53,8 @@ impl Settings {
         if !path.exists() {
             return Ok(Self {
                 provider: "builtin".into(),
+                managed: false,
+                thinking_budget: -1,
                 model: "".into(),
                 local_url: "http://127.0.0.1:1234/v1".into(),
                 speech: "whisper".into(),
@@ -57,18 +65,20 @@ impl Settings {
         serde_json::from_slice(&protect(&std::fs::read(path).map_err(msg)?, false)?).map_err(msg)
     }
     pub fn public(&self) -> Value {
-        json!({"provider":self.provider,"model":self.model,"localUrl":self.local_url,"speech":self.speech,"visionModel":self.vision_model,"configured":self.keys.keys().collect::<Vec<_>>()})
+        json!({"managed":self.managed,"thinkingBudget":self.thinking_budget,"provider":self.provider,"model":self.model,"localUrl":self.local_url,"speech":self.speech,"visionModel":self.vision_model,"configured":self.keys.keys().collect::<Vec<_>>()})
     }
     pub fn save(mut self, st: &Studio) -> R<Value> {
-        if ![
-            "builtin",
-            "openai",
-            "anthropic",
-            "deepseek",
-            "openrouter",
-            "local",
-        ]
-        .contains(&self.provider.as_str())
+        if !(-1..=32768).contains(&self.thinking_budget)
+            || ![
+                "builtin",
+                "gemini",
+                "openai",
+                "anthropic",
+                "deepseek",
+                "openrouter",
+                "local",
+            ]
+            .contains(&self.provider.as_str())
             || !["whisper", "deepgram"].contains(&self.speech.as_str())
         {
             return Err("Unknown provider".into());
@@ -136,11 +146,44 @@ async fn response(req: reqwest::RequestBuilder) -> R<Value> {
     }
     r.json().await.map_err(msg)
 }
-pub async fn reason(s: Settings, message: String, context: Value) -> R<Value> {
+pub async fn reason(root: &Path, s: Settings, message: String, context: Value) -> R<Value> {
     let system="Return only a JSON array of editing operations. Allowed objects: {op:'marker',frame:number,label:string}, {op:'title',frame:number,text:string}, {op:'split',id:string,frame:number}, {op:'delete',id:string}, {op:'aspect',aspect:'16:9'|'9:16'|'1:1'}, {op:'gain',id:string,db:number}. Frames are absolute sequence frames. Use supplied clip IDs and honor the selection. Do not invent transcript or visual evidence.";
     let payload = json!({"request":message,"timeline":context}).to_string();
     let agent = client()?;
-    let text = if s.provider == "anthropic" {
+    let prompt = format!("{system}\n{payload}");
+    let text = if s.managed {
+        crate::cloud::call(root,"reason",json!({"provider":s.provider,"model":s.model,"thinkingBudget":s.thinking_budget,"prompt":prompt})).await?.as_str().ok_or("Invalid cloud result")?.to_owned()
+    } else if s.provider == "gemini" {
+        if s.model.is_empty()
+            || !s
+                .model
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.')
+        {
+            return Err("Invalid Gemini model".into());
+        }
+        let mut config = json!({"responseMimeType":"application/json","maxOutputTokens":4096});
+        if s.model.starts_with("gemini-2.5") {
+            config["thinkingConfig"] = json!({"thinkingBudget":s.thinking_budget})
+        }
+        let v = response(
+            agent
+                .post(format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+                    s.model
+                ))
+                .header("x-goog-api-key", s.key("gemini")?)
+                .json(&json!({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":config})),
+        )
+        .await?;
+        v["candidates"][0]["content"]["parts"]
+            .as_array()
+            .ok_or("No Gemini response")?
+            .iter()
+            .filter(|p| p["thought"] != true)
+            .filter_map(|p| p["text"].as_str())
+            .collect::<String>()
+    } else if s.provider == "anthropic" {
         let v=response(agent.post("https://api.anthropic.com/v1/messages").header("x-api-key",s.key("anthropic")?).header("anthropic-version","2023-06-01").json(&json!({"model":s.model,"max_tokens":2000,"system":system,"messages":[{"role":"user","content":payload}]}))).await?;
         v["content"][0]["text"].as_str().unwrap_or("").to_string()
     } else {
@@ -170,8 +213,17 @@ pub async fn reason(s: Settings, message: String, context: Value) -> R<Value> {
     )
     .map_err(|_| "Provider did not return valid edit operations".into())
 }
-pub async fn speech(s: &Settings, data: Vec<u8>, mime: &str) -> R<Value> {
+pub async fn speech(root: &Path, s: &Settings, data: Vec<u8>, mime: &str) -> R<Value> {
     let agent = client()?;
+    if s.managed {
+        use base64::Engine;
+        return crate::cloud::call(
+            root,
+            "speech",
+            json!({"bytes":base64::engine::general_purpose::STANDARD.encode(data),"mime":mime}),
+        )
+        .await;
+    }
     if s.speech == "deepgram" {
         let v = response(
             agent
@@ -206,8 +258,11 @@ pub async fn speech(s: &Settings, data: Vec<u8>, mime: &str) -> R<Value> {
         Ok(v["words"].clone())
     }
 }
-pub async fn vision(s: &Settings, jpeg: Vec<u8>, question: &str) -> R<String> {
+pub async fn vision(root: &Path, s: &Settings, jpeg: Vec<u8>, question: &str) -> R<String> {
     use base64::Engine;
+    if s.managed {
+        return Ok(crate::cloud::call(root,"vision",json!({"image":base64::engine::general_purpose::STANDARD.encode(jpeg),"prompt":question,"model":s.vision_model})).await?.as_str().ok_or("No cloud response")?.into());
+    }
     if !s
         .vision_model
         .bytes()

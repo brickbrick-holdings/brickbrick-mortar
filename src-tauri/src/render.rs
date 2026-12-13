@@ -4,7 +4,7 @@ use crate::{
 };
 use std::{path::Path, process::Stdio};
 use tokio::io::{AsyncBufReadExt, BufReader};
-pub fn gain_expression(c: &Clip, fps: u32) -> String {
+pub fn gain_expression(c: &Clip, fps: f64) -> String {
     let mut value = c.keys.last().map_or("0".into(), |k| k.db.to_string());
     for pair in c.keys.windows(2).rev() {
         let (a, b) = (&pair[0], &pair[1]);
@@ -26,6 +26,19 @@ pub fn gain_expression(c: &Clip, fps: u32) -> String {
     }
     format!("pow(10,({}+{value})/20)", c.gain_db)
 }
+fn color_filters(c: &Clip) -> String {
+    if c.exposure == 0. && c.contrast == 1. && c.saturation == 1. && c.temperature == 0. {
+        return String::new();
+    }
+    let mult = 2f64.powf(c.exposure) * c.contrast;
+    let base = 127.5 * (1. - c.contrast);
+    let temp = 32. * c.temperature;
+    let s = c.saturation;
+    let a = (1. - s) * 0.2126;
+    let b = (1. - s) * 0.7152;
+    let d = (1. - s) * 0.0722;
+    format!("lutrgb=r='clip(val*{mult}+{},0,255)':g='clip(val*{mult}+{base},0,255)':b='clip(val*{mult}+{},0,255)',colorchannelmixer=rr={}:rg={b}:rb={d}:gr={a}:gg={}:gb={d}:br={a}:bg={b}:bb={},",base+temp,base-temp,a+s,b+s,d+s)
+}
 struct Graph {
     lines: Vec<String>,
     serial: usize,
@@ -38,7 +51,10 @@ impl Graph {
         format!("[{id}]")
     }
 }
-fn seconds(fr: i64, fps: u32) -> f64 {
+fn samples(fr: i64, fps: f64) -> i64 {
+    (fr as f64 * 48000. / fps).round() as i64
+}
+fn seconds(fr: i64, fps: f64) -> f64 {
     fr as f64 / fps as f64
 }
 // Borrow material from inside each neighbor. Keep the seam and total sequence length fixed.
@@ -48,7 +64,7 @@ fn handles(
     c: &Clip,
     incoming: i64,
     outgoing: i64,
-    fps: u32,
+    fps: f64,
     audio: bool,
 ) -> String {
     let pre = incoming - incoming / 2;
@@ -81,7 +97,7 @@ fn handles(
     for ((start, end, frames), branch) in ranges.into_iter().zip(branches) {
         let rate = (end - start) as f64 / frames as f64;
         let expr = if audio {
-            format!("{branch}atrim=start_sample={}:end_sample={},asetpts=PTS-STARTPTS,asetrate={},aresample=48000,apad,atrim=end_sample={}",start*48000/fps as i64,end*48000/fps as i64,(48000.*rate).round(),frames*48000/fps as i64)
+            format!("{branch}atrim=start_sample={}:end_sample={},asetpts=PTS-STARTPTS,asetrate={},aresample=48000,apad,atrim=end_sample={}",samples(start,fps),samples(end,fps),(48000.*rate).round(),samples(frames,fps))
         } else {
             format!("{branch}trim=start_frame={start}:end_frame={end},setpts=(PTS-STARTPTS)/{rate},fps={fps},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},setpts=PTS-STARTPTS")
         };
@@ -109,13 +125,21 @@ pub async fn render(
     if end == 0 {
         return Err("Add a clip before exporting".into());
     }
-    if ![240, 1080, 2160].contains(&height) {
+    if ![0, 240, 1080, 2160].contains(&height) {
         return Err("Unsupported export size".into());
     }
+    let native_size = height == 0;
+    let height = if native_size { 1080 } else { height };
     let big = ((height as f64 * 16. / 9. / 2.).round() as u32) * 2;
     let (w, h) = match p.aspect.as_str() {
         "16:9" => (big, height),
         "9:16" => (height, big),
+        "4:3" => (((height as f64 * 4. / 3. / 2.).round() as u32) * 2, height),
+        "custom" if native_size => (p.width, p.height),
+        "custom" => (
+            (((height as f64 * p.width as f64 / p.height as f64 / 2.).round() as u32) * 2).max(2),
+            height,
+        ),
         _ => (height, height),
     };
     let full = seconds(end, fps);
@@ -142,7 +166,7 @@ pub async fn render(
         let mut clips = track
             .clips
             .iter()
-            .filter(|c| captions || !c.caption)
+            .filter(|c| !c.disabled && (captions || !c.caption))
             .collect::<Vec<_>>();
         clips.sort_by_key(|c| c.start);
         let mut group = String::new();
@@ -177,7 +201,19 @@ pub async fn render(
                 let n = index;
                 index += 1;
                 if audio {
-                    let mut f=format!("[{n}:a:0]aresample=48000,aformat=channel_layouts=stereo,asetrate={},aresample=48000,asetpts=PTS-STARTPTS,asetnsamples=n=32:p=0,volume='{}':eval=frame",(48000.*c.speed).round(),gain_expression(c,fps));
+                    let (l, r) = match c.fill.as_str() {
+                        "leftFromRight" => ("c1", "c1"),
+                        "rightFromLeft" => ("c0", "c0"),
+                        "mono" => ("0.5*c0+0.5*c1", "0.5*c0+0.5*c1"),
+                        _ => ("c0", "c1"),
+                    };
+                    let rate = if c.maintain_pitch {
+                        format!("atempo={},atempo={}", c.speed.sqrt(), c.speed.sqrt())
+                    } else {
+                        format!("asetrate={},aresample=48000", (48000. * c.speed).round())
+                    };
+                    let rev = if c.reverse { "areverse," } else { "" };
+                    let mut f=format!("[{n}:a:0]atrim=duration={},aresample=48000,aformat=channel_layouts=stereo,{rev}{rate},pan=stereo|c0={l}|c1={r},pan=stereo|c0={}*c0|c1={}*c1,asetpts=PTS-STARTPTS,asetnsamples=n=32:p=0,volume='{}':eval=frame",dur*c.speed,1.-c.pan.max(0.),1.+c.pan.min(0.),gain_expression(c,fps));
                     if c.fade_in > 0 {
                         f.push_str(&format!(",afade=t=in:st=0:d={}", seconds(c.fade_in, fps)))
                     }
@@ -190,10 +226,12 @@ pub async fn render(
                     }
                     g.line(format!(
                         "{f},apad,atrim=end_sample={},asetpts=PTS-STARTPTS",
-                        c.duration * 48000 / fps as i64
+                        samples(c.duration, fps)
                     ))
                 } else {
-                    let raw=g.line(format!("[{n}:v:0]setpts=(PTS-STARTPTS)/{},fps={fps},scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=rgba,colorchannelmixer=aa={},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={}",c.speed,((w as f64*c.scale/2.).round() as u32).max(1)*2,((h as f64*c.scale/2.).round() as u32).max(1)*2,c.opacity,c.duration));
+                    let rev = if c.reverse && !still { "reverse," } else { "" };
+                    let grade = color_filters(c);
+                    let raw=g.line(format!("[{n}:v:0]trim=duration={span},{rev}setpts=(PTS-STARTPTS)/{},fps={fps},scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=rgba,{grade}colorchannelmixer=aa={},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={}",c.speed,((w as f64*c.scale/2.).round() as u32).max(1)*2,((h as f64*c.scale/2.).round() as u32).max(1)*2,c.opacity,c.duration,span=dur*c.speed));
                     let bg = g.line(format!(
                         "color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba"
                     ));
@@ -223,7 +261,7 @@ pub async fn render(
                 group = if audio {
                     g.line(format!(
                         "{group}{prepared}acrossfade=ns={}:c1=qsin:c2=qsin",
-                        t.duration * 48000 / fps as i64
+                        samples(t.duration, fps)
                     ))
                 } else {
                     {
@@ -246,7 +284,7 @@ pub async fn render(
                 if audio {
                     mix.push(g.line(format!(
                         "{group}adelay={}S:all=1",
-                        group_start * 48000 / fps as i64
+                        samples(group_start, fps)
                     )))
                 } else {
                     let start = seconds(group_start, fps);
@@ -277,7 +315,12 @@ pub async fn render(
             }
         ))
     };
-    let video = g.line(format!("{base}format=yuv420p"));
+    let pix = if w % 2 == 0 && h % 2 == 0 {
+        "yuv420p"
+    } else {
+        "yuv444p"
+    };
+    let video = g.line(format!("{base}format={pix}"));
     std::fs::write(wd.join("graph.txt"), g.lines.join(";\n")).map_err(msg)?;
     let ext = destination
         .extension()

@@ -39,6 +39,16 @@ export type Clip = {
   markers: Marker[];
   link: string | null;
   caption: boolean;
+  fill: "stereo" | "leftFromRight" | "rightFromLeft" | "mono";
+  pan: number;
+  maintainPitch: boolean;
+  reverse: boolean;
+  disabled: boolean;
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  compound?: { tracks: Track[]; transitions: Join[] };
 };
 export type Track = {
   id: string;
@@ -64,10 +74,15 @@ export type Join = {
   duration: number;
 };
 export type Project = {
-  version: 2;
+  version: 3;
+  schemaVersion: 4;
+  projectId: string;
+  width: number;
+  height: number;
+  legacy?: unknown;
   name: string;
-  fps: 30 | 60;
-  aspect: "16:9" | "9:16" | "1:1";
+  fps: number;
+  aspect: "16:9" | "9:16" | "1:1" | "4:3" | "custom";
   assets: Asset[];
   tracks: Track[];
   markers: Marker[];
@@ -83,7 +98,11 @@ export const track = (kind: Kind): Track => ({
   clips: [],
 });
 export const blank = (name = "Untitled sequence"): Project => ({
-  version: 2,
+  version: 3,
+  schemaVersion: 4,
+  projectId: uid(),
+  width: 1920,
+  height: 1080,
   name,
   fps: 30,
   aspect: "16:9",
@@ -99,7 +118,11 @@ export const end = (p: Project) =>
   );
 export const time = (f: number, fps: number) => {
   const n = Math.max(0, Math.floor(f));
-  return [Math.floor(n / fps / 60), Math.floor(n / fps) % 60, n % fps]
+  return [
+    Math.floor(n / fps / 60),
+    Math.floor(n / fps) % 60,
+    n - Math.floor(Math.floor(n / fps) * fps),
+  ]
     .map((v) => String(v).padStart(2, "0"))
     .join(":");
 };
@@ -125,6 +148,15 @@ export const clip = (name: string, start: number, duration: number): Clip => ({
   markers: [],
   link: null,
   caption: false,
+  fill: "stereo",
+  pan: 0,
+  maintainPitch: true,
+  reverse: false,
+  disabled: false,
+  exposure: 0,
+  contrast: 1,
+  saturation: 1,
+  temperature: 0,
 });
 export function locate(p: Project, id: string) {
   for (const t of p.tracks) {
@@ -163,7 +195,7 @@ export function insert(p: Project, a: Asset, at: number, tid?: string) {
     a.name,
     at,
     a.kind === "image"
-      ? p.fps * 4
+      ? Math.round(p.fps * 4)
       : Math.max(1, Math.floor(a.durationSec * p.fps + 0.0001)),
   );
   c.assetId = a.id;
@@ -193,7 +225,7 @@ export function title(
   at: number,
   text: string,
   caption = false,
-  duration = p.fps * 3,
+  duration = Math.round(p.fps * 3),
 ) {
   let t = p.tracks.filter((t) => t.kind === "visual").at(-1)!;
   if (
@@ -252,11 +284,27 @@ export function trim(
     const a = p.assets.find((a) => a.id === c.assetId);
     const src =
       c.sourceIn +
-      (edge === "in" && a?.kind !== "image" && a
-        ? (delta * c.speed) / p.fps
+      (a?.kind !== "image" && (a || c.compound)
+        ? ((c.reverse
+            ? edge === "out"
+              ? old - n
+              : 0
+            : edge === "in"
+              ? delta
+              : 0) *
+            c.speed) /
+          p.fps
         : 0);
     if (
       src < -0.00001 ||
+      (c.compound &&
+        Math.round(src * p.fps) + n >
+          Math.max(
+            0,
+            ...c.compound.tracks.flatMap((t) =>
+              t.clips.map((k) => k.start + k.duration),
+            ),
+          )) ||
       (a &&
         a.kind !== "image" &&
         src + (n * c.speed) / p.fps > a.durationSec + 0.0001)
@@ -304,7 +352,7 @@ export function split(p: Project, id: string, frame: number) {
       id: uid(),
       start: frame,
       duration: c.duration - d,
-      sourceIn: c.sourceIn + (d * c.speed) / p.fps,
+      sourceIn: c.sourceIn + (c.reverse ? 0 : d * c.speed) / p.fps,
       keys: c.keys
         .filter((k) => k.frame > d)
         .map((k) => ({ ...k, frame: k.frame - d })),
@@ -321,6 +369,7 @@ export function split(p: Project, id: string, frame: number) {
       c.keys.push({ frame: d - 1, db });
     }
     c.markers = c.markers.filter((m) => m.frame < d);
+    if (c.reverse) c.sourceIn += ((c.duration - d) * c.speed) / p.fps;
     c.duration = d;
     c.fadeOut = 0;
     c.fadeIn = Math.min(c.fadeIn, d);
@@ -398,8 +447,13 @@ export function clean(p: Project) {
   });
 }
 export function sample(p: Project, c: Clip, frame: number) {
-  const inc = p.transitions.find((t) => t.right === c.id),
-    out = p.transitions.find((t) => t.left === c.id);
+  if (c.disabled) return null;
+  const inc = p.transitions.find(
+      (t) => t.right === c.id && !locate(p, t.left)?.c.disabled,
+    ),
+    out = p.transitions.find(
+      (t) => t.left === c.id && !locate(p, t.right)?.c.disabled,
+    );
   const local = frame - c.start;
   const a = inc?.duration || 0,
     b = out?.duration || 0;
@@ -438,8 +492,45 @@ export function addMarker(p: Project, id: string | null, frame: number) {
   (hit ? hit.c.markers : p.markers).push(marker);
   return marker;
 }
+function legacyProjectId(v: any) {
+  const { migrationAssets, ...original } = v;
+  let hash = 0xcbf29ce484222325n;
+  for (const ch of JSON.stringify(original)) {
+    hash = BigInt.asUintN(
+      64,
+      (hash ^ BigInt(ch.codePointAt(0)!)) * 0x100000001b3n,
+    );
+  }
+  return "legacy-project-" + hash.toString(16);
+}
 export function migrate(v: any): Project {
-  if (v.version === 2) return v;
+  if (v.schemaVersion != null && v.schemaVersion !== 4)
+    throw Error("Unsupported project schema version");
+  if (v.version === 3) {
+    if (v.schemaVersion !== 4) throw Error("Missing schemaVersion 4");
+    return v;
+  }
+  if (v.version === 2) {
+    if (v.schemaVersion != null) throw Error("Inconsistent project version");
+    return {
+      ...v,
+      version: 3,
+      schemaVersion: 4,
+      projectId: legacyProjectId(v),
+      width: 1920,
+      height: 1080,
+      legacy: v,
+      tracks: v.tracks.map((t: Track) => ({
+        ...t,
+        clips: t.clips.map((c) => ({
+          ...clip(c.name, c.start, c.duration),
+          ...c,
+          maintainPitch: false,
+        })),
+      })),
+    };
+  }
+  if (v.version !== 1) throw Error("Unsupported project format");
   const p = blank(v.name);
   p.fps = v.fps;
   p.aspect = v.aspect;
@@ -506,6 +597,22 @@ export function migrate(v: any): Project {
   }
   for (const k of ["visual", "audio"] as const)
     if (!p.tracks.some((t) => t.kind === k)) p.tracks.push(track(k));
+  p.projectId = legacyProjectId(v);
+  const { migrationAssets, ...original } = v;
+  p.legacy = original;
   p.markers = v.markers.map((m: any) => ({ ...m, color: "#e2a74a" }));
+  // Use stable IDs for generated legacy layers and link groups.
+  const links = new Map<string, string>();
+  for (const [i, t] of p.tracks.entries()) {
+    t.id = "legacy-track-" + i;
+    for (const [j, c] of t.clips.entries()) {
+      c.id = "legacy-clip-" + i + "-" + j;
+      c.maintainPitch = false;
+      if (c.link) {
+        if (!links.has(c.link)) links.set(c.link, "legacy-link-" + links.size);
+        c.link = links.get(c.link)!;
+      }
+    }
+  }
   return p;
 }

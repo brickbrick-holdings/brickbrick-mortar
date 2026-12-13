@@ -22,10 +22,14 @@ while ([DateTime]::UtcNow -lt $deadline) {
   $combo = [MortarTestDialog]::GetDlgItem($dialog,1148)
   $field = if ($combo -ne [IntPtr]::Zero) { [MortarTestDialog]::FindWindowEx($combo,[IntPtr]::Zero,'Edit',$null) } else { [IntPtr]::Zero }
   if ($field -eq [IntPtr]::Zero) {
-   $candidate=$window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq 'Edit' -and ($_.Current.AutomationId -eq '1001' -or $_.Current.Name -like 'File name*') } | Select-Object -First 1
+   $candidate=$window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq 'Edit' -and ($_.Current.AutomationId -in @('1001','1148') -or $_.Current.Name -like 'File name*') } | Select-Object -First 1
    if ($candidate) { $field=[IntPtr]$candidate.Current.NativeWindowHandle }
   }
   $save=[MortarTestDialog]::GetDlgItem($dialog,1)
+  if ($save -eq [IntPtr]::Zero) {
+   $accept=$window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.ClassName -eq 'Button' -and $_.Current.AutomationId -eq '1'} | Select-Object -First 1
+   if ($accept) {$save=[IntPtr]$accept.Current.NativeWindowHandle}
+  }
   if ($field -ne [IntPtr]::Zero -and $save -ne [IntPtr]::Zero) {
    [void][MortarTestDialog]::SendMessage($field,12,[IntPtr]::Zero,$Destination)
    if (![MortarTestDialog]::PostMessage($save,245,[IntPtr]::Zero,[IntPtr]::Zero)) { throw "Filename entered but Save failed" }
@@ -34,4 +38,4 @@ while ([DateTime]::UtcNow -lt $deadline) {
  }
  Start-Sleep -Milliseconds 100
 }
-throw "Could not set the filename in Mortar's native Save As dialog."
+throw "Could not locate the filename field or accept button in Mortar's file dialog."

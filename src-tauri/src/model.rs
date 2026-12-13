@@ -50,6 +50,37 @@ pub struct Clip {
     pub link: Option<String>,
     #[serde(default)]
     pub caption: bool,
+    #[serde(default = "default_fill")]
+    pub fill: String,
+    #[serde(default)]
+    pub pan: f64,
+    #[serde(default)]
+    pub maintain_pitch: bool,
+    #[serde(default)]
+    pub reverse: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub exposure: f64,
+    #[serde(default = "one")]
+    pub contrast: f64,
+    #[serde(default = "one")]
+    pub saturation: f64,
+    #[serde(default)]
+    pub temperature: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compound: Option<Box<Compound>>,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Compound {
+    pub tracks: Vec<Track>,
+    pub transitions: Vec<Transition>,
+}
+fn one() -> f64 {
+    1.
+}
+fn default_fill() -> String {
+    "stereo".into()
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Track {
@@ -71,8 +102,19 @@ pub struct Transition {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Project {
     pub version: u32,
+    #[serde(default, rename = "projectId")]
+    pub project_id: Option<String>,
     pub name: String,
-    pub fps: u32,
+    pub fps: f64,
+    #[serde(default, rename = "schemaVersion")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy: Option<serde_json::Value>,
     pub aspect: String,
     pub assets: Vec<Asset>,
     pub tracks: Vec<Track>,
@@ -99,18 +141,29 @@ impl Project {
             .unwrap_or(0)
     }
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != 2
-            || ![30, 60].contains(&self.fps)
-            || !["16:9", "9:16", "1:1"].contains(&self.aspect.as_str())
+        self.validate_depth(0)
+    }
+    fn validate_depth(&self, depth: usize) -> Result<(), String> {
+        if depth > 16 {
+            return Err("Compound nesting exceeds 16 levels".into());
+        }
+        if !matches!(
+            (self.version, self.schema_version),
+            (2, None) | (3, Some(4))
+        ) || !(1.0..=240.0).contains(&self.fps)
+            || (self.aspect == "custom"
+                && (!(2..=8192).contains(&self.width) || !(2..=8192).contains(&self.height)))
+            || !["16:9", "9:16", "1:1", "4:3", "custom"].contains(&self.aspect.as_str())
             || self.name.trim().is_empty()
             || self.name.len() > 500
             || self.tracks.len() > 64
         {
             return Err("Unsupported project settings".into());
         }
-        if !["visual", "audio"]
-            .iter()
-            .all(|k| self.tracks.iter().any(|t| t.kind == *k))
+        if depth == 0
+            && !["visual", "audio"]
+                .iter()
+                .all(|k| self.tracks.iter().any(|t| t.kind == *k))
         {
             return Err("Keep at least one visual and one audio track".into());
         }
@@ -148,7 +201,14 @@ impl Project {
                     || !(0.0..=1.0).contains(&c.x)
                     || !(0.0..=1.0).contains(&c.y)
                     || !(8.0..=300.0).contains(&c.font_size)
-                    || !(-60.0..=12.0).contains(&c.gain_db)
+                    || !(-60.0..=24.0).contains(&c.gain_db)
+                    || !(-1.0..=1.0).contains(&c.pan)
+                    || !(-3.0..=3.0).contains(&c.exposure)
+                    || !(0.0..=3.0).contains(&c.contrast)
+                    || !(0.0..=3.0).contains(&c.saturation)
+                    || !(-1.0..=1.0).contains(&c.temperature)
+                    || !["stereo", "mono", "leftFromRight", "rightFromLeft"]
+                        .contains(&c.fill.as_str())
                     || !color(&c.color)
                     || c.source_in < 0.0
                     || c.fade_in < 0
@@ -174,6 +234,20 @@ impl Project {
                     {
                         return Err("Incompatible media or source range".into());
                     }
+                } else if let Some(group) = &c.compound {
+                    if t.kind != "visual" || c.text.is_some() || c.speed != 1. || c.reverse {
+                        return Err("Invalid compound".into());
+                    }
+                    let nested = Project {
+                        tracks: group.tracks.clone(),
+                        transitions: group.transitions.clone(),
+                        markers: vec![],
+                        ..self.clone()
+                    };
+                    nested.validate_depth(depth + 1)?;
+                    if (c.source_in * self.fps).round() as i64 + c.duration > nested.end() {
+                        return Err("Compound exceeds its content".into());
+                    }
                 } else if t.kind != "visual"
                     || c.text.as_ref().is_none_or(|s| s.chars().count() > 2000)
                 {
@@ -181,7 +255,7 @@ impl Project {
                 }
                 let mut last = -1;
                 for k in &c.keys {
-                    if k.frame <= last || k.frame >= c.duration || !(-60.0..=12.0).contains(&k.db) {
+                    if k.frame <= last || k.frame >= c.duration || !(-60.0..=24.0).contains(&k.db) {
                         return Err("Invalid gain keyframe".into());
                     }
                     last = k.frame

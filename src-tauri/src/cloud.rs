@@ -1,0 +1,176 @@
+use crate::{
+    assistant::protect,
+    media::{atomic, msg, Studio, R},
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tauri::State;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::Mutex,
+};
+const ORIGIN: &str = "https://mortar.brick-brick.org";
+static LOCK: Mutex<()> = Mutex::const_new(());
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Tokens {
+    access_token: String,
+    refresh_token: String,
+    #[serde(default)]
+    expires: u64,
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn secret() -> String {
+    let mut n = Vec::new();
+    n.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    n.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    URL_SAFE_NO_PAD.encode(n)
+}
+async fn request(path: &str, body: Option<Value>, token: Option<&str>) -> R<Value> {
+    let client = reqwest::Client::builder()
+        .min_tls_version(reqwest::tls::Version::TLS_1_3)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(150))
+        .build()
+        .map_err(msg)?;
+    let url = format!("{ORIGIN}/api/v1/{path}");
+    let mut req = if let Some(b) = body {
+        client.post(url).json(&b)
+    } else {
+        client.get(url)
+    };
+    if let Some(t) = token {
+        req = req.bearer_auth(t)
+    }
+    let res = req
+        .send()
+        .await
+        .map_err(|_| "Mortar Cloud is unavailable".to_string())?;
+    if res.status().as_u16() == 204 {
+        return Ok(Value::Null);
+    }
+    let status = res.status();
+    let v: Value = res
+        .json()
+        .await
+        .map_err(|_| "Invalid cloud response".to_string())?;
+    if !status.is_success() {
+        return Err(v["error"]
+            .as_str()
+            .unwrap_or("Cloud request failed")
+            .chars()
+            .take(250)
+            .collect());
+    }
+    Ok(v)
+}
+fn store(root: &Path, value: Value) -> R<Tokens> {
+    let mut t: Tokens = serde_json::from_value(value).map_err(msg)?;
+    t.expires = now() + 570;
+    atomic(
+        &root.join("cloud-session.bin"),
+        &protect(&serde_json::to_vec(&t).map_err(msg)?, true)?,
+    )?;
+    Ok(t)
+}
+fn load(root: &Path) -> R<Tokens> {
+    let b = std::fs::read(root.join("cloud-session.bin"))
+        .map_err(|_| "Sign in to Mortar Cloud first".to_string())?;
+    serde_json::from_slice(&protect(&b, false)?).map_err(msg)
+}
+async fn access(root: &Path) -> R<String> {
+    let _g = LOCK.lock().await;
+    let mut t = load(root)?;
+    if now() >= t.expires {
+        t = store(
+            root,
+            request(
+                "session/refresh",
+                Some(json!({"refreshToken":t.refresh_token})),
+                None,
+            )
+            .await?,
+        )?
+    }
+    Ok(t.access_token)
+}
+pub async fn call(root: &Path, kind: &str, body: Value) -> R<Value> {
+    let token = access(root).await?;
+    let mut value = request(&format!("ai/{kind}"), Some(body), Some(&token)).await?;
+    Ok(value["value"].take())
+}
+#[tauri::command]
+pub async fn cloud_balance(st: State<'_, Studio>) -> R<Value> {
+    let token = access(&st.root).await?;
+    request("balance", None, Some(&token)).await
+}
+#[tauri::command]
+pub async fn cloud_logout(st: State<'_, Studio>) -> R<()> {
+    let _g = LOCK.lock().await;
+    if st.root.join("cloud-session.bin").exists() {
+        let t = load(&st.root)?;
+        request(
+            "session/logout",
+            Some(json!({"refreshToken":t.refresh_token})),
+            None,
+        )
+        .await?;
+        std::fs::remove_file(st.root.join("cloud-session.bin")).map_err(msg)?
+    }
+    Ok(())
+}
+fn browse(url: &str) -> R<()> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(url).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if code as usize <= 32 {
+        return Err("Could not open the system browser".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn cloud_login(st: State<'_, Studio>) -> R<Value> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(msg)?;
+    let port = listener.local_addr().map_err(msg)?.port();
+    let verifier = secret();
+    let state = secret();
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    browse(&format!(
+        "{ORIGIN}/auth/desktop?port={port}&state={state}&challenge={challenge}"
+    ))?;
+    let code=tokio::time::timeout(Duration::from_secs(180),async{loop{let(mut stream,_)=listener.accept().await.map_err(msg)?;let mut buf=[0u8;4096];let mut n=0;while n<buf.len(){match tokio::time::timeout(Duration::from_secs(2),stream.read(&mut buf[n..])).await{Ok(Ok(k)) if k>0=>{n+=k;if buf[..n].windows(4).any(|s|s==b"\r\n\r\n"){break}},_=>break}}let raw=String::from_utf8_lossy(&buf[..n]);let target=raw.lines().next().and_then(|line|line.strip_prefix("GET ")).and_then(|line|line.split(' ').next()).unwrap_or("");let url=reqwest::Url::parse(&format!("http://127.0.0.1{target}"));if let Ok(u)=url{let args=u.query_pairs().collect::<std::collections::HashMap<_,_>>();if u.path()=="/callback"&&args.get("state").is_some_and(|v|v==state.as_str()){if let Some(c)=args.get("code").filter(|s|s.len()==43){let _=stream.write_all(b"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to Mortar to finish connecting.").await;return Ok::<String,String>(c.to_string())}}}let _=stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid callback").await;}}).await.map_err(|_|"Google sign-in timed out")??;
+    {
+        let _g = LOCK.lock().await;
+        store(
+            &st.root,
+            request(
+                "session/exchange",
+                Some(json!({"code":code,"verifier":verifier})),
+                None,
+            )
+            .await?,
+        )?;
+    }
+    cloud_balance(st).await
+}

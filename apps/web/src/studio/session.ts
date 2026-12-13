@@ -3,6 +3,7 @@ import { produce } from "immer";
 import { temporal } from "zundo";
 import {
   blank,
+  migrate,
   insert,
   title,
   track,
@@ -49,6 +50,7 @@ export const useUI = create(() => ({
   playing: false,
   shuttle: 1,
   selected: "",
+  multi: [] as string[],
   join: "",
   marker: "",
   tool: "move" as "move" | "razor",
@@ -61,7 +63,24 @@ export const useUI = create(() => ({
   snap: true,
   paths: {} as Record<string, { proxy: string; thumb: string }>,
 }));
-export const ui = useUI.setState;
+type UIState = ReturnType<typeof useUI.getState>;
+export const ui = (
+  update: Partial<UIState> | ((state: UIState) => Partial<UIState>),
+) => {
+  if (typeof update === "function") {
+    useUI.setState(update);
+    return;
+  }
+  useUI.setState(
+    "selected" in update && !("multi" in update)
+      ? { ...update, multi: [] }
+      : update,
+  );
+};
+export const selectedIds = () => {
+  const s = useUI.getState();
+  return Array.from(new Set([s.selected, ...s.multi].filter(Boolean)));
+};
 export const error = (e: unknown) =>
   ui({ status: String(e instanceof Error ? e.message : e) });
 export function edit(fn: (p: Project) => void) {
@@ -119,7 +138,7 @@ export async function start() {
     "load_project",
   );
   rev = data.revision;
-  let p = data.project;
+  let p = data.project ? migrate(data.project) : null;
   if (!p) {
     p = blank("Lunar field study");
     ui({ busy: "Preparing media tools and the example sequence…" });
@@ -141,9 +160,9 @@ export async function start() {
       color: "#e2a74a",
     });
   }
-  await paths(p.assets);
+  p = await resolveMedia(p);
   useProject.setState({ project: p });
-  written = data.project ? p : undefined;
+  written = data.project === p ? p : undefined;
   useProject.temporal.getState().clear();
   await flush();
   useProject.subscribe(() => {
@@ -191,4 +210,43 @@ export function seek(f: number) {
       Math.max(0, Math.round(f)),
     ),
   });
+}
+
+export async function resolveMedia(doc: Project) {
+  let p = doc;
+  for (const asset of doc.assets) {
+    try {
+      await paths([asset]);
+    } catch {
+      const replacement = await ipc<Asset>("relink_asset", { asset });
+      await paths([replacement]);
+      p = produce(p, (d) => {
+        d.assets[d.assets.findIndex((a) => a.id === asset.id)] = replacement;
+        const update = (tracks: Project["tracks"]) => {
+          for (const t of tracks)
+            for (const c of t.clips) {
+              if (c.assetId === asset.id) c.assetId = replacement.id;
+              if (c.compound) update(c.compound.tracks);
+            }
+        };
+        update(d.tracks);
+      });
+    }
+  }
+  return p;
+}
+export async function switchProject(doc: Project) {
+  await flush();
+  const project = await resolveMedia(migrate(doc));
+  useProject.setState({ project });
+  useProject.temporal.getState().clear();
+  ui({
+    frame: 0,
+    selected: "",
+    multi: [],
+    join: "",
+    marker: "",
+    playing: false,
+  });
+  await flush();
 }

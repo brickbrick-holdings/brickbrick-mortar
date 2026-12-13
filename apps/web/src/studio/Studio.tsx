@@ -1,3 +1,6 @@
+import { Projects, ProjectButton, rateList } from "./Projects";
+import { ClipMenu, clipShortcut } from "./ClipMenu";
+import { clone, conform, dimensions, playable } from "./edits";
 import { useEffect, useRef, useState } from "react";
 import {
   Film,
@@ -7,27 +10,21 @@ import {
   Captions,
   Plus,
   Search,
-  FolderOpen,
   Settings2,
   Sun,
   Moon,
   Download,
-  Link2Off,
   X,
 } from "lucide-react";
 import { libraryPointer } from "./Timeline";
 import mark from "../../../../src-tauri/icons/mark.svg";
 import {
-  blank,
   end,
   insert,
-  locate,
-  migrate,
   split,
   time,
   title,
   transitions,
-  type Clip,
   type Effect,
   type Project,
 } from "./model";
@@ -37,7 +34,6 @@ import {
   flush,
   importFiles,
   ipc,
-  paths,
   seek,
   start,
   ui,
@@ -46,6 +42,7 @@ import {
 } from "./session";
 import { Monitor, play, toggle } from "./Monitor";
 import { Timeline, dropPosition, markHere, removeSelected } from "./Timeline";
+import { Inspector } from "./Inspector";
 import { Keys, Assistant } from "./Assistant";
 const tabs = {
   Media: Film,
@@ -54,105 +51,6 @@ const tabs = {
   Transitions: Blend,
   Clip: SlidersHorizontal,
 };
-function Props() {
-  const p = useProject((s) => s.project),
-    id = useUI((s) => s.selected),
-    hit = locate(p, id);
-  if (!hit) return <p className="hint3">Select a clip on the timeline.</p>;
-  const { c, t } = hit;
-  const field = (v: Partial<Clip>) =>
-    edit((d) => {
-      const f = locate(d, id)!;
-      if (f.t.locked) throw Error("Unlock the track first");
-      Object.assign(f.c, v);
-    });
-  const slider = (
-    name: string,
-    key: "scale" | "opacity" | "x" | "y" | "gainDb" | "fontSize",
-    min: number,
-    max: number,
-    step: number,
-  ) => (
-    <label className="slider3">
-      {name}
-      <output>{Number(c[key].toFixed(2))}</output>
-      <input
-        aria-label={name}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={c[key]}
-        onChange={(e) => field({ [key]: +e.target.value })}
-      />
-    </label>
-  );
-  return (
-    <>
-      <h2>{c.name}</h2>
-      <small>
-        {time(c.start, p.fps)} / {time(c.start + c.duration, p.fps)}
-      </small>
-      <fieldset disabled={t.locked}>
-        {c.text !== null && (
-          <>
-            <label>
-              Layer text
-              <textarea
-                aria-label="Layer text"
-                maxLength={2000}
-                value={c.text}
-                onChange={(e) => field({ text: e.target.value.slice(0, 2000) })}
-              />
-            </label>
-            {slider("Size", "fontSize", 8, 300, 1)}
-            <label>
-              Color
-              <input
-                type="color"
-                value={c.color}
-                onChange={(e) => field({ color: e.target.value })}
-              />
-            </label>
-          </>
-        )}
-        {t.kind === "visual" ? (
-          <>
-            {slider("Scale", "scale", 0.05, 4, 0.01)}
-            {slider("Opacity", "opacity", 0, 1, 0.01)}
-            {slider("Horizontal position", "x", 0, 1, 0.01)}
-            {slider("Vertical position", "y", 0, 1, 0.01)}
-          </>
-        ) : (
-          <>
-            {slider("Gain (dB)", "gainDb", -60, 12, 0.1)}
-            <p className="hint3">
-              Ctrl-click the volume line to add a keyframe. Drag the upper
-              corners to fade.
-            </p>
-          </>
-        )}
-        {c.link && (
-          <button
-            onClick={() =>
-              edit((d) => {
-                for (const tr of d.tracks)
-                  for (const x of tr.clips)
-                    if (x.link === c.link) {
-                      if (tr.locked) throw Error("Unlock both linked tracks");
-                      x.link = null;
-                    }
-              })
-            }
-          >
-            <Link2Off />
-            Unlink audio and video
-          </button>
-        )}
-      </fieldset>
-    </>
-  );
-}
 function Library() {
   const p = useProject((s) => s.project),
     s = useUI(),
@@ -299,7 +197,7 @@ function Library() {
             </div>
           </>
         ) : s.panel === "Clip" ? (
-          <Props />
+          <Inspector />
         ) : s.panel === "Transitions" ? (
           <>
             <h2>Transitions</h2>
@@ -344,10 +242,13 @@ function Library() {
     </aside>
   );
 }
-function Export({ close }: { close: () => void }) {
-  const p = useProject((s) => s.project),
+function Export({ close, p }: { close: () => void; p: Project }) {
+  const [fps, Fps] = useState(p.fps),
+    [aspect, Aspect] = useState(p.aspect),
+    [width, W] = useState(dimensions(p)[0]),
+    [height, H] = useState(dimensions(p)[1]),
     ref = useRef<HTMLDialogElement>(null),
-    [size, S] = useState(1080),
+    [size, S] = useState(0),
     [format, F] = useState("mp4"),
     [cap, C] = useState(true),
     [normalize, N] = useState(false),
@@ -367,6 +268,18 @@ function Export({ close }: { close: () => void }) {
   async function render() {
     try {
       E("");
+      const out = clone(p);
+      conform(out, fps);
+      out.aspect = aspect;
+      out.width = width;
+      out.height = height;
+      if (
+        aspect === "custom" &&
+        ![width, height].every(
+          (n) => Number.isInteger(n) && n >= 2 && n <= 8192,
+        )
+      )
+        throw Error("Use a width and height between 2 and 8192");
       const path = await ipc<string | null>("choose_export", {
         name: p.name,
         format,
@@ -376,7 +289,7 @@ function Export({ close }: { close: () => void }) {
       ui({ busy: "Exporting sequence…", playing: false });
       await flush();
       await ipc("export_project", {
-        project: p,
+        project: playable(out),
         path,
         height: size,
         captions: cap,
@@ -413,10 +326,61 @@ function Export({ close }: { close: () => void }) {
         <label>
           Resolution
           <select value={size} onChange={(e) => S(+e.target.value)}>
+            <option value={0}>Project resolution</option>
             <option value={1080}>1080p</option>
             <option value={2160}>4K UHD</option>
           </select>
         </label>
+        <label>
+          Canvas
+          <select
+            value={aspect}
+            onChange={(e) => Aspect(e.target.value as Project["aspect"])}
+          >
+            {["16:9", "9:16", "1:1", "4:3", "custom"].map((a) => (
+              <option key={a} value={a}>
+                {a === "custom" ? "Custom resolution" : a}
+              </option>
+            ))}
+          </select>
+        </label>
+        {aspect === "custom" && (
+          <>
+            <label>
+              Width
+              <input
+                type="number"
+                min="2"
+                max="8192"
+                value={width || ""}
+                onChange={(e) => W(e.target.valueAsNumber)}
+              />
+            </label>
+            <label>
+              Height
+              <input
+                type="number"
+                min="2"
+                max="8192"
+                value={height || ""}
+                onChange={(e) => H(e.target.valueAsNumber)}
+              />
+            </label>
+          </>
+        )}
+        <label>
+          Export FPS
+          <input
+            type="number"
+            min="1"
+            max="240"
+            step="any"
+            list="mortar-frame-rates"
+            value={fps || ""}
+            onChange={(e) => Fps(e.target.valueAsNumber)}
+          />
+        </label>
+        {rateList}
         <label>
           Format
           <select value={format} onChange={(e) => F(e.target.value)}>
@@ -459,103 +423,21 @@ function Export({ close }: { close: () => void }) {
     </dialog>
   );
 }
-function Sequence({ close }: { close: () => void }) {
-  const p = useProject((s) => s.project),
-    ref = useRef<HTMLDialogElement>(null),
-    [name, N] = useState("Untitled sequence"),
-    [fps, F] = useState<30 | 60>(30),
-    [aspect, A] = useState<Project["aspect"]>("16:9"),
-    [err, E] = useState("");
-  useEffect(() => {
-    ref.current?.showModal();
-  }, []);
-  const replace = (p: Project) => {
-    useProject.setState({ project: p });
-    ui({ frame: 0, playing: false, selected: "", join: "", marker: "" });
-    close();
-  };
-  return (
-    <dialog ref={ref} className="modal3" onCancel={close}>
-      <header>
-        <h2>Sequence</h2>
-        <button aria-label="Close sequence" onClick={close}>
-          <X />
-        </button>
-      </header>
-      <button
-        onClick={() =>
-          void ipc("project_file", { save: p }).catch((e) => E(String(e)))
-        }
-      >
-        Save project file
-      </button>
-      <button
-        onClick={async () => {
-          try {
-            const raw = await ipc("project_file", { save: null });
-            if (raw) {
-              const doc = migrate(raw);
-              await paths(doc.assets);
-              replace(doc);
-            }
-          } catch (e) {
-            E(String(e));
-          }
-        }}
-      >
-        Open project file
-      </button>
-      <p>For a v0.2 library, open its project.json beside the assets folder.</p>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          const doc = blank(name.trim());
-          doc.fps = fps;
-          doc.aspect = aspect;
-          doc.assets = p.assets;
-          replace(doc);
-        }}
-      >
-        <label>
-          Name
-          <input
-            aria-label="New sequence name"
-            maxLength={120}
-            required
-            value={name}
-            onChange={(e) => N(e.target.value)}
-          />
-        </label>
-        <label>
-          Timebase
-          <select value={fps} onChange={(e) => F(+e.target.value as 30 | 60)}>
-            <option>30</option>
-            <option>60</option>
-          </select>
-        </label>
-        <label>
-          Canvas
-          <select
-            value={aspect}
-            onChange={(e) => A(e.target.value as Project["aspect"])}
-          >
-            {["16:9", "9:16", "1:1"].map((v) => (
-              <option key={v}>{v}</option>
-            ))}
-          </select>
-        </label>
-        <button className="primary">Create sequence</button>
-      </form>
-      {err && <p role="alert">{err}</p>}
-    </dialog>
-  );
-}
 export default function Studio() {
   const p = useProject((s) => s.project),
     s = useUI(),
     [modal, M] = useState(""),
+    [selection, Selection] = useState<Project | null>(null),
     [theme, H] = useState(localStorage.getItem("mortar-theme") || "dark"),
     started = useRef(false);
+  useEffect(() => {
+    const listener = (e: Event) => {
+      Selection((e as CustomEvent).detail);
+      M("export");
+    };
+    window.addEventListener("export-selection", listener);
+    return () => window.removeEventListener("export-selection", listener);
+  }, []);
   useEffect(() => {
     if (!started.current) {
       started.current = true;
@@ -616,6 +498,7 @@ export default function Studio() {
       if (
         !s.loaded ||
         modal ||
+        document.querySelector("dialog[open]") ||
         (e.target as HTMLElement)?.closest(
           "input,textarea,select,[contenteditable=true]",
         )
@@ -629,6 +512,7 @@ export default function Studio() {
         e.shiftKey ? h.redo() : h.undo();
         return;
       }
+      if (!e.altKey && clipShortcut(e)) return;
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       switch (key) {
         case "v":
@@ -703,29 +587,7 @@ export default function Studio() {
           <b>Mortar</b>
         </div>
         <i />
-        <button
-          title="Sequence files"
-          aria-label="Sequence files"
-          onClick={() => M("sequence")}
-        >
-          <FolderOpen />
-        </button>
-        <input
-          aria-label="Project title"
-          maxLength={120}
-          key={p.name}
-          defaultValue={p.name}
-          onBlur={(e) => {
-            const name = e.target.value.trim();
-            if (name)
-              edit((p) => {
-                p.name = name;
-              });
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-          }}
-        />
+        <ProjectButton name={p.name} open={() => M("sequence")} />
         <div className="spacer" />
         <button
           aria-label="Toggle theme"
@@ -736,7 +598,13 @@ export default function Studio() {
         <button aria-label="Settings" onClick={() => M("keys")}>
           <Settings2 />
         </button>
-        <button className="primary" onClick={() => M("export")}>
+        <button
+          className="primary"
+          onClick={() => {
+            Selection(null);
+            M("export");
+          }}
+        >
           <Download />
           Export
         </button>
@@ -747,6 +615,7 @@ export default function Studio() {
         <Assistant settings={() => M("keys")} />
       </div>
       <Timeline />
+      <ClipMenu />
       {(s.busy || s.status) && (
         <div className="toast3" role="status">
           {s.status || s.busy}
@@ -758,8 +627,8 @@ export default function Studio() {
         </div>
       )}
       {modal === "keys" && <Keys close={() => M("")} />}
-      {modal === "sequence" && <Sequence close={() => M("")} />}
-      {modal === "export" && <Export close={() => M("")} />}
+      {modal === "sequence" && <Projects close={() => M("")} />}
+      {modal === "export" && <Export p={selection || p} close={() => M("")} />}
     </main>
   );
 }

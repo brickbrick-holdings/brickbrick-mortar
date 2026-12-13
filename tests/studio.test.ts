@@ -1,3 +1,16 @@
+import {
+  fragment,
+  paste,
+  retime,
+  attributes,
+  compound,
+  expand,
+  playable,
+  dimensions,
+  conform,
+  removeClips,
+  linkClips,
+} from "../apps/web/src/studio/edits";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -143,7 +156,8 @@ test("previous projects migrate to editable linked media, labels, gains and visu
     tracks: [{ role: "video", clips: [legacy], locked: false, muted: false }],
     markers: [{ id: "cue", frame: 2, label: "Cue" }],
   });
-  assert.equal(p.version, 2);
+  assert.equal(p.version, 3);
+  assert.equal(p.schemaVersion, 4);
   assert.ok(p.tracks.find((t) => t.kind === "visual")?.clips[0].link);
   assert.equal(
     p.tracks.find((t) => t.kind === "audio")?.clips[0].assetId,
@@ -151,4 +165,106 @@ test("previous projects migrate to editable linked media, labels, gains and visu
   );
   assert.ok(Math.abs(p.tracks[0].clips[0].gainDb + 6.02) < 0.01);
   assert.equal(p.markers[0].label, "Cue");
+});
+
+test("paste attributes selectively across linked clips and scale speed, fades and markers", () => {
+  const { p, c, a } = setup();
+  const source = {
+    ...c,
+    scale: 1.5,
+    exposure: 1.4,
+    fill: "mono" as const,
+    pan: -0.75,
+    speed: 2,
+    reverse: true,
+    maintainPitch: true,
+  };
+  a.markers.push({ frame: 90, id: "cue", label: "Cue", color: "#ffaa00" });
+  attributes(p, source, [c.id, a.id], ["speed", "audio", "color"]);
+  assert.equal(c.scale, 1);
+  assert.equal(c.exposure, 1.4);
+  assert.equal(a.pan, -0.75);
+  assert.equal(a.fill, "mono");
+  assert.equal(c.duration, 60);
+  assert.equal(a.duration, 60);
+  assert.equal(a.markers[0].frame, 45);
+  assert.equal(c.reverse, true);
+  trim(p, c.id, "in", 12);
+  assert.equal(c.sourceIn, 0);
+  trim(p, c.id, "out", 48);
+  assert.equal(c.sourceIn, 0.8);
+});
+test("compound clips preserve linked content, trims, preview timing, nesting and expansion", () => {
+  const { p, c } = setup();
+  const wrapper = compound(p, [c.id]);
+  trim(p, wrapper, "in", 15);
+  trim(p, wrapper, "out", 100);
+  const outer = compound(p, [wrapper]);
+  const flat = playable(p);
+  const visible = flat.tracks
+    .flatMap((t) => t.clips)
+    .filter((c) => !c.disabled);
+  assert.equal(visible.length, 2);
+  for (const c of visible) {
+    assert.equal(c.start, 15);
+    assert.equal(c.duration, 85);
+    assert.equal(c.sourceIn, 0.5);
+    assert.ok(c.id.length <= 90);
+  }
+  const back = expand(p, outer);
+  const parts = expand(p, back[0]).map((id) => locate(p, id)!.c);
+  assert.equal(parts.length, 2);
+  assert.ok(parts[0].link && parts[0].link === parts[1].link);
+  assert.throws(() => trim(p, parts[0].id, "out", 160));
+});
+test("copy, duplicate, unlink, link and ripple preserve originals and independent IDs", () => {
+  const { p, c } = setup();
+  const f = fragment(p, [c.id]);
+  const copy = paste(p, f, 120);
+  assert.equal(copy.length, 2);
+  const [x, y] = copy.map((id) => locate(p, id)!.c);
+  assert.ok(x.link === y.link && x.link !== c.link);
+  linkClips(p, [x.id]);
+  assert.equal(y.link, null);
+  linkClips(p, copy);
+  removeClips(p, [c.id], true);
+  assert.equal(x.start, 0);
+  assert.equal(y.start, 0);
+  assert.equal(locate(p, c.id), undefined);
+});
+test("v0.3 migration is deterministic and archives every source field", () => {
+  const { p } = setup();
+  const old = JSON.parse(JSON.stringify(p));
+  delete old.schemaVersion;
+  old.version = 2;
+  old.pluginMetadata = { opaque: 32 };
+  old.tracks.forEach((t: any) =>
+    t.clips.forEach((c: any) => {
+      delete c.fill;
+      delete c.maintainPitch;
+    }),
+  );
+  const copy = structuredClone(old);
+  const m = migrate(old);
+  assert.deepEqual(old, copy);
+  assert.deepEqual(migrate(old), m);
+  assert.deepEqual(m.legacy, copy);
+  assert.equal(m.tracks[0].clips[0].maintainPitch, false);
+  assert.equal(m.tracks[0].clips[0].fill, "stereo");
+  assert.throws(() => migrate({ ...old, schemaVersion: 5 }));
+});
+test("4:3, arbitrary canvas and decimal frame rates preserve source boundaries", () => {
+  const { p, c, a } = setup();
+  p.aspect = "4:3";
+  assert.deepEqual(dimensions(p), [1440, 1080]);
+  p.aspect = "custom";
+  p.width = 803;
+  p.height = 601;
+  assert.deepEqual(dimensions(p), [803, 601]);
+  a.keys.push({ frame: 119, db: 6 });
+  conform(p, 23.976);
+  assert.equal(p.fps, 23.976);
+  assert.equal(c.duration, a.duration);
+  assert.ok(c.duration / p.fps <= 4.001);
+  assert.ok(a.keys[0].frame < a.duration);
 });

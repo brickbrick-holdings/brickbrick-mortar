@@ -1,0 +1,327 @@
+use crate::{
+    media::{self, atomic, msg, Studio, R},
+    model::{valid_id, Asset, Clip, Project},
+};
+use serde_json::{json, Value};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+use tauri::State;
+pub fn remember(st: &Studio, p: &Project) -> R<()> {
+    if let Some(id) = &p.project_id {
+        if !valid_id(id) {
+            return Err("Invalid project ID".into());
+        }
+        let folder = st.root.join("projects");
+        std::fs::create_dir_all(&folder).map_err(msg)?;
+        atomic(
+            &folder.join(format!("{id}.mortar")),
+            &serde_json::to_vec(p).map_err(msg)?,
+        )?
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn recent_projects(st: State<'_, Studio>) -> R<Vec<Value>> {
+    let dir = st.root.join("projects");
+    let mut rows = vec![];
+    if dir.is_dir() {
+        for entry in std::fs::read_dir(dir).map_err(msg)?.filter_map(Result::ok) {
+            let p = entry.path();
+            if p.extension().is_some_and(|x| x == "mortar") {
+                let v: Value =
+                    serde_json::from_slice(&std::fs::read(&p).map_err(msg)?).map_err(msg)?;
+                rows.push((
+                    entry.metadata().map_err(msg)?.modified().map_err(msg)?,
+                    json!({"id":v["projectId"],"name":v["name"]}),
+                ))
+            }
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(rows.into_iter().map(|v| v.1).collect())
+}
+#[tauri::command]
+pub async fn recent_project(st: State<'_, Studio>, id: String) -> R<Project> {
+    if !valid_id(&id) {
+        return Err("Invalid project ID".into());
+    }
+    let p: Project = serde_json::from_slice(
+        &std::fs::read(st.root.join("projects").join(format!("{id}.mortar"))).map_err(msg)?,
+    )
+    .map_err(msg)?;
+    p.validate()?;
+    Ok(p)
+}
+#[tauri::command]
+pub async fn relink_asset(st: State<'_, Studio>, asset: Asset) -> R<Asset> {
+    let path = rfd::AsyncFileDialog::new()
+        .set_title(format!("Missing media: locate {}", asset.name))
+        .pick_file()
+        .await
+        .ok_or("Missing media relink cancelled")?;
+    let mut a = media::ingest(&st, path.path()).await?;
+    if a.kind != asset.kind
+        || a.has_audio != asset.has_audio
+        || a.duration_sec + 0.001 < asset.duration_sec
+    {
+        return Err(
+            "Choose the original file or compatible media of at least the same length".into(),
+        );
+    }
+    a.name = asset.name;
+    Ok(a)
+}
+#[tauri::command]
+pub async fn portable_project(st: State<'_, Studio>, save: Option<Project>) -> R<Option<Project>> {
+    if let Some(p) = save {
+        let Some(path) = rfd::AsyncFileDialog::new()
+            .set_file_name("sequence.mortar.zip")
+            .add_filter("Mortar portable project", &["zip"])
+            .save_file()
+            .await
+        else {
+            return Ok(None);
+        };
+        pack(&st, &p, path.path())?;
+        return Ok(None);
+    }
+    let Some(path) = rfd::AsyncFileDialog::new()
+        .add_filter("Mortar portable project", &["zip"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    unpack(&st, path.path()).await.map(Some)
+}
+pub fn pack(st: &Studio, p: &Project, path: &Path) -> R<()> {
+    p.validate()?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing directory")?).map_err(msg)?;
+    {
+        let mut zip = zip::ZipWriter::new(file.as_file_mut());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .large_file(true);
+        zip.start_file("project.mortar", options).map_err(msg)?;
+        zip.write_all(&serde_json::to_vec(p).map_err(msg)?)
+            .map_err(msg)?;
+        let mut media = serde_json::Map::new();
+        for asset in &p.assets {
+            let src = st.source(&asset.id)?;
+            let ext = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .ok_or("Invalid original")?;
+            let name = format!("assets/{}/source.{ext}", asset.id);
+            media.insert(asset.id.clone(), json!(ext));
+            zip.start_file(name, options).map_err(msg)?;
+            std::io::copy(&mut std::fs::File::open(src).map_err(msg)?, &mut zip).map_err(msg)?;
+        }
+        zip.start_file("media.json", options).map_err(msg)?;
+        zip.write_all(&serde_json::to_vec(&media).map_err(msg)?)
+            .map_err(msg)?;
+        zip.finish().map_err(msg)?;
+    }
+    file.persist(path).map_err(msg)?;
+    Ok(())
+}
+pub async fn unpack(st: &Studio, path: &Path) -> R<Project> {
+    let tmp = tempfile::tempdir_in(&st.root).map_err(msg)?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).map_err(msg)?).map_err(msg)?;
+    let mut p: Project = {
+        let e = zip.by_name("project.mortar").map_err(msg)?;
+        serde_json::from_reader(e.take(64 << 20)).map_err(msg)?
+    };
+    p.validate()?;
+    let files: Value =
+        serde_json::from_reader(zip.by_name("media.json").map_err(msg)?.take(8 << 20))
+            .map_err(msg)?;
+    let mut map = std::collections::HashMap::new();
+    for a in &mut p.assets {
+        let ext = files[&a.id]
+            .as_str()
+            .ok_or("Missing media manifest entry")?;
+        if ![
+            "mp4", "mov", "mkv", "webm", "mp3", "wav", "ogg", "m4a", "flac", "jpg", "jpeg", "png",
+            "webp",
+        ]
+        .contains(&ext)
+        {
+            return Err("Unsupported archive format".into());
+        }
+        let source = tmp.path().join(format!("{}.{}", a.id, ext));
+        {
+            let mut entry = zip
+                .by_name(&format!("assets/{}/source.{ext}", a.id))
+                .map_err(msg)?;
+            if entry.compression() != zip::CompressionMethod::Stored {
+                return Err("Expected stored original media".into());
+            }
+            std::io::copy(
+                &mut entry,
+                &mut std::fs::File::create(&source).map_err(msg)?,
+            )
+            .map_err(msg)?;
+        }
+        let mut imported = media::ingest(st, &source).await?;
+        imported.name = a.name.clone();
+        map.insert(a.id.clone(), imported.id.clone());
+        *a = imported
+    }
+    fn remap(c: &mut Clip, map: &std::collections::HashMap<String, String>) {
+        if let Some(v) = &c.asset_id {
+            c.asset_id = map.get(v).cloned()
+        }
+        if let Some(comp) = &mut c.compound {
+            for t in &mut comp.tracks {
+                for c in &mut t.clips {
+                    remap(c, map)
+                }
+            }
+        }
+    }
+    for t in &mut p.tracks {
+        for c in &mut t.clips {
+            remap(c, &map)
+        }
+    }
+    p.project_id = Some(uuid::Uuid::new_v4().to_string());
+    p.validate()?;
+    Ok(p)
+}
+#[tauri::command]
+pub async fn reverse_media(
+    st: State<'_, Studio>,
+    app: tauri::AppHandle,
+    id: String,
+    start: f64,
+    duration: f64,
+    audio: bool,
+) -> R<PathBuf> {
+    use tauri::Manager;
+    if !start.is_finite()
+        || !duration.is_finite()
+        || start < 0.
+        || duration <= 0.
+        || duration > 86400.
+    {
+        return Err("Invalid reverse range".into());
+    }
+    let dir = st.dir(&id)?;
+    let dst = dir.join(format!(
+        "reverse-{:x}-{:x}-{}.{}",
+        start.to_bits(),
+        duration.to_bits(),
+        audio,
+        if audio { "m4a" } else { "mp4" }
+    ));
+    if !dst.exists() {
+        let ff = st.tools().await?.0;
+        let source = st.source(&id)?;
+        let temp = tempfile::Builder::new()
+            .suffix(if audio { ".m4a" } else { ".mp4" })
+            .tempfile_in(&dir)
+            .map_err(msg)?
+            .into_temp_path();
+        // Read the source backwards in short chunks so the reverse filter has bounded memory.
+        let parts = tempfile::tempdir_in(&dir).map_err(msg)?;
+        let mut left = duration;
+        let mut names = String::new();
+        let mut n = 0;
+        while left > 0.00001 {
+            let piece = left.min(8.);
+            left -= piece;
+            let name = format!("part{n}.{}", if audio { "m4a" } else { "mp4" });
+            let mut args = media::args(&[
+                "-v",
+                "error",
+                "-y",
+                "-ss",
+                &(start + left).to_string(),
+                "-t",
+                &piece.to_string(),
+                "-i",
+                source.to_str().ok_or("Invalid source")?,
+            ]);
+            if audio {
+                args.extend(media::args(&["-vn", "-af", "areverse", "-c:a", "alac"]))
+            } else {
+                args.extend(media::args(&["-an","-vf","scale=960:540:force_original_aspect_ratio=decrease:force_divisible_by=2,reverse","-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p"]))
+            }
+            args.push(parts.path().join(&name).to_string_lossy().into_owned());
+            media::output(&ff, &args).await?;
+            names.push_str(&format!("file '{name}'\n"));
+            n += 1
+        }
+        let list = parts.path().join("parts.txt");
+        std::fs::write(&list, names).map_err(msg)?;
+        let mut args = media::args(&[
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "1",
+            "-i",
+            list.to_str().unwrap(),
+        ]);
+        args.extend(if audio {
+            media::args(&["-c:a", "aac"])
+        } else {
+            media::args(&["-c:v", "copy"])
+        });
+        args.push(temp.to_string_lossy().into_owned());
+        media::output(&ff, &args).await?;
+        temp.persist(&dst).map_err(msg)?;
+    }
+    app.asset_protocol_scope().allow_file(&dst).map_err(msg)?;
+    Ok(dst)
+}
+
+#[tauri::command]
+pub async fn normal_gain(
+    st: State<'_, Studio>,
+    id: String,
+    start: f64,
+    duration: f64,
+    fill: String,
+    pan: f64,
+) -> R<f64> {
+    if !start.is_finite()
+        || !duration.is_finite()
+        || start < 0.
+        || duration <= 0.
+        || duration > 86400.
+        || !(-1.0..=1.0).contains(&pan)
+    {
+        return Err("Invalid audio range".into());
+    }
+    let (l, r) = match fill.as_str() {
+        "stereo" => ("c0", "c1"),
+        "mono" => ("0.5*c0+0.5*c1", "0.5*c0+0.5*c1"),
+        "leftFromRight" => ("c1", "c1"),
+        "rightFromLeft" => ("c0", "c0"),
+        _ => return Err("Invalid channel fill".into()),
+    };
+    let ff = st.tools().await?.0;
+    let out=media::cmd(&ff).args(["-hide_banner","-nostdin","-ss",&start.to_string(),"-t",&duration.to_string(),"-i"]).arg(st.source(&id)?).args(["-vn","-af",&format!("aformat=channel_layouts=stereo,pan=stereo|c0={l}|c1={r},pan=stereo|c0={}*c0|c1={}*c1,volumedetect",1.-pan.max(0.),1.+pan.min(0.)),"-f","null","-"]).output().await.map_err(msg)?;
+    if !out.status.success() {
+        return Err("Cannot measure selected audio".into());
+    }
+    let stats = String::from_utf8_lossy(&out.stderr);
+    let peak = stats
+        .lines()
+        .find_map(|l| {
+            l.split_once("max_volume:")
+                .and_then(|(_, v)| v.split_whitespace().next()?.parse::<f64>().ok())
+        })
+        .ok_or("No measurable audio")?;
+    if peak < -90. {
+        return Err("The clip is silent".into());
+    }
+    Ok((-1. - peak).clamp(-24., 24.))
+}

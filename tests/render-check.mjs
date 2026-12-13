@@ -224,11 +224,24 @@ export async function checkRender({ root, ff, probe, invoke, page }) {
     }
   }
   assert.ok((await page.evaluate(() => window.renderEvents)).includes(1));
+  await import("./render-upgrades.mjs").then((m) =>
+    m.checkUpgrades({
+      exec,
+      root,
+      ff,
+      probe,
+      invoke,
+      clip,
+      track,
+      pixel,
+      page,
+    }),
+  );
   const edited = await invoke("load_project");
   transitions[0].kind = "fade";
   await invoke("save_project", { revision: edited.revision, project });
   await page.reload();
-  await expect(page.getByLabel("Project title")).toHaveValue(
+  await expect(page.getByLabel("Project title")).toHaveText(
     "Render calibration",
   );
   const lane = page.locator('[data-lane="v1"]');
@@ -264,7 +277,7 @@ export async function checkRender({ root, ff, probe, invoke, page }) {
     project: edited.project,
   });
   await page.reload();
-  await expect(page.getByLabel("Project title")).toHaveValue(
+  await expect(page.getByLabel("Project title")).toHaveText(
     edited.project.name,
   );
   console.log(

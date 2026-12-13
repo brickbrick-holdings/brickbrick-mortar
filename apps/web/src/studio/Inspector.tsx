@@ -1,0 +1,242 @@
+import { useState } from "react";
+import { locate, type Clip } from "./model";
+import { retime, expand, linkClips } from "./edits";
+import { edit, error, ipc, ui, useProject, useUI } from "./session";
+export function Inspector() {
+  const p = useProject((s) => s.project),
+    id = useUI((s) => s.selected),
+    hit = locate(p, id),
+    [tab, T] = useState(""),
+    [busy, B] = useState(false);
+  if (!hit) return <p>Select a timeline clip.</p>;
+  const { c, t } = hit;
+  if (c.compound)
+    return (
+      <>
+        <h2>{c.name}</h2>
+        <button
+          onClick={() =>
+            edit((p) => {
+              const ids = expand(p, id);
+              ui({ selected: ids[0], multi: ids });
+            })
+          }
+        >
+          Expand compound clip
+        </button>
+      </>
+    );
+  const audio =
+    t.kind === "audio"
+      ? c
+      : p.tracks
+          .filter((t) => t.kind === "audio")
+          .flatMap((t) => t.clips)
+          .find((v) => c.link && v.link === c.link);
+  const tabs = [
+    ...(t.kind === "visual" ? ["Video"] : []),
+    ...(audio ? ["Audio"] : []),
+    ...(c.assetId ? ["Speed"] : []),
+    ...(t.kind === "visual" && c.assetId ? ["Color"] : []),
+  ];
+  const active = tabs.includes(tab) ? tab : tabs[0];
+  const target = active === "Audio" && audio ? audio : c;
+  const field = (k: keyof Clip, v: unknown) =>
+    edit((p) => {
+      const h = locate(p, target.id)!;
+      if (h.t.locked) throw Error("Unlock the track first");
+      Object.assign(h.c, { [k]: v });
+    });
+  const range = (
+    label: string,
+    k:
+      | "gainDb"
+      | "pan"
+      | "exposure"
+      | "contrast"
+      | "saturation"
+      | "temperature"
+      | "opacity"
+      | "x"
+      | "y"
+      | "scale"
+      | "fontSize",
+    min: number,
+    max: number,
+    step: number,
+  ) => (
+    <label className="slider3">
+      {label}
+      <output>
+        {k === "pan"
+          ? Math.round(target[k] * 100) + "%"
+          : Number(target[k].toFixed(2))}
+      </output>
+      <input
+        aria-label={label}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={target[k]}
+        onChange={(e) => field(k, +e.target.value)}
+      />
+    </label>
+  );
+  return (
+    <>
+      <h2>{c.name}</h2>
+      <div className="chips3 inspector-tabs">
+        {tabs.map((k) => (
+          <button aria-pressed={k === active} key={k} onClick={() => T(k)}>
+            {k}
+          </button>
+        ))}
+      </div>
+      <fieldset disabled={t.locked}>
+        {active === "Audio" ? (
+          <>
+            <label>
+              Fill channel
+              <select
+                aria-label="Fill channel"
+                value={target.fill}
+                onChange={(e) => field("fill", e.target.value)}
+              >
+                {Object.entries({
+                  stereo: "Stereo (Default)",
+                  leftFromRight: "Fill Left with Right",
+                  rightFromLeft: "Fill Right with Left",
+                  mono: "Mix to Mono",
+                }).map(([v, n]) => (
+                  <option value={v} key={v}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {range("Gain (dB)", "gainDb", -24, 24, 0.1)}
+            {range("Pan", "pan", -1, 1, 0.01)}
+            {(["fadeIn", "fadeOut"] as const).map((k) => (
+              <label key={k}>
+                {k === "fadeIn" ? "Fade in (s)" : "Fade out (s)"}
+                <input
+                  type="number"
+                  min={0}
+                  max={target.duration / p.fps}
+                  step={1 / p.fps}
+                  value={+(target[k] / p.fps).toFixed(3)}
+                  onChange={(e) =>
+                    field(
+                      k,
+                      Math.max(
+                        0,
+                        Math.min(
+                          target.duration,
+                          Math.round(+e.target.value * p.fps),
+                        ),
+                      ),
+                    )
+                  }
+                />
+              </label>
+            ))}
+            <button
+              disabled={busy}
+              onClick={async () => {
+                B(true);
+                try {
+                  const gain = await ipc<number>("normal_gain", {
+                    id: target.assetId,
+                    start: target.sourceIn,
+                    duration: (target.duration * target.speed) / p.fps,
+                    fill: target.fill,
+                    pan: target.pan,
+                  });
+                  field("gainDb", gain);
+                } catch (e) {
+                  error(e);
+                } finally {
+                  B(false);
+                }
+              }}
+            >
+              {busy ? "Measuring…" : "Normalize to -1 dBFS"}
+            </button>
+          </>
+        ) : active === "Speed" ? (
+          <>
+            <label>
+              Speed multiplier
+              <input
+                aria-label="Speed multiplier"
+                type="number"
+                min={0.25}
+                max={4}
+                step={0.05}
+                key={c.id + c.speed}
+                defaultValue={c.speed}
+                onBlur={(e) => {
+                  if (!edit((p) => retime(p, id, { speed: +e.target.value })))
+                    e.target.value = String(c.speed);
+                }}
+              />
+            </label>
+            {(["maintainPitch", "reverse"] as const).map((k) => (
+              <label className="check" key={k}>
+                <input
+                  type="checkbox"
+                  checked={c[k]}
+                  onChange={(e) =>
+                    edit((p) => retime(p, id, { [k]: e.target.checked }))
+                  }
+                />
+                {k === "reverse" ? "Reverse clip" : "Maintain pitch"}
+              </label>
+            ))}
+          </>
+        ) : active === "Color" ? (
+          <>
+            {range("Exposure (EV)", "exposure", -3, 3, 0.05)}
+            {range("Contrast", "contrast", 0, 3, 0.01)}
+            {range("Saturation", "saturation", 0, 3, 0.01)}
+            {range("Temperature", "temperature", -1, 1, 0.01)}
+          </>
+        ) : (
+          <>
+            {c.text !== null && (
+              <>
+                <label>
+                  Layer text
+                  <textarea
+                    aria-label="Layer text"
+                    value={c.text}
+                    onChange={(e) =>
+                      field("text", e.target.value.slice(0, 2000))
+                    }
+                  />
+                </label>
+                {range("Size", "fontSize", 8, 300, 1)}
+                <input
+                  type="color"
+                  aria-label="Text color"
+                  value={c.color}
+                  onChange={(e) => field("color", e.target.value)}
+                />
+              </>
+            )}
+            {range("Scale", "scale", 0.05, 4, 0.01)}
+            {range("Opacity", "opacity", 0, 1, 0.01)}
+            {range("Horizontal position", "x", 0, 1, 0.01)}
+            {range("Vertical position", "y", 0, 1, 0.01)}
+          </>
+        )}
+        {c.link && (
+          <button onClick={() => edit((p) => linkClips(p, [id]))}>
+            Unlink audio and video
+          </button>
+        )}
+      </fieldset>
+    </>
+  );
+}

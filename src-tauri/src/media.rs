@@ -172,6 +172,29 @@ pub async fn waveform(ff: &Path, file: &Path, seconds: f64) -> R<(Vec<f32>, Vec<
     Ok((peaks, rms))
 }
 pub async fn ingest(st: &Studio, path: &Path) -> R<Asset> {
+    ingest_as(st, path, Uuid::new_v4().to_string()).await
+}
+pub async fn ingest_legacy(st: &Studio, path: &Path, old: &str) -> R<Asset> {
+    let mut hash = Sha256::new();
+    hash.update(old.as_bytes());
+    hash.update([0]);
+    let mut source = tokio::fs::File::open(path).await.map_err(msg)?;
+    let mut buf = vec![0; 64 * 1024];
+    loop {
+        let n = source.read(&mut buf).await.map_err(msg)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    let id = format!("legacy-{}", hex::encode(hash.finalize()));
+    let meta = st.dir(&id)?.join("asset.json");
+    if meta.is_file() {
+        return serde_json::from_slice(&std::fs::read(meta).map_err(msg)?).map_err(msg);
+    }
+    ingest_as(st, path, id).await
+}
+async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
     let (ff, probe) = st.tools().await?;
     let ext = path
         .extension()
@@ -289,7 +312,7 @@ pub async fn ingest(st: &Studio, path: &Path) -> R<Asset> {
         (vec![], vec![])
     };
     let mut a = Asset {
-        id: Uuid::new_v4().to_string(),
+        id,
         name: path.file_name().unwrap().to_string_lossy().into_owned(),
         kind: kind.into(),
         duration_sec: dur,

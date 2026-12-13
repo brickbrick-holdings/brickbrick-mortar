@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod assistant;
+mod cloud;
 mod media;
 mod model;
+mod projects;
 mod render;
 use media::{args, atomic, msg, output, Studio, R};
 use model::{Asset, Project};
@@ -27,12 +29,16 @@ async fn save_project(st: State<'_, Studio>, revision: u64, project: Project) ->
     if dest.exists() {
         let old: Value =
             serde_json::from_slice(&std::fs::read(&dest).map_err(msg)?).map_err(msg)?;
+        if old["project"]["schemaVersion"].is_null() {
+            file_backup(&dest)?;
+        }
         if old["revision"] != revision {
             return Err("The saved timeline changed. Reopen the project.".into());
         }
     } else if revision != 0 {
         return Err("Unknown revision".into());
     }
+    projects::remember(&st, &project)?;
     let next = revision + 1;
     atomic(
         &dest,
@@ -71,6 +77,9 @@ async fn media_paths(st: State<'_, Studio>, app: AppHandle, id: String) -> R<Val
         "video" => dir.join("proxy.mp4"),
         _ => st.source(&id)?,
     };
+    if !proxy.is_file() || !st.source(&id)?.is_file() {
+        return Err("Missing local media".into());
+    }
     let thumb = dir.join("thumb.jpg");
     app.asset_protocol_scope().allow_file(&proxy).map_err(msg)?;
     if thumb.exists() {
@@ -179,11 +188,18 @@ async fn set_settings(st: State<'_, Studio>, settings: assistant::Settings) -> R
 }
 #[tauri::command]
 async fn assistant_edits(st: State<'_, Studio>, message: String, context: Value) -> R<Value> {
-    assistant::reason(assistant::Settings::load(&st.root)?, message, context).await
+    assistant::reason(
+        &st.root,
+        assistant::Settings::load(&st.root)?,
+        message,
+        context,
+    )
+    .await
 }
 #[tauri::command]
 async fn inspect_frame(st: State<'_, Studio>, id: String, at: f64, question: String) -> R<String> {
     assistant::vision(
+        &st.root,
         &assistant::Settings::load(&st.root)?,
         frame(&st, &id, at).await?,
         &question,
@@ -223,7 +239,7 @@ async fn transcribe_clip(st: State<'_, Studio>, id: String, start: f64, duration
             ]),
         )
         .await?;
-        for w in assistant::speech(&s, bytes, "audio/wav")
+        for w in assistant::speech(&st.root, &s, bytes, "audio/wav")
             .await?
             .as_array()
             .ok_or("No word timestamps")?
@@ -239,7 +255,13 @@ async fn dictate(st: State<'_, Studio>, bytes: Vec<u8>) -> R<Value> {
     if bytes.len() > 12_000_000 {
         return Err("Recording too long".into());
     }
-    assistant::speech(&assistant::Settings::load(&st.root)?, bytes, "audio/webm").await
+    assistant::speech(
+        &st.root,
+        &assistant::Settings::load(&st.root)?,
+        bytes,
+        "audio/webm",
+    )
+    .await
 }
 #[tauri::command]
 async fn demo_media(st: State<'_, Studio>) -> R<Vec<Asset>> {
@@ -274,8 +296,8 @@ async fn project_file(st: State<'_, Studio>, save: Option<Project>) -> R<Option<
     if let Some(p) = save {
         p.validate()?;
         if let Some(dest) = rfd::AsyncFileDialog::new()
-            .set_file_name("sequence.mortar.json")
-            .add_filter("Mortar project", &["json"])
+            .set_file_name("sequence.mortar")
+            .add_filter("Mortar project", &["mortar", "json"])
             .save_file()
             .await
         {
@@ -284,7 +306,7 @@ async fn project_file(st: State<'_, Studio>, save: Option<Project>) -> R<Option<
         return Ok(None);
     }
     let Some(src) = rfd::AsyncFileDialog::new()
-        .add_filter("Mortar project", &["json"])
+        .add_filter("Mortar project", &["mortar", "json"])
         .pick_file()
         .await
     else {
@@ -294,6 +316,9 @@ async fn project_file(st: State<'_, Studio>, save: Option<Project>) -> R<Option<
         serde_json::from_slice(&std::fs::read(src.path()).map_err(msg)?).map_err(msg)?;
     if p.get("project").is_some() {
         p = p["project"].take()
+    }
+    if p["schemaVersion"].is_null() {
+        file_backup(src.path())?;
     }
     if p["version"] == 1 {
         let mut assets = vec![];
@@ -309,11 +334,27 @@ async fn project_file(st: State<'_, Studio>, save: Option<Project>) -> R<Option<
                 .join("assets")
                 .join(id);
             let original = std::fs::read_dir(folder)
-                .map_err(|_| "Open the previous library's project.json beside its assets folder")?
+                .ok()
+                .into_iter()
+                .flatten()
                 .filter_map(Result::ok)
                 .find(|f| f.path().file_stem().is_some_and(|n| n == "source"))
-                .ok_or("Original media missing")?;
-            let mut copy = media::ingest(&st, &original.path()).await?;
+                .map(|f| f.path());
+            let path = if let Some(p) = original {
+                p
+            } else {
+                rfd::AsyncFileDialog::new()
+                    .set_title(format!(
+                        "Locate missing original: {}",
+                        a["name"].as_str().unwrap_or(id)
+                    ))
+                    .pick_file()
+                    .await
+                    .ok_or("Media relink cancelled")?
+                    .path()
+                    .to_owned()
+            };
+            let mut copy = media::ingest_legacy(&st, &path, id).await?;
             copy.name = a["name"].as_str().unwrap_or("Media").to_owned();
             assets.push(json!({"old":id,"asset":copy}));
         }
@@ -321,11 +362,25 @@ async fn project_file(st: State<'_, Studio>, save: Option<Project>) -> R<Option<
     } else {
         let doc: Project = serde_json::from_value(p.clone()).map_err(msg)?;
         doc.validate()?;
-        for a in &doc.assets {
-            st.source(&a.id)?;
-        }
     }
     Ok(Some(p))
+}
+fn file_backup(path: &Path) -> R<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".pre-v04.bak");
+    let backup = PathBuf::from(name);
+    if !backup.exists() {
+        let mut temp =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or("Invalid project path")?)
+                .map_err(msg)?;
+        std::io::copy(
+            &mut std::fs::File::open(path).map_err(msg)?,
+            temp.as_file_mut(),
+        )
+        .map_err(msg)?;
+        temp.persist_noclobber(backup).map_err(msg)?;
+    }
+    Ok(())
 }
 fn main() {
     tauri::Builder::default()
@@ -358,6 +413,15 @@ fn main() {
             probe_media,
             choose_export,
             export_project,
+            projects::recent_projects,
+            projects::recent_project,
+            projects::relink_asset,
+            projects::portable_project,
+            projects::reverse_media,
+            projects::normal_gain,
+            cloud::cloud_login,
+            cloud::cloud_logout,
+            cloud::cloud_balance,
             get_settings,
             set_settings,
             assistant_edits,

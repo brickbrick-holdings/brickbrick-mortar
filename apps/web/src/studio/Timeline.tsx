@@ -1,3 +1,5 @@
+import { expand, removeClips } from "./edits";
+import { selectedIds } from "./session";
 import { useEffect, useRef, useState } from "react";
 import {
   MousePointer2,
@@ -93,7 +95,7 @@ export function libraryPointer(
 function heightDB(db: number) {
   return Math.max(
     0.03,
-    Math.min(0.97, db >= 0 ? (12 - db) / 48 : 0.25 + (-db / 60) * 0.72),
+    Math.min(0.97, db >= 0 ? (24 - db) / 96 : 0.25 + (-db / 60) * 0.72),
   );
 }
 function Wave({
@@ -140,10 +142,10 @@ function Wave({
       ] as const) {
         const d = Math.max(0.3, Math.sqrt(Math.min(1, level)) * h * 0.48);
         ctx.fillStyle = col;
-        ctx.fillRect(i, h / 2 - d, 1, d * 2);
+        ctx.fillRect(c.reverse ? w - 1 - i : i, h / 2 - d, 1, d * 2);
       }
     }
-  }, [a, c.sourceIn, c.duration, c.speed, width, fps]);
+  }, [a, c.sourceIn, c.duration, c.speed, c.reverse, width, fps]);
   return (
     <canvas
       className="waveform"
@@ -165,7 +167,7 @@ export function removeSelected() {
     edit((p) => {
       p.transitions = p.transitions.filter((j) => j.id !== s.join);
     });
-  else if (s.selected) edit((p) => erase(p, s.selected));
+  else if (s.selected) edit((p) => removeClips(p, selectedIds()));
   ui({ selected: "", marker: "", join: "" });
 }
 function freshMarker(onClip: boolean) {
@@ -279,6 +281,21 @@ export function Timeline() {
     joinId = "",
   ) {
     e.stopPropagation();
+    if (e.button !== 0) return;
+    if (mode === "move" && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+      const ids = selectedIds();
+      const next = ids.includes(c.id)
+        ? ids.filter((id) => id !== c.id)
+        : [...ids, c.id];
+      ui({
+        selected: next.at(-1) || "",
+        multi: next,
+        panel: "Clip",
+        marker: "",
+        join: "",
+      });
+      return;
+    }
     if (t.locked) {
       error("Unlock this track first");
       return;
@@ -360,7 +377,7 @@ export function Timeline() {
       val.db = Math.max(
         -60,
         Math.min(
-          12,
+          d.mode === "key" ? 12 : 24,
           Math.round(
             (d.db + ((d.y - e.clientY) * (d.db > 0 ? 48 : 80)) / s.row) * 10,
           ) / 10,
@@ -626,10 +643,30 @@ export function Timeline() {
                 className={
                   "nle-clip " +
                   (sound ? "sound" : c.text ? "titleclip" : "picture") +
-                  (s.selected === c.id ? " selected" : "")
+                  (s.selected === c.id || s.multi.includes(c.id)
+                    ? " selected"
+                    : "") +
+                  (c.disabled ? " disabled-clip" : "")
                 }
                 style={{ left: show.start * ppf, width: w }}
                 onPointerDown={(e) => begin(e, "move", c, t)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (!selectedIds().includes(c.id))
+                    ui({ selected: c.id, panel: "Clip", marker: "", join: "" });
+                  window.dispatchEvent(
+                    new CustomEvent("clip-menu", {
+                      detail: { x: e.clientX, y: e.clientY },
+                    }),
+                  );
+                }}
+                onDoubleClick={() => {
+                  if (c.compound)
+                    edit((doc) => {
+                      const ids = expand(doc, c.id);
+                      ui({ selected: ids[0], multi: ids });
+                    });
+                }}
                 onPointerMove={update}
                 onPointerUp={finish}
                 onPointerCancel={() => {
@@ -692,8 +729,9 @@ export function Timeline() {
                           )
                           .join(" ")}
                         fill="none"
-                        stroke="white"
-                        strokeWidth="1.5"
+                        className="gain-line"
+                        stroke="#fff7ed"
+                        strokeWidth="2"
                         vectorEffect="non-scaling-stroke"
                       />
                       <polyline

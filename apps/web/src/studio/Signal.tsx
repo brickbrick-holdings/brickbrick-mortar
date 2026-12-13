@@ -1,0 +1,207 @@
+import { useRef, useEffect } from "react";
+import type { Clip } from "./model";
+let meter:
+  | { master: GainNode; left: AnalyserNode; right: AnalyserNode }
+  | undefined;
+function bus(ctx: AudioContext) {
+  if (meter) return meter;
+  const master = ctx.createGain(),
+    split = ctx.createChannelSplitter(2),
+    left = ctx.createAnalyser(),
+    right = ctx.createAnalyser();
+  master.channelCount = 2;
+  master.channelCountMode = "explicit";
+  master.connect(ctx.destination);
+  master.connect(split);
+  split.connect(left, 0);
+  split.connect(right, 1);
+  left.fftSize = right.fftSize = 1024;
+  return (meter = { master, left, right });
+}
+export function channelStrip(
+  ctx: AudioContext,
+  node: MediaElementAudioSourceNode,
+  gain: GainNode,
+) {
+  const input = ctx.createGain();
+  input.channelCount = 2;
+  input.channelCountMode = "explicit";
+  node.connect(input);
+  const split = ctx.createChannelSplitter(2),
+    merge = ctx.createChannelMerger(2);
+  input.connect(split);
+  const weights = [0, 1, 2, 3].map((i) => {
+    const w = ctx.createGain();
+    split.connect(w, Math.floor(i / 2));
+    w.connect(merge, 0, i % 2);
+    return w;
+  });
+  merge.connect(gain);
+  gain.connect(bus(ctx).master);
+  let last = "";
+  return {
+    set(c: Clip) {
+      const key = c.fill + "/" + c.pan;
+      if (last === key) return;
+      last = key;
+      const levels =
+        c.fill === "mono"
+          ? [0.5, 0.5, 0.5, 0.5]
+          : c.fill === "leftFromRight"
+            ? [0, 0, 1, 1]
+            : c.fill === "rightFromLeft"
+              ? [1, 1, 0, 0]
+              : [1, 0, 0, 1];
+      weights.forEach(
+        (w, i) =>
+          (w.gain.value =
+            levels[i] *
+            (i % 2 ? 1 + Math.min(0, c.pan) : 1 - Math.max(0, c.pan))),
+      );
+    },
+    disconnect() {
+      input.disconnect();
+      split.disconnect();
+      merge.disconnect();
+      weights.forEach((w) => w.disconnect());
+    },
+  };
+}
+export function VU() {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = ref.current!,
+      g = c.getContext("2d")!,
+      samples = new Float32Array(1024),
+      hold = [0, 0];
+    let raf = 0,
+      then = 0;
+    const draw = (now: number) => {
+      if (now - then > 32) {
+        then = now;
+        g.clearRect(0, 0, c.width, c.height);
+        [meter?.left, meter?.right].forEach((an, i) => {
+          let level = 0;
+          if (an) {
+            an.getFloatTimeDomainData(samples);
+            for (const x of samples) level = Math.max(level, Math.abs(x));
+          }
+          if (level >= 1) hold[i] = now + 900;
+          const v = Math.max(
+            0,
+            Math.min(1, (20 * Math.log10(level || 1e-9) + 54) / 54),
+          );
+          const y = i * 12;
+          g.fillStyle = "#a8a8a8";
+          g.font = "9px sans-serif";
+          g.fillText(i ? "R" : "L", 0, y + 8);
+          g.fillStyle = "#394641";
+          g.fillRect(10, y + 2, 48, 6);
+          g.fillStyle = v > 0.9 ? "#f3b055" : "#72bc92";
+          g.fillRect(10, y + 2, 48 * v, 6);
+          g.fillStyle = hold[i] > now ? "#ef5439" : "#443d3b";
+          g.fillRect(61, y + 2, 4, 6);
+        });
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  return (
+    <canvas
+      className="stereo-meter"
+      width={66}
+      height={22}
+      ref={ref}
+      aria-label="Stereo peak meter"
+      title="Left and right peaks, -54 to 0 dBFS"
+    />
+  );
+}
+export function Grades({ clips }: { clips: Clip[] }) {
+  return (
+    <svg
+      width="0"
+      height="0"
+      aria-hidden="true"
+      style={{ position: "absolute" }}
+    >
+      <defs>
+        {clips
+          .filter(
+            (c) =>
+              c.exposure ||
+              c.contrast !== 1 ||
+              c.saturation !== 1 ||
+              c.temperature,
+          )
+          .map((c) => {
+            const a = 2 ** c.exposure * c.contrast,
+              off = 0.5 * (1 - c.contrast),
+              temp = (c.temperature * 32) / 255,
+              s = c.saturation,
+              l = (1 - s) * 0.2126,
+              m = (1 - s) * 0.7152,
+              n = (1 - s) * 0.0722;
+            return (
+              <filter
+                key={c.id}
+                id={"grade-" + c.id}
+                colorInterpolationFilters="sRGB"
+              >
+                <feColorMatrix
+                  values={[
+                    a,
+                    0,
+                    0,
+                    0,
+                    off + temp,
+                    0,
+                    a,
+                    0,
+                    0,
+                    off,
+                    0,
+                    0,
+                    a,
+                    0,
+                    off - temp,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                  ].join(" ")}
+                />
+                <feColorMatrix
+                  values={[
+                    l + s,
+                    m,
+                    n,
+                    0,
+                    0,
+                    l,
+                    m + s,
+                    n,
+                    0,
+                    0,
+                    l,
+                    m,
+                    n + s,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                  ].join(" ")}
+                />
+              </filter>
+            );
+          })}
+      </defs>
+    </svg>
+  );
+}

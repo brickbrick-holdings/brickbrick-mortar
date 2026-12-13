@@ -6,6 +6,8 @@ import { erase, locate, split, title, uid, type Project } from "./model";
 import { edit, ipc, useUI, useProject } from "./session";
 type Settings = {
   provider: string;
+  managed: boolean;
+  thinkingBudget: number;
   model: string;
   localUrl: string;
   visionModel: string;
@@ -16,11 +18,22 @@ export function Keys({ close }: { close: () => void }) {
   const [s, S] = useState<Settings>(),
     [keys, K] = useState<Record<string, string>>({}),
     [err, E] = useState("");
+  const [balance, B] = useState<{
+      remainingMicrocents: number;
+      limitCents: number;
+    }>(),
+    [connecting, C] = useState(false);
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     ref.current?.showModal();
     ipc<Settings>("get_settings")
-      .then(S)
+      .then((v) => {
+        S(v);
+        if (v.managed)
+          ipc<typeof balance>("cloud_balance")
+            .then(B)
+            .catch((e) => E(String(e)));
+      })
       .catch((e) => E(String(e)));
   }, []);
   return (
@@ -43,10 +56,71 @@ export function Keys({ close }: { close: () => void }) {
             }
           }}
         >
-          <p>
-            Keys are encrypted for this Windows account. Requests use the
-            providers you select.
-          </p>
+          <label>
+            Account mode
+            <select
+              value={s.managed ? "cloud" : "byok"}
+              onChange={(e) => {
+                const managed = e.target.value === "cloud";
+                S({
+                  ...s,
+                  managed,
+                  provider: managed ? "gemini" : s.provider,
+                  model: managed ? "gemini-2.5-flash" : s.model,
+                  speech: managed ? "whisper" : s.speech,
+                });
+              }}
+            >
+              <option value="byok">Bring your own key</option>
+              <option value="cloud">Mortar Cloud</option>
+            </select>
+          </label>
+          {s.managed && (
+            <>
+              <button
+                type="button"
+                disabled={connecting}
+                onClick={async () => {
+                  C(true);
+                  E("");
+                  try {
+                    B(await ipc("cloud_login"));
+                  } catch (e) {
+                    E(String(e));
+                  } finally {
+                    C(false);
+                  }
+                }}
+              >
+                {connecting ? "Waiting for Google…" : "Sign in with Google"}
+              </button>
+              {balance && (
+                <p>
+                  {(balance.remainingMicrocents / 1e8).toLocaleString("en-US", {
+                    style: "currency",
+                    currency: "USD",
+                  })}{" "}
+                  / {(balance.limitCents / 100).toFixed(2)} remaining this month{" "}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      ipc("cloud_logout")
+                        .then(() => B(undefined))
+                        .catch((e) => E(String(e)))
+                    }
+                  >
+                    Sign out
+                  </button>
+                </p>
+              )}
+            </>
+          )}
+          {!s.managed && (
+            <p>
+              Keys are encrypted for this Windows account. Requests use the
+              providers you select.
+            </p>
+          )}
           <label>
             Reasoning
             <select
@@ -55,23 +129,47 @@ export function Keys({ close }: { close: () => void }) {
             >
               {[
                 "builtin",
+                "gemini",
                 "openai",
                 "deepseek",
                 "openrouter",
                 "anthropic",
                 "local",
-              ].map((k) => (
-                <option key={k}>{k}</option>
-              ))}
+              ]
+                .filter(
+                  (k) =>
+                    !s.managed || ["openai", "gemini", "deepseek"].includes(k),
+                )
+                .map((k) => (
+                  <option key={k}>{k}</option>
+                ))}
             </select>
           </label>
           {s.provider !== "builtin" && (
             <label>
               Model ID
               <input
+                list="reason-models"
                 required
                 value={s.model}
                 onChange={(e) => S({ ...s, model: e.target.value })}
+              />
+            </label>
+          )}
+          <datalist id="reason-models">
+            <option value="gemini-2.5-pro" />
+            <option value="gemini-2.5-flash" />
+          </datalist>
+          {s.provider === "gemini" && (
+            <label>
+              Thinking budget
+              <input
+                aria-label="Thinking budget"
+                type="number"
+                min={-1}
+                max={32768}
+                value={s.thinkingBudget}
+                onChange={(e) => S({ ...s, thinkingBudget: +e.target.value })}
               />
             </label>
           )}
@@ -91,7 +189,7 @@ export function Keys({ close }: { close: () => void }) {
               onChange={(e) => S({ ...s, speech: e.target.value })}
             >
               <option>whisper</option>
-              <option>deepgram</option>
+              {!s.managed && <option>deepgram</option>}
             </select>
           </label>
           <label>
@@ -101,31 +199,32 @@ export function Keys({ close }: { close: () => void }) {
               onChange={(e) => S({ ...s, visionModel: e.target.value })}
             />
           </label>
-          {[
-            "openai",
-            "anthropic",
-            "deepseek",
-            "openrouter",
-            "local",
-            "gemini",
-            "deepgram",
-          ].map((k) => (
-            <label key={k}>
-              {k} key
-              <input
-                type="password"
-                autoComplete="off"
-                placeholder={s.configured.includes(k) ? "Saved" : "Enter key"}
-                value={keys[k] ?? ""}
-                onChange={(e) => K({ ...keys, [k]: e.target.value })}
-              />
-              {s.configured.includes(k) && (
-                <button type="button" onClick={() => K({ ...keys, [k]: "" })}>
-                  {keys[k] === "" ? "Will clear" : "Clear"}
-                </button>
-              )}
-            </label>
-          ))}
+          {!s.managed &&
+            [
+              "openai",
+              "anthropic",
+              "deepseek",
+              "openrouter",
+              "local",
+              "gemini",
+              "deepgram",
+            ].map((k) => (
+              <label key={k}>
+                {k} key
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder={s.configured.includes(k) ? "Saved" : "Enter key"}
+                  value={keys[k] ?? ""}
+                  onChange={(e) => K({ ...keys, [k]: e.target.value })}
+                />
+                {s.configured.includes(k) && (
+                  <button type="button" onClick={() => K({ ...keys, [k]: "" })}>
+                    {keys[k] === "" ? "Will clear" : "Clear"}
+                  </button>
+                )}
+              </label>
+            ))}
           <button className="primary">Save settings</button>
         </form>
       )}
@@ -260,7 +359,10 @@ export function Assistant({ settings }: { settings: () => void }) {
         ops = [{ op: "split", id, frame }];
       else if (/^make it (9:16|16:9|1:1)$/i.test(raw))
         ops = [
-          { op: "aspect", aspect: raw.split(" ").at(-1) as Project["aspect"] },
+          {
+            op: "aspect",
+            aspect: raw.split(" ").at(-1) as "9:16" | "16:9" | "1:1",
+          },
         ];
       else if (/^(generate|add|transcribe) captions/i.test(raw)) {
         if (
