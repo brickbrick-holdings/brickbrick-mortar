@@ -1,8 +1,9 @@
+import { recordPCM } from "./microphone";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Mic, ScanEye, X } from "lucide-react";
 import { z } from "zod";
 import { produce } from "immer";
-import { erase, locate, split, title, uid, type Project } from "./model";
+import { time, erase, locate, split, title, uid, type Project } from "./model";
 import { edit, ipc, useUI, useProject } from "./session";
 type Settings = {
   provider: string;
@@ -12,6 +13,8 @@ type Settings = {
   localUrl: string;
   visionModel: string;
   speech: string;
+  speechModel: string;
+  speechByok: boolean;
   configured: string[];
 };
 export function Keys({ close }: { close: () => void }) {
@@ -65,9 +68,13 @@ export function Keys({ close }: { close: () => void }) {
                 S({
                   ...s,
                   managed,
-                  provider: managed ? "gemini" : s.provider,
-                  model: managed ? "gemini-2.5-flash" : s.model,
-                  speech: managed ? "whisper" : s.speech,
+                  provider: managed ? "deepseek" : s.provider,
+                  model: managed ? "deepseek-flash" : s.model,
+                  visionModel: managed
+                    ? "gemini-2.5-flash-lite"
+                    : s.visionModel,
+                  speech: managed ? "local" : s.speech,
+                  speechByok: managed ? false : s.speechByok,
                 });
               }}
             >
@@ -100,7 +107,12 @@ export function Keys({ close }: { close: () => void }) {
                     style: "currency",
                     currency: "USD",
                   })}{" "}
-                  / {(balance.limitCents / 100).toFixed(2)} remaining this month{" "}
+                  /{" "}
+                  {(balance.limitCents / 100).toLocaleString("en-US", {
+                    style: "currency",
+                    currency: "USD",
+                  })}{" "}
+                  remaining this month{" "}
                   <button
                     type="button"
                     onClick={() =>
@@ -125,7 +137,17 @@ export function Keys({ close }: { close: () => void }) {
             Reasoning
             <select
               value={s.provider}
-              onChange={(e) => S({ ...s, provider: e.target.value })}
+              onChange={(e) =>
+                S({
+                  ...s,
+                  provider: e.target.value,
+                  model: s.managed
+                    ? e.target.value === "gemini"
+                      ? "gemini-2.5-pro"
+                      : "deepseek-flash"
+                    : s.model,
+                })
+              }
             >
               {[
                 "builtin",
@@ -136,10 +158,7 @@ export function Keys({ close }: { close: () => void }) {
                 "anthropic",
                 "local",
               ]
-                .filter(
-                  (k) =>
-                    !s.managed || ["openai", "gemini", "deepseek"].includes(k),
-                )
+                .filter((k) => !s.managed || ["gemini", "deepseek"].includes(k))
                 .map((k) => (
                   <option key={k}>{k}</option>
                 ))}
@@ -156,7 +175,18 @@ export function Keys({ close }: { close: () => void }) {
               />
             </label>
           )}
+          <label>
+            Local speech model
+            <select
+              value={s.speechModel}
+              onChange={(e) => S({ ...s, speechModel: e.target.value })}
+            >
+              <option value="tiny.en">Tiny English (fast, 77.7 MB)</option>
+              <option value="base.en">Base English (148 MB)</option>
+            </select>
+          </label>
           <datalist id="reason-models">
+            <option value="deepseek-flash" />
             <option value="gemini-2.5-pro" />
             <option value="gemini-2.5-flash" />
           </datalist>
@@ -186,9 +216,18 @@ export function Keys({ close }: { close: () => void }) {
             Speech
             <select
               value={s.speech}
-              onChange={(e) => S({ ...s, speech: e.target.value })}
+              onChange={(e) =>
+                S({
+                  ...s,
+                  speech: e.target.value,
+                  speechByok: e.target.value !== "local",
+                })
+              }
             >
-              <option>whisper</option>
+              <option value="local">Local whisper.cpp (free)</option>
+              {!s.managed && (
+                <option value="whisper">OpenAI Whisper (BYOK)</option>
+              )}
               {!s.managed && <option>deepgram</option>}
             </select>
           </label>
@@ -246,6 +285,12 @@ const op = z.discriminatedUnion("op", [
     caption: z.boolean().optional(),
   }),
   z.object({ op: z.literal("split"), id: z.string(), frame: z.number().int() }),
+  z.object({
+    op: z.literal("removeRange"),
+    id: z.string(),
+    frame: z.number().int(),
+    end: z.number().int(),
+  }),
   z.object({ op: z.literal("delete"), id: z.string() }),
   z.object({
     op: z.literal("aspect"),
@@ -284,6 +329,24 @@ function apply(p: Project, list: Op[], selected: string) {
       case "split":
         split(p, a.id, a.frame);
         break;
+      case "removeRange": {
+        const h = locate(p, a.id);
+        if (
+          !h ||
+          !selected ||
+          selected !== a.id ||
+          a.frame < h.c.start ||
+          a.end > h.c.start + h.c.duration ||
+          a.end <= a.frame
+        )
+          throw Error("Invalid cleanup range");
+        if (a.end < h.c.start + h.c.duration) split(p, a.id, a.end);
+        if (a.frame > h.c.start) split(p, a.id, a.frame);
+        const cut = h.t.clips.find((c) => c.start === a.frame);
+        if (!cut) throw Error("Cleanup range changed");
+        erase(p, cut.id, true);
+        break;
+      }
       case "delete":
         erase(p, a.id);
         break;
@@ -319,7 +382,14 @@ export function Assistant({ settings }: { settings: () => void }) {
     [err, E] = useState(""),
     [review, R] = useState(-1),
     [recording, V] = useState(false);
-  const mic = useRef<MediaRecorder | null>(null),
+  const [download, Download] = useState<{
+    name: string;
+    received: number;
+    total: number;
+  } | null>(null);
+  const mic = useRef<null | (() => void)>(null),
+    starting = useRef(false),
+    held = useRef(false),
     voiceAt = useRef<{ id: string; frame: number } | null>(null),
     log = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -364,7 +434,11 @@ export function Assistant({ settings }: { settings: () => void }) {
             aspect: raw.split(" ").at(-1) as "9:16" | "16:9" | "1:1",
           },
         ];
-      else if (/^(generate|add|transcribe) captions/i.test(raw)) {
+      else if (
+        /^(generate|add|transcribe) captions|^clean fillers and pauses/i.test(
+          raw,
+        )
+      ) {
         if (
           !found?.c.assetId ||
           !base.assets.find((a) => a.id === found.c.assetId)?.hasAudio
@@ -379,31 +453,61 @@ export function Assistant({ settings }: { settings: () => void }) {
             duration: (c.duration * c.speed) / p.fps,
           },
         );
-        for (let i = 0; i < words.length; ) {
-          const group = [words[i++]];
-          while (
-            i < words.length &&
-            group.length < 7 &&
-            words[i].start - group.at(-1)!.end < 0.7
-          )
-            group.push(words[i++]);
-          const at = c.start + Math.round((group[0].start * p.fps) / c.speed);
-          if (at < c.start + c.duration)
-            ops.push({
-              op: "title",
-              caption: true,
-              text: group.map((w) => w.word).join(" "),
-              frame: at,
-              duration: Math.max(
-                1,
-                Math.min(
-                  c.start + c.duration - at,
-                  Math.round(
-                    ((group.at(-1)!.end - group[0].start) * p.fps) / c.speed,
-                  ),
-                ),
+        const timed = words
+          .filter((w) => w.word.trim())
+          .map((w) => {
+            const a = Math.round((w.start * p.fps) / c.speed),
+              b = Math.round((w.end * p.fps) / c.speed);
+            return {
+              word: w.word.trim(),
+              start: Math.max(
+                c.start,
+                c.start + (c.reverse ? c.duration - b : a),
               ),
-            });
+              end: Math.min(
+                c.start + c.duration,
+                c.start + (c.reverse ? c.duration - a : b),
+              ),
+            };
+          })
+          .filter((w) => w.start < c.start + c.duration)
+          .sort((a, b) => a.start - b.start);
+        if (!timed.length) throw Error("No speech detected in this clip");
+        if (/^clean fillers and pauses/i.test(raw)) {
+          const cuts: { frame: number; end: number }[] = [];
+          for (let i = 0; i < timed.length; i++) {
+            const w = timed[i],
+              prev = timed[i - 1];
+            if (prev && w.start - prev.end >= p.fps * 0.8)
+              cuts.push({
+                frame: prev.end + Math.round(0.12 * p.fps),
+                end: w.start - Math.round(0.12 * p.fps),
+              });
+            if (/^(?:um+|uh+|erm+)[.,!?]?$/i.test(w.word))
+              cuts.push({ frame: w.start, end: w.end });
+          }
+          for (const r of cuts.filter((r) => r.end > r.frame).reverse())
+            ops.push({ op: "removeRange", id: c.id, ...r });
+          summary = ops.length
+            ? "Review filler and pause cuts"
+            : "No fillers or long pauses found";
+        } else {
+          for (let i = 0; i < timed.length; i++) {
+            const w = timed[i];
+            const stop = Math.min(
+              c.start + c.duration,
+              timed[i + 1]?.start ?? Infinity,
+              Math.max(w.start + 1, w.end),
+            );
+            if (stop > w.start)
+              ops.push({
+                op: "title",
+                caption: true,
+                text: w.word,
+                frame: w.start,
+                duration: stop - w.start,
+              });
+          }
         }
       } else
         ops = z
@@ -452,53 +556,123 @@ export function Assistant({ settings }: { settings: () => void }) {
       M(raw);
     } finally {
       B("");
+      Download(null);
     }
   }
   useEffect(() => {
-    const fn = () => void send("Generate captions");
+    const fn = (e: Event) =>
+      void send(
+        (e as CustomEvent).detail === "cleanup"
+          ? "Clean fillers and pauses"
+          : "Generate captions",
+      );
     window.addEventListener("mortar-captions", fn);
     return () => window.removeEventListener("mortar-captions", fn);
   }, [s.selected, p, busy]);
-  async function dictate() {
+  useEffect(() => {
+    const off = window.__TAURI__.event.listen<{
+      name: string;
+      received: number;
+      total: number;
+    }>("speech-download", (e) =>
+      Download(e.payload.received < e.payload.total ? e.payload : null),
+    );
+    return () => {
+      void off.then((f) => f());
+    };
+  }, []);
+  async function dictate(fromKey = false) {
     if (mic.current) {
-      mic.current.stop();
+      if (!fromKey) mic.current();
       return;
     }
+    if (starting.current || busy) return;
+    starting.current = true;
+    E("");
+    const st = useUI.getState();
+    const at = { frame: st.frame, id: st.selected };
+    voiceAt.current = at;
     try {
-      const st = useUI.getState();
-      voiceAt.current = { frame: st.frame, id: st.selected };
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      mic.current = rec;
-      const chunks: BlobPart[] = [];
-      rec.ondataavailable = (e) => chunks.push(e.data);
-      rec.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        V(false);
-        mic.current = null;
-        B("Transcribing…");
-        try {
-          const words = await ipc<{ word: string }[]>("dictate", {
-            bytes: Array.from(
-              new Uint8Array(await new Blob(chunks).arrayBuffer()),
-            ),
-          });
-          M(words.map((w) => w.word).join(" "));
-        } catch (e) {
-          E(String(e));
-        } finally {
+      B("Preparing speech…");
+      await ipc("prepare_speech");
+      if (fromKey && !held.current) return;
+      const stop = await recordPCM(
+        async (bytes) => {
+          mic.current = null;
+          V(false);
+          B("Transcribing…");
+          try {
+            const words = await ipc<{ word: string }[]>("dictate", {
+              bytes: Array.from(bytes),
+            });
+            if (!words.length) throw Error("No speech detected");
+            M(words.map((w) => w.word).join(" "));
+            voiceAt.current = at;
+          } catch (e) {
+            E(String(e));
+          } finally {
+            B("");
+            Download(null);
+          }
+        },
+        (e) => {
+          mic.current = null;
+          V(false);
           B("");
-        }
-      };
-      rec.start();
+          E(String(e));
+        },
+      );
+      mic.current = stop;
       V(true);
-      setTimeout(() => {
-        if (rec.state === "recording") rec.stop();
-      }, 60000);
+      if (fromKey && !held.current) stop();
     } catch (e) {
       E(String(e));
+    } finally {
+      starting.current = false;
+      B("");
+      Download(null);
     }
   }
+  useEffect(() => {
+    let holdTimer: number | undefined;
+    const down = (e: KeyboardEvent) => {
+      if (
+        e.key.toLowerCase() !== "v" ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey ||
+        e.repeat ||
+        document.querySelector("dialog[open]") ||
+        (e.target as HTMLElement)?.closest(
+          "input,textarea,select,[contenteditable]",
+        )
+      )
+        return;
+      held.current = true;
+      holdTimer = window.setTimeout(() => {
+        if (held.current) void dictate(true);
+      }, 230);
+    };
+    const up = () => {
+      window.clearTimeout(holdTimer);
+      if (held.current) {
+        held.current = false;
+        mic.current?.();
+      }
+    };
+    const keyup = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "v") up();
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", keyup);
+    window.addEventListener("blur", up);
+    return () => {
+      window.clearTimeout(holdTimer);
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", keyup);
+      window.removeEventListener("blur", up);
+    };
+  }, [busy]);
   return (
     <aside className="assistant3">
       <header>
@@ -594,6 +768,13 @@ export function Assistant({ settings }: { settings: () => void }) {
           </article>
         ))}
         {busy && <p role="status">{busy}</p>}
+        {download && (
+          <label>
+            Downloading {download.name}
+            <progress value={download.received} max={download.total} />
+            {Math.round((download.received / download.total) * 100)}%
+          </label>
+        )}
         {err && (
           <p role="alert">
             {err} <button onClick={settings}>Settings</button>
@@ -607,9 +788,18 @@ export function Assistant({ settings }: { settings: () => void }) {
           void send();
         }}
       >
+        {message && voiceAt.current && (
+          <small title="Dictation playhead position">
+            {time(voiceAt.current.frame, p.fps)}
+          </small>
+        )}
         <input
           aria-label="Assistant message"
-          placeholder="Message"
+          placeholder={
+            voiceAt.current
+              ? "Dictated at frame " + voiceAt.current.frame
+              : "Message"
+          }
           value={message}
           onChange={(e) => M(e.target.value)}
         />

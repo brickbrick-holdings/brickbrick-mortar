@@ -228,13 +228,24 @@ function Library() {
               {s.panel === "Captions" ? "Add caption" : "Add title"}
             </button>
             {s.panel === "Captions" && (
-              <button
-                onClick={() =>
-                  window.dispatchEvent(new Event("mortar-captions"))
-                }
-              >
-                Generate from selected clip
-              </button>
+              <>
+                <button
+                  onClick={() =>
+                    window.dispatchEvent(new Event("mortar-captions"))
+                  }
+                >
+                  Generate from selected clip
+                </button>
+                <button
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent("mortar-captions", { detail: "cleanup" }),
+                    )
+                  }
+                >
+                  Review fillers and pauses
+                </button>
+              </>
             )}
           </>
         )}

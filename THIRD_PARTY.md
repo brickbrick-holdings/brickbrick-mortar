@@ -19,3 +19,7 @@ See [NASA media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-
 The native desktop host uses Tauri v2 and the system Microsoft Edge WebView2 Runtime. The frontend includes React, Lucide icons and Inter. Inter is distributed under the SIL Open Font License. The release includes dependency notices.
 
 Mortar invokes FFmpeg and FFprobe as separate native programs. The portable release obtains the unmodified, version-pinned Windows essentials archive from [Gyan's FFmpeg builds](https://www.gyan.dev/ffmpeg/builds/) on first use and verifies its SHA-256 digest before extraction. The archive and its binaries are distributed by the upstream provider. See [FFmpeg licensing](https://ffmpeg.org/legal.html). Users can supply their own compatible native binaries instead.
+
+## Local speech
+
+Mortar downloads the unmodified [whisper.cpp v1.9.2 Windows x64 runtime](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.2) and the selected [GGML English Whisper model](https://huggingface.co/ggerganov/whisper.cpp) on first use. Both the [whisper.cpp engine](https://github.com/ggml-org/whisper.cpp/blob/v1.9.2/LICENSE) and the [original Whisper model](https://github.com/openai/whisper/blob/main/LICENSE) use the MIT license.

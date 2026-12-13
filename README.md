@@ -4,7 +4,7 @@ Mortar is a local-first video editor for Windows x64. It opens a native desktop 
 
 ## Run Mortar
 
-Download [Mortar 0.4.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.4.0/Mortar-0.4.0-windows-x64.exe) and double-click the portable executable. This release is unsigned. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.4.0/SHA256SUMS.txt).
+Download [Mortar 0.4.1 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.4.1/Mortar-0.4.1-windows-x64.exe) and double-click the portable executable. This release is unsigned. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.4.1/SHA256SUMS.txt).
 
 Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it, install the [Microsoft runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The first launch downloads and verifies the pinned Gyan FFmpeg essentials archive. For an offline first launch, place compatible Windows x64 `ffmpeg.exe` and `ffprobe.exe` in a `media-tools` folder beside Mortar. Once cached, editing and export run offline. External AI requests require a configured provider.
 
@@ -38,9 +38,11 @@ Click a marker pin to edit its label or color. Keyboard editing shortcuts yield 
 
 ## Assistant
 
-“Mark here”, “split here” and “make it 9:16” work locally. Review and keep individual proposed changes. For free-form requests, Settings supports Gemini 2.5 Pro or Flash with a configurable thinking budget, OpenAI, Anthropic, DeepSeek, OpenRouter and a local OpenAI-compatible endpoint. Speech uses OpenAI Whisper or Deepgram. Selected-frame questions use Gemini. Provider keys are encrypted with Windows DPAPI for the current user. Requested transcription sends audio to the chosen speech provider and a frame question sends that frame to Gemini.
+“Mark here”, “split here” and “make it 9:16” work locally. Review and keep individual proposed changes. For free-form requests, Settings supports Gemini 2.5 Pro or Flash with a configurable thinking budget, OpenAI, Anthropic, DeepSeek, OpenRouter and a local OpenAI-compatible endpoint. Selected-frame questions use Gemini. Windows DPAPI protects provider keys for the current user.
 
-Managed mode uses Google sign-in through the system browser at `mortar.brick-brick.org`. Provisioned accounts share a monthly budget across reasoning, vision and transcription. The desktop stores the scoped session with Windows DPAPI and displays the remaining balance. Hosted access requires the operator to deploy the private service and configure Firebase and provider credentials. BYOK operates independently.
+Managed mode opens Google sign-in in the system browser. Text and timeline requests use DeepSeek. Frame inspection uses Gemini Flash, and Gemini Pro reasoning is available in Settings. These operations share the account's monthly allowance. Windows DPAPI protects the desktop session.
+
+Click the microphone or hold V outside a text field to dictate at the current playhead. Select a timeline clip and generate captions to create word-timed captions. Review suggested filler and pause edits before applying them. On first use Mortar downloads a verified whisper.cpp CPU runtime and the selected English model. Settings defaults to tiny.en (78 MB) and offers base.en (148 MB). After setup, both dictation and captions run offline and use zero managed credits. In BYOK mode you can explicitly select paid OpenAI Whisper or Deepgram transcription.
 
 ## Build and verify
 
@@ -53,6 +55,6 @@ pnpm test
 pnpm test:e2e
 ```
 
-`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.4.0/`. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch download.
+`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.4.1/`. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
 
 See [architecture](ARCHITECTURE.md), [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY.md). Mortar is MIT licensed.

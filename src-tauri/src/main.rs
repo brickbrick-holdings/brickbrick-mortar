@@ -5,6 +5,7 @@ mod media;
 mod model;
 mod projects;
 mod render;
+mod speech;
 use media::{args, atomic, msg, output, Studio, R};
 use model::{Asset, Project};
 use serde_json::{json, Value};
@@ -207,7 +208,33 @@ async fn inspect_frame(st: State<'_, Studio>, id: String, at: f64, question: Str
     .await
 }
 #[tauri::command]
-async fn transcribe_clip(st: State<'_, Studio>, id: String, start: f64, duration: f64) -> R<Value> {
+async fn prepare_speech(st: State<'_, Studio>, app: AppHandle) -> R<()> {
+    let s = assistant::Settings::load(&st.root)?;
+    if s.managed || !s.speech_byok || s.speech == "local" {
+        speech::prepare(&st, &app, &s.speech_model).await?;
+    }
+    Ok(())
+}
+async fn transcribe(
+    st: &Studio,
+    app: &AppHandle,
+    s: &assistant::Settings,
+    bytes: Vec<u8>,
+) -> R<Value> {
+    if s.managed || !s.speech_byok || s.speech == "local" {
+        speech::words(st, app, &s.speech_model, bytes).await
+    } else {
+        assistant::speech(s, bytes, "audio/wav").await
+    }
+}
+#[tauri::command]
+async fn transcribe_clip(
+    st: State<'_, Studio>,
+    app: AppHandle,
+    id: String,
+    start: f64,
+    duration: f64,
+) -> R<Value> {
     if start < 0. || duration <= 0. || duration > 86400. {
         return Err("Invalid speech range".into());
     }
@@ -239,7 +266,7 @@ async fn transcribe_clip(st: State<'_, Studio>, id: String, start: f64, duration
             ]),
         )
         .await?;
-        for w in assistant::speech(&st.root, &s, bytes, "audio/wav")
+        for w in transcribe(&st, &app, &s, bytes)
             .await?
             .as_array()
             .ok_or("No word timestamps")?
@@ -251,17 +278,11 @@ async fn transcribe_clip(st: State<'_, Studio>, id: String, start: f64, duration
     Ok(json!(words))
 }
 #[tauri::command]
-async fn dictate(st: State<'_, Studio>, bytes: Vec<u8>) -> R<Value> {
+async fn dictate(st: State<'_, Studio>, app: AppHandle, bytes: Vec<u8>) -> R<Value> {
     if bytes.len() > 12_000_000 {
         return Err("Recording too long".into());
     }
-    assistant::speech(
-        &st.root,
-        &assistant::Settings::load(&st.root)?,
-        bytes,
-        "audio/webm",
-    )
-    .await
+    transcribe(&st, &app, &assistant::Settings::load(&st.root)?, bytes).await
 }
 #[tauri::command]
 async fn demo_media(st: State<'_, Studio>) -> R<Vec<Asset>> {
@@ -428,6 +449,7 @@ fn main() {
             inspect_frame,
             transcribe_clip,
             dictate,
+            prepare_speech,
             demo_media,
             project_file
         ])

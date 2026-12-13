@@ -20,6 +20,9 @@ pub struct Settings {
     pub model: String,
     pub local_url: String,
     pub speech: String,
+    #[serde(default = "tiny")]
+    pub speech_model: String,
+    pub speech_byok: bool,
     pub vision_model: String,
     pub keys: BTreeMap<String, String>,
 }
@@ -47,6 +50,9 @@ pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> R<Vec<u8>> {
         Ok(value)
     }
 }
+fn tiny() -> String {
+    "tiny.en".into()
+}
 impl Settings {
     pub fn load(dir: &Path) -> R<Self> {
         let path = dir.join("providers.bin");
@@ -57,15 +63,17 @@ impl Settings {
                 thinking_budget: -1,
                 model: "".into(),
                 local_url: "http://127.0.0.1:1234/v1".into(),
-                speech: "whisper".into(),
-                vision_model: "gemini-2.5-flash".into(),
+                speech: "local".into(),
+                speech_model: tiny(),
+                speech_byok: false,
+                vision_model: "gemini-2.5-flash-lite".into(),
                 keys: BTreeMap::new(),
             });
         }
         serde_json::from_slice(&protect(&std::fs::read(path).map_err(msg)?, false)?).map_err(msg)
     }
     pub fn public(&self) -> Value {
-        json!({"managed":self.managed,"thinkingBudget":self.thinking_budget,"provider":self.provider,"model":self.model,"localUrl":self.local_url,"speech":self.speech,"visionModel":self.vision_model,"configured":self.keys.keys().collect::<Vec<_>>()})
+        json!({"managed":self.managed,"thinkingBudget":self.thinking_budget,"provider":self.provider,"model":self.model,"localUrl":self.local_url,"speech":if self.speech_byok&&!self.managed{self.speech.as_str()}else{"local"},"speechModel":self.speech_model,"speechByok":self.speech_byok,"visionModel":self.vision_model,"configured":self.keys.keys().collect::<Vec<_>>()})
     }
     pub fn save(mut self, st: &Studio) -> R<Value> {
         if !(-1..=32768).contains(&self.thinking_budget)
@@ -79,7 +87,8 @@ impl Settings {
                 "local",
             ]
             .contains(&self.provider.as_str())
-            || !["whisper", "deepgram"].contains(&self.speech.as_str())
+            || !["tiny.en", "base.en"].contains(&self.speech_model.as_str())
+            || !["local", "whisper", "deepgram"].contains(&self.speech.as_str())
         {
             return Err("Unknown provider".into());
         }
@@ -152,7 +161,34 @@ pub async fn reason(root: &Path, s: Settings, message: String, context: Value) -
     let agent = client()?;
     let prompt = format!("{system}\n{payload}");
     let text = if s.managed {
-        crate::cloud::call(root,"reason",json!({"provider":s.provider,"model":s.model,"thinkingBudget":s.thinking_budget,"prompt":prompt})).await?.as_str().ok_or("Invalid cloud result")?.to_owned()
+        let mut request = json!({"provider":s.provider,"model":s.model,"thinkingBudget":s.thinking_budget,"prompt":prompt});
+        if s.provider == "deepseek" {
+            request["tools"] = json!([{
+                "type":"function",
+                "function":{
+                    "name":"propose_edits",
+                    "description":"Propose timeline edits for user review. Follow the allowed operation shapes in the prompt.",
+                    "parameters":{"type":"object","properties":{"operations":{"type":"array","items":{"type":"object"}}},"required":["operations"]}
+                }
+            }]);
+        }
+        let value = crate::cloud::call(root, "reason", request).await?;
+        if let Some(calls) = value["toolCalls"].as_array() {
+            if calls.len() != 1 || calls[0]["function"]["name"] != "propose_edits" {
+                return Err("Unexpected timeline tool response".into());
+            }
+            let arguments: Value = serde_json::from_str(
+                calls[0]["function"]["arguments"]
+                    .as_str()
+                    .ok_or("Missing tool arguments")?,
+            )
+            .map_err(msg)?;
+            if !arguments["operations"].is_array() {
+                return Err("Missing proposed operations".into());
+            }
+            return Ok(arguments["operations"].clone());
+        }
+        value.as_str().ok_or("Invalid cloud result")?.to_owned()
     } else if s.provider == "gemini" {
         if s.model.is_empty()
             || !s
@@ -213,17 +249,11 @@ pub async fn reason(root: &Path, s: Settings, message: String, context: Value) -
     )
     .map_err(|_| "Provider did not return valid edit operations".into())
 }
-pub async fn speech(root: &Path, s: &Settings, data: Vec<u8>, mime: &str) -> R<Value> {
-    let agent = client()?;
-    if s.managed {
-        use base64::Engine;
-        return crate::cloud::call(
-            root,
-            "speech",
-            json!({"bytes":base64::engine::general_purpose::STANDARD.encode(data),"mime":mime}),
-        )
-        .await;
+pub async fn speech(s: &Settings, data: Vec<u8>, mime: &str) -> R<Value> {
+    if s.managed || !s.speech_byok || s.speech == "local" {
+        return Err("Cloud transcription requires an explicit BYOK selection".into());
     }
+    let agent = client()?;
     if s.speech == "deepgram" {
         let v = response(
             agent

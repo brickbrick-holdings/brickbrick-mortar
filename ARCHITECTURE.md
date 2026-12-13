@@ -21,3 +21,5 @@ Rust builds FFmpeg filters for enabled tracks, translation, scale, opacity, titl
 ## Assistant
 
 Settings and HTTP requests live in Rust. The renderer validates structured editing proposals and scopes destructive operations to a captured selection. Users can review changes and a changed project invalidates a stale proposal. Native code extracts audio in bounded chunks and decodes individual frames for requested provider operations. BYOK credentials and managed session tokens use user-scoped DPAPI storage. Managed sign-in binds the system browser callback with state and PKCE. The native client requires TLS 1.3 for the fixed BrickBrick service origin.
+
+The microphone worklet supplies mono PCM to Rust. For captions, FFmpeg decodes the selected source range to 16 kHz mono. Both operations invoke a verified whisper.cpp executable with word timing enabled. The native cache holds the pinned engine archive and model, and installation checks their SHA-256 digests before use. In managed mode speech always uses this local path.
