@@ -1,0 +1,375 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod assistant;
+mod media;
+mod model;
+mod render;
+use media::{args, atomic, msg, output, Studio, R};
+use model::{Asset, Project};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::Mutex;
+#[tauri::command]
+async fn load_project(st: State<'_, Studio>) -> R<Value> {
+    let _g = st.save.lock().await;
+    let p = st.root.join("project.json");
+    if p.exists() {
+        serde_json::from_slice(&std::fs::read(p).map_err(msg)?).map_err(msg)
+    } else {
+        Ok(json!({"project":null,"revision":0}))
+    }
+}
+#[tauri::command]
+async fn save_project(st: State<'_, Studio>, revision: u64, project: Project) -> R<u64> {
+    project.validate()?;
+    let _g = st.save.lock().await;
+    let dest = st.root.join("project.json");
+    if dest.exists() {
+        let old: Value =
+            serde_json::from_slice(&std::fs::read(&dest).map_err(msg)?).map_err(msg)?;
+        if old["revision"] != revision {
+            return Err("The saved timeline changed. Reopen the project.".into());
+        }
+    } else if revision != 0 {
+        return Err("Unknown revision".into());
+    }
+    let next = revision + 1;
+    atomic(
+        &dest,
+        &serde_json::to_vec(&json!({"revision":next,"project":project})).map_err(msg)?,
+    )?;
+    Ok(next)
+}
+#[tauri::command]
+async fn choose_media() -> R<Vec<PathBuf>> {
+    Ok(rfd::AsyncFileDialog::new()
+        .add_filter(
+            "Media",
+            &[
+                "mp4", "mov", "mkv", "webm", "mp3", "wav", "ogg", "m4a", "flac", "jpg", "jpeg",
+                "png", "webp",
+            ],
+        )
+        .pick_files()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| f.path().to_owned())
+        .collect())
+}
+#[tauri::command]
+async fn import_media(st: State<'_, Studio>, path: PathBuf) -> R<Asset> {
+    media::ingest(&st, &path).await
+}
+#[tauri::command]
+async fn media_paths(st: State<'_, Studio>, app: AppHandle, id: String) -> R<Value> {
+    let dir = st.dir(&id)?;
+    let a: Asset = serde_json::from_slice(&std::fs::read(dir.join("asset.json")).map_err(msg)?)
+        .map_err(msg)?;
+    let proxy = match a.kind.as_str() {
+        "audio" => dir.join("proxy.m4a"),
+        "video" => dir.join("proxy.mp4"),
+        _ => st.source(&id)?,
+    };
+    let thumb = dir.join("thumb.jpg");
+    app.asset_protocol_scope().allow_file(&proxy).map_err(msg)?;
+    if thumb.exists() {
+        app.asset_protocol_scope().allow_file(&thumb).map_err(msg)?
+    }
+    Ok(json!({"proxy":proxy,"thumb":if thumb.exists(){Some(thumb)}else{None}}))
+}
+#[tauri::command]
+async fn waveform_peaks(st: State<'_, Studio>, id: String) -> R<Value> {
+    let a: Asset =
+        serde_json::from_slice(&std::fs::read(st.dir(&id)?.join("asset.json")).map_err(msg)?)
+            .map_err(msg)?;
+    Ok(json!({"peaks":a.peaks,"rms":a.rms}))
+}
+async fn frame(st: &Studio, id: &str, at: f64) -> R<Vec<u8>> {
+    let ff = st.tools().await?.0;
+    output(
+        &ff,
+        &args(&[
+            "-v",
+            "error",
+            "-ss",
+            &at.max(0.).to_string(),
+            "-i",
+            st.source(id)?.to_str().ok_or("Invalid path")?,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=640:360:force_original_aspect_ratio=decrease",
+            "-c:v",
+            "mjpeg",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]),
+    )
+    .await
+}
+#[tauri::command]
+async fn extract_frame(st: State<'_, Studio>, id: String, at: f64) -> R<tauri::ipc::Response> {
+    Ok(tauri::ipc::Response::new(frame(&st, &id, at).await?))
+}
+#[tauri::command]
+async fn probe_media(st: State<'_, Studio>, id: String) -> R<Value> {
+    let probe = st.tools().await?.1;
+    serde_json::from_slice(
+        &output(
+            &probe,
+            &args(&[
+                "-v",
+                "error",
+                "-show_streams",
+                "-show_format",
+                "-of",
+                "json",
+                st.source(&id)?.to_str().ok_or("Invalid path")?,
+            ]),
+        )
+        .await?,
+    )
+    .map_err(msg)
+}
+#[tauri::command]
+async fn choose_export(name: String, format: String) -> R<Option<PathBuf>> {
+    if !["mp4", "webm"].contains(&format.as_str()) {
+        return Err("Unknown format".into());
+    }
+    Ok(rfd::AsyncFileDialog::new()
+        .set_file_name(format!(
+            "{}.{}",
+            name.replace(|c: char| !c.is_alphanumeric() && c != ' ', "_"),
+            format
+        ))
+        .add_filter(&format, &[&format])
+        .save_file()
+        .await
+        .map(|h| h.path().to_owned()))
+}
+#[tauri::command]
+async fn export_project(
+    st: State<'_, Studio>,
+    app: AppHandle,
+    project: Project,
+    path: PathBuf,
+    height: u32,
+    captions: bool,
+    normalize: bool,
+) -> R<()> {
+    let _lock = st
+        .render
+        .try_lock()
+        .map_err(|_| "An export is already running")?;
+    render::render(&st, &project, &path, height, captions, normalize, |n| {
+        let _ = app.emit("render-progress", n);
+    })
+    .await
+}
+#[tauri::command]
+fn get_settings(st: State<Studio>) -> R<Value> {
+    Ok(assistant::Settings::load(&st.root)?.public())
+}
+#[tauri::command]
+async fn set_settings(st: State<'_, Studio>, settings: assistant::Settings) -> R<Value> {
+    let _g = st.save.lock().await;
+    settings.save(&st)
+}
+#[tauri::command]
+async fn assistant_edits(st: State<'_, Studio>, message: String, context: Value) -> R<Value> {
+    assistant::reason(assistant::Settings::load(&st.root)?, message, context).await
+}
+#[tauri::command]
+async fn inspect_frame(st: State<'_, Studio>, id: String, at: f64, question: String) -> R<String> {
+    assistant::vision(
+        &assistant::Settings::load(&st.root)?,
+        frame(&st, &id, at).await?,
+        &question,
+    )
+    .await
+}
+#[tauri::command]
+async fn transcribe_clip(st: State<'_, Studio>, id: String, start: f64, duration: f64) -> R<Value> {
+    if start < 0. || duration <= 0. || duration > 86400. {
+        return Err("Invalid speech range".into());
+    }
+    let s = assistant::Settings::load(&st.root)?;
+    let ff = st.tools().await?.0;
+    let source = st.source(&id)?;
+    let mut words = vec![];
+    let mut offset = 0.;
+    while offset < duration {
+        let bytes = output(
+            &ff,
+            &args(&[
+                "-v",
+                "error",
+                "-ss",
+                &(start + offset).to_string(),
+                "-i",
+                source.to_str().ok_or("Invalid path")?,
+                "-t",
+                &(duration - offset).min(240.).to_string(),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "wav",
+                "pipe:1",
+            ]),
+        )
+        .await?;
+        for w in assistant::speech(&s, bytes, "audio/wav")
+            .await?
+            .as_array()
+            .ok_or("No word timestamps")?
+        {
+            words.push(json!({"word":w["word"],"start":w["start"].as_f64().unwrap_or(0.)+offset,"end":w["end"].as_f64().unwrap_or(0.)+offset}))
+        }
+        offset += 240.;
+    }
+    Ok(json!(words))
+}
+#[tauri::command]
+async fn dictate(st: State<'_, Studio>, bytes: Vec<u8>) -> R<Value> {
+    if bytes.len() > 12_000_000 {
+        return Err("Recording too long".into());
+    }
+    assistant::speech(&assistant::Settings::load(&st.root)?, bytes, "audio/webm").await
+}
+#[tauri::command]
+async fn demo_media(st: State<'_, Studio>) -> R<Vec<Asset>> {
+    let tmp = tempfile::tempdir_in(&st.root).map_err(msg)?;
+    let mut v = vec![];
+    for (name, b) in [
+        (
+            "Traverse.mp4",
+            &include_bytes!("../../examples/lunar-study/traverse.mp4")[..],
+        ),
+        (
+            "Surface portrait.jpg",
+            &include_bytes!("../../examples/lunar-study/portrait.jpg")[..],
+        ),
+        (
+            "Rover survey.jpg",
+            &include_bytes!("../../examples/lunar-study/rover.jpg")[..],
+        ),
+        (
+            "Field tone.wav",
+            &include_bytes!("../../examples/lunar-study/room-tone.wav")[..],
+        ),
+    ] {
+        let p = tmp.path().join(name);
+        std::fs::write(&p, b).map_err(msg)?;
+        v.push(media::ingest(&st, &p).await?)
+    }
+    Ok(v)
+}
+#[tauri::command]
+async fn project_file(st: State<'_, Studio>, save: Option<Project>) -> R<Option<Value>> {
+    if let Some(p) = save {
+        p.validate()?;
+        if let Some(dest) = rfd::AsyncFileDialog::new()
+            .set_file_name("sequence.mortar.json")
+            .add_filter("Mortar project", &["json"])
+            .save_file()
+            .await
+        {
+            atomic(dest.path(), &serde_json::to_vec_pretty(&p).map_err(msg)?)?
+        }
+        return Ok(None);
+    }
+    let Some(src) = rfd::AsyncFileDialog::new()
+        .add_filter("Mortar project", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let mut p: Value =
+        serde_json::from_slice(&std::fs::read(src.path()).map_err(msg)?).map_err(msg)?;
+    if p.get("project").is_some() {
+        p = p["project"].take()
+    }
+    if p["version"] == 1 {
+        let mut assets = vec![];
+        for a in p["assets"].as_array().ok_or("Missing media library")? {
+            let id = a["id"].as_str().ok_or("Missing asset ID")?;
+            if !model::valid_id(id) {
+                return Err("Invalid asset ID".into());
+            }
+            let folder = src
+                .path()
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("assets")
+                .join(id);
+            let original = std::fs::read_dir(folder)
+                .map_err(|_| "Open the previous library's project.json beside its assets folder")?
+                .filter_map(Result::ok)
+                .find(|f| f.path().file_stem().is_some_and(|n| n == "source"))
+                .ok_or("Original media missing")?;
+            let mut copy = media::ingest(&st, &original.path()).await?;
+            copy.name = a["name"].as_str().unwrap_or("Media").to_owned();
+            assets.push(json!({"old":id,"asset":copy}));
+        }
+        p["migrationAssets"] = json!(assets)
+    } else {
+        let doc: Project = serde_json::from_value(p.clone()).map_err(msg)?;
+        doc.validate()?;
+        for a in &doc.assets {
+            st.source(&a.id)?;
+        }
+    }
+    Ok(Some(p))
+}
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_focus();
+            }
+        }))
+        .setup(|app| {
+            let root = std::env::var_os("MORTAR_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or(app.path().app_local_data_dir()?);
+            std::fs::create_dir_all(root.join("assets"))?;
+            app.manage(Studio {
+                root,
+                install: Mutex::new(()),
+                save: Mutex::new(()),
+                render: Mutex::new(()),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_project,
+            save_project,
+            choose_media,
+            import_media,
+            media_paths,
+            waveform_peaks,
+            extract_frame,
+            probe_media,
+            choose_export,
+            export_project,
+            get_settings,
+            set_settings,
+            assistant_edits,
+            inspect_frame,
+            transcribe_clip,
+            dictate,
+            demo_media,
+            project_file
+        ])
+        .run(tauri::generate_context!())
+        .expect("Start Mortar")
+}
+
+#[cfg(test)]
+mod tests;

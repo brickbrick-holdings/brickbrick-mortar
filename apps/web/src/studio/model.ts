@@ -1,0 +1,511 @@
+export type Kind = "visual" | "audio";
+export type Asset = {
+  id: string;
+  name: string;
+  kind: "video" | "image" | "audio";
+  durationSec: number;
+  width: number;
+  height: number;
+  hasAudio: boolean;
+  peaks: number[];
+  rms: number[];
+};
+export type Marker = {
+  id: string;
+  frame: number;
+  label: string;
+  color: string;
+};
+export type Point = { frame: number; db: number };
+export type Clip = {
+  id: string;
+  name: string;
+  assetId: string | null;
+  text: string | null;
+  start: number;
+  duration: number;
+  sourceIn: number;
+  speed: number;
+  x: number;
+  y: number;
+  scale: number;
+  opacity: number;
+  fontSize: number;
+  color: string;
+  gainDb: number;
+  fadeIn: number;
+  fadeOut: number;
+  keys: Point[];
+  markers: Marker[];
+  link: string | null;
+  caption: boolean;
+};
+export type Track = {
+  id: string;
+  kind: Kind;
+  locked: boolean;
+  muted: boolean;
+  solo: boolean;
+  clips: Clip[];
+};
+export const transitions = {
+  fade: "Cross dissolve",
+  fadeblack: "Dip to black",
+  wipeleft: "Wipe left",
+  slideleft: "Slide left",
+  power: "Constant power",
+};
+export type Effect = keyof typeof transitions;
+export type Join = {
+  id: string;
+  kind: Effect;
+  left: string;
+  right: string;
+  duration: number;
+};
+export type Project = {
+  version: 2;
+  name: string;
+  fps: 30 | 60;
+  aspect: "16:9" | "9:16" | "1:1";
+  assets: Asset[];
+  tracks: Track[];
+  markers: Marker[];
+  transitions: Join[];
+};
+export const uid = () => crypto.randomUUID();
+export const track = (kind: Kind): Track => ({
+  id: uid(),
+  kind,
+  locked: false,
+  muted: false,
+  solo: false,
+  clips: [],
+});
+export const blank = (name = "Untitled sequence"): Project => ({
+  version: 2,
+  name,
+  fps: 30,
+  aspect: "16:9",
+  assets: [],
+  tracks: [track("visual"), track("visual"), track("audio")],
+  markers: [],
+  transitions: [],
+});
+export const end = (p: Project) =>
+  Math.max(
+    0,
+    ...p.tracks.flatMap((t) => t.clips.map((c) => c.start + c.duration)),
+  );
+export const time = (f: number, fps: number) => {
+  const n = Math.max(0, Math.floor(f));
+  return [Math.floor(n / fps / 60), Math.floor(n / fps) % 60, n % fps]
+    .map((v) => String(v).padStart(2, "0"))
+    .join(":");
+};
+export const clip = (name: string, start: number, duration: number): Clip => ({
+  id: uid(),
+  name,
+  start,
+  duration,
+  sourceIn: 0,
+  speed: 1,
+  x: 0.5,
+  y: 0.5,
+  scale: 1,
+  opacity: 1,
+  fontSize: 76,
+  color: "#ffffff",
+  gainDb: 0,
+  fadeIn: 0,
+  fadeOut: 0,
+  assetId: null,
+  text: null,
+  keys: [],
+  markers: [],
+  link: null,
+  caption: false,
+});
+export function locate(p: Project, id: string) {
+  for (const t of p.tracks) {
+    const c = t.clips.find((c) => c.id === id);
+    if (c) return { t, c };
+  }
+}
+export function place(t: Track, c: Clip) {
+  if (t.locked) throw Error("Unlock the track first");
+  if (
+    c.start < 0 ||
+    c.duration < 1 ||
+    t.clips.some(
+      (v) =>
+        v.id !== c.id &&
+        v.start < c.start + c.duration &&
+        v.start + v.duration > c.start,
+    )
+  )
+    throw Error("That range is occupied");
+  t.clips.push(c);
+}
+export function insert(p: Project, a: Asset, at: number, tid?: string) {
+  const t = tid
+    ? p.tracks.find((t) => t.id === tid)
+    : p.tracks.find(
+        (t) => t.kind === (a.kind === "audio" ? "audio" : "visual"),
+      );
+  if (
+    !t ||
+    (t.kind === "audio" && !a.hasAudio) ||
+    (t.kind === "visual" && a.kind === "audio")
+  )
+    throw Error("Choose a compatible track");
+  const c = clip(
+    a.name,
+    at,
+    a.kind === "image"
+      ? p.fps * 4
+      : Math.max(1, Math.floor(a.durationSec * p.fps + 0.0001)),
+  );
+  c.assetId = a.id;
+  place(t, c);
+  if (t.kind === "visual" && a.hasAudio) {
+    const companion = { ...c, id: uid(), keys: [], markers: [], link: uid() };
+    c.link = companion.link;
+    let dest = p.tracks.find(
+      (t) =>
+        t.kind === "audio" &&
+        !t.locked &&
+        !t.clips.some(
+          (v) =>
+            v.start < c.start + c.duration && v.start + v.duration > c.start,
+        ),
+    );
+    if (!dest) {
+      dest = track("audio");
+      p.tracks.push(dest);
+    }
+    place(dest, companion);
+  }
+  return c;
+}
+export function title(
+  p: Project,
+  at: number,
+  text: string,
+  caption = false,
+  duration = p.fps * 3,
+) {
+  let t = p.tracks.filter((t) => t.kind === "visual").at(-1)!;
+  if (
+    t.locked ||
+    t.clips.some((c) => c.start < at + duration && c.start + c.duration > at)
+  ) {
+    t = track("visual");
+    p.tracks.push(t);
+  }
+  const c = clip(caption ? "Caption" : "Title", at, duration);
+  c.text = text;
+  c.caption = caption;
+  c.y = caption ? 0.83 : 0.5;
+  place(t, c);
+  return c;
+}
+function linked(p: Project, id: string) {
+  const hit = locate(p, id);
+  if (!hit) throw Error("Select a clip");
+  const group = p.tracks.flatMap((t) =>
+    t.clips
+      .filter((c) => c.id === id || (hit.c.link && c.link === hit.c.link))
+      .map((c) => ({ t, c })),
+  );
+  if (group.some((x) => x.t.locked)) throw Error("Unlock linked tracks first");
+  return group;
+}
+export function dbAt(c: Clip, frame: number) {
+  if (!c.keys.length) return 0;
+  const next = c.keys.findIndex((k) => k.frame >= frame);
+  if (next < 0) return c.keys.at(-1)!.db;
+  if (next === 0) return c.keys[0].db;
+  const a = c.keys[next - 1],
+    b = c.keys[next];
+  return a.db + ((b.db - a.db) * (frame - a.frame)) / (b.frame - a.frame);
+}
+export function amplitude(c: Clip, n: number) {
+  return (
+    10 ** ((c.gainDb + dbAt(c, n)) / 20) *
+    Math.min(1, c.fadeIn ? n / c.fadeIn : 1) *
+    Math.min(1, c.fadeOut ? (c.duration - n) / c.fadeOut : 1)
+  );
+}
+export function trim(
+  p: Project,
+  id: string,
+  edge: "in" | "out",
+  frame: number,
+) {
+  for (const { t, c } of linked(p, id)) {
+    const before = c.start,
+      delta = frame - before,
+      old = c.duration;
+    const n = edge === "in" ? old - delta : delta;
+    if (n < 1 || frame < 0) throw Error("Keep at least one frame");
+    const a = p.assets.find((a) => a.id === c.assetId);
+    const src =
+      c.sourceIn +
+      (edge === "in" && a?.kind !== "image" && a
+        ? (delta * c.speed) / p.fps
+        : 0);
+    if (
+      src < -0.00001 ||
+      (a &&
+        a.kind !== "image" &&
+        src + (n * c.speed) / p.fps > a.durationSec + 0.0001)
+    )
+      throw Error("Reached the source boundary");
+    if (
+      t.clips.some(
+        (v) =>
+          v.id !== id &&
+          v.id !== c.id &&
+          v.start < (edge === "out" ? frame : before + old) &&
+          v.start + v.duration > (edge === "in" ? frame : before),
+      )
+    )
+      throw Error("Adjacent clip blocks trim");
+    const at = edge === "in" ? delta : 0;
+    const last = dbAt(c, at + n - 1),
+      first = dbAt(c, at);
+    if (c.keys.length) {
+      c.keys = c.keys
+        .map((k) => ({ ...k, frame: k.frame - at }))
+        .filter((k) => k.frame > 0 && k.frame < n - 1);
+      c.keys.unshift({ frame: 0, db: first });
+      if (n > 1) c.keys.push({ frame: n - 1, db: last });
+    }
+    c.markers = c.markers
+      .map((m) => ({ ...m, frame: m.frame - at }))
+      .filter((m) => m.frame >= 0 && m.frame < n);
+    c.start = edge === "in" ? frame : before;
+    c.duration = n;
+    c.sourceIn = Math.max(0, src);
+    c.fadeIn = Math.min(c.fadeIn, n);
+    c.fadeOut = Math.min(c.fadeOut, n);
+  }
+  clean(p);
+}
+export function split(p: Project, id: string, frame: number) {
+  const group = linked(p, id),
+    newLink = group.length > 1 ? uid() : null;
+  for (const { t, c } of group) {
+    const d = frame - c.start;
+    if (d <= 0 || d >= c.duration) throw Error("Split inside the clip");
+    const right = {
+      ...c,
+      id: uid(),
+      start: frame,
+      duration: c.duration - d,
+      sourceIn: c.sourceIn + (d * c.speed) / p.fps,
+      keys: c.keys
+        .filter((k) => k.frame > d)
+        .map((k) => ({ ...k, frame: k.frame - d })),
+      markers: c.markers
+        .filter((m) => m.frame >= d)
+        .map((m) => ({ ...m, frame: m.frame - d })),
+      link: newLink,
+      fadeIn: 0,
+    };
+    if (c.keys.length) {
+      right.keys.unshift({ frame: 0, db: dbAt(c, d) });
+      const db = dbAt(c, d - 1);
+      c.keys = c.keys.filter((k) => k.frame < d - 1);
+      c.keys.push({ frame: d - 1, db });
+    }
+    c.markers = c.markers.filter((m) => m.frame < d);
+    c.duration = d;
+    c.fadeOut = 0;
+    c.fadeIn = Math.min(c.fadeIn, d);
+    right.fadeOut = Math.min(right.fadeOut, right.duration);
+    t.clips.push(right);
+    for (const tr of p.transitions) if (tr.left === c.id) tr.left = right.id;
+  }
+  clean(p);
+}
+export function move(p: Project, id: string, tid: string, at: number) {
+  const group = linked(p, id),
+    hit = locate(p, id)!,
+    dest = p.tracks.find((t) => t.id === tid);
+  if (!dest || dest.kind !== hit.t.kind)
+    throw Error("Choose a compatible track");
+  const delta = at - hit.c.start;
+  for (const { t, c } of group) {
+    t.clips = t.clips.filter((x) => x.id !== c.id);
+    c.start += delta;
+    place(c.id === id ? dest : t, c);
+  }
+  clean(p);
+}
+export function erase(p: Project, id: string, ripple = false) {
+  for (const { t, c } of linked(p, id)) {
+    t.clips = t.clips.filter((x) => x.id !== c.id);
+    if (ripple)
+      for (const v of t.clips)
+        if (v.start >= c.start + c.duration) v.start -= c.duration;
+  }
+  clean(p);
+}
+export function seam(
+  p: Project,
+  left: string,
+  right: string,
+  kind: Effect,
+  duration: number,
+) {
+  const a = locate(p, left),
+    b = locate(p, right);
+  if (
+    !a ||
+    !b ||
+    a.t.id !== b.t.id ||
+    a.c.start + a.c.duration !== b.c.start ||
+    a.t.locked ||
+    (kind === "power") !== (a.t.kind === "audio")
+  )
+    throw Error("Drop this transition on a compatible cut");
+  const max = Math.min(a.c.duration, b.c.duration, p.fps * 2);
+  if (max < 2) throw Error("Cut is too short");
+  const value = {
+    id: uid(),
+    left,
+    right,
+    kind,
+    duration: Math.min(max, Math.max(2, Math.round(duration))),
+  };
+  p.transitions = p.transitions.filter((tr) => tr.left !== left);
+  p.transitions.push(value);
+  return value;
+}
+export function clean(p: Project) {
+  p.transitions = p.transitions.filter((x) => {
+    const a = locate(p, x.left),
+      b = locate(p, x.right);
+    return (
+      a &&
+      b &&
+      a.t.id === b.t.id &&
+      a.c.start + a.c.duration === b.c.start &&
+      x.duration <= Math.min(a.c.duration, b.c.duration)
+    );
+  });
+}
+export function sample(p: Project, c: Clip, frame: number) {
+  const inc = p.transitions.find((t) => t.right === c.id),
+    out = p.transitions.find((t) => t.left === c.id);
+  const local = frame - c.start;
+  const a = inc?.duration || 0,
+    b = out?.duration || 0;
+  const pre = Math.floor(a / 2),
+    tail = Math.floor(b / 2);
+  if (local < -pre || local >= c.duration + (b - tail)) return null;
+  if (a && local < a - pre) {
+    const u = (local + pre) / a;
+    return {
+      local: u * (a - pre),
+      rate: (a - pre) / a,
+      mix: u,
+      effect: inc!.kind,
+      incoming: true,
+    };
+  }
+  if (b && local >= c.duration - tail) {
+    const u = (local - c.duration + tail) / b;
+    return {
+      local: c.duration - tail + u * tail,
+      rate: tail / b,
+      mix: u,
+      effect: out!.kind,
+      incoming: false,
+    };
+  }
+  return { local, rate: 1, mix: 1, effect: null, incoming: false };
+}
+export function addMarker(p: Project, id: string | null, frame: number) {
+  const hit = id ? locate(p, id) : null;
+  if (hit?.t.locked) throw Error("Unlock the clip track");
+  const f = frame - (hit?.c.start || 0);
+  if (hit && (f < 0 || f >= hit.c.duration))
+    throw Error("Place the playhead inside the selected clip");
+  const marker = { id: uid(), frame: f, label: "Marker", color: "#e2a74a" };
+  (hit ? hit.c.markers : p.markers).push(marker);
+  return marker;
+}
+export function migrate(v: any): Project {
+  if (v.version === 2) return v;
+  const p = blank(v.name);
+  p.fps = v.fps;
+  p.aspect = v.aspect;
+  p.tracks = [];
+  p.assets = v.migrationAssets.map((pair: any) => pair.asset);
+  const ids = new Map<string, string>(
+    v.migrationAssets.map((pair: any) => [pair.old, pair.asset.id]),
+  );
+  for (const role of [
+    "video",
+    "overlay",
+    "graphics",
+    "captions",
+    "audio",
+    "music",
+  ]) {
+    const old = v.tracks.find((t: any) => t.role === role);
+    if (!old) continue;
+    const kind = role === "music" || role === "audio" ? "audio" : "visual";
+    const layers: Track[] = [];
+    for (const o of [...old.clips].sort((a, b) => a.start - b.start)) {
+      const c: Clip = {
+        ...clip(o.name, o.start, o.duration),
+        assetId: ids.get(o.assetId) ?? null,
+        text: o.text,
+        speed: o.speed,
+        sourceIn: o.sourceIn,
+        x: o.x,
+        y: o.y,
+        fontSize: o.fontSize,
+        scale: o.scale,
+        opacity: o.opacity,
+        color: o.color,
+        fadeIn: o.fadeIn,
+        fadeOut: o.fadeOut,
+        gainDb: Math.max(-60, 20 * Math.log10(Math.max(0.001, o.gain))),
+        caption: role === "captions",
+      };
+      let t = layers.find((t) =>
+        t.clips.every((v) => v.start + v.duration <= c.start),
+      );
+      if (!t) {
+        t = track(kind);
+        layers.push(t);
+      }
+      t.clips.push(c);
+      if (
+        kind === "visual" &&
+        p.assets.find((a) => a.id === c.assetId)?.hasAudio
+      ) {
+        const audio = track("audio");
+        audio.muted = old.muted;
+        audio.locked = old.locked;
+        c.link = uid();
+        audio.clips.push({ ...c, id: uid(), markers: [], keys: [] });
+        p.tracks.push(audio);
+      }
+    }
+    for (const t of layers) {
+      t.muted = old.muted;
+      t.locked = old.locked;
+      p.tracks.push(t);
+    }
+  }
+  for (const k of ["visual", "audio"] as const)
+    if (!p.tracks.some((t) => t.kind === k)) p.tracks.push(track(k));
+  p.markers = v.markers.map((m: any) => ({ ...m, color: "#e2a74a" }));
+  return p;
+}

@@ -1,11 +1,7 @@
 # Contributing
 
-Install the tools listed in the README and run `pnpm install --frozen-lockfile`. Work from the repository root.
+Install the Windows toolchain in the README. Keep edit semantics in `apps/web/src/studio/model.ts` and native validation in `src-tauri/src/model.rs`. Update the preview and FFmpeg graph together when changing render behavior.
 
-- Put shared edit semantics and validation in `packages/timeline-schema`. Keep the preview and exporter consistent whenever a timeline property changes.
-- Import through the local media API. Store originals, derived proxies and finished renders outside Git.
-- Run `pnpm build` and `pnpm test` before submitting changes. For browser integration checks, install Chromium with `pnpm exec playwright install chromium`, then run `pnpm test:e2e`. Set `MORTAR_TEST_CHROME` to use an existing Chromium executable.
-- Verify that a desktop change works in a packaged Windows build. The Windows packager runs via `pnpm package:win`.
-- Provide asset provenance and redistribution terms for new example footage. Keep credentials and user media out of patches.
+Run `pnpm install --frozen-lockfile`, `pnpm package:win`, `pnpm test` and `pnpm test:e2e`. The desktop test uses the installed WebView2 runtime and an isolated temporary library. Include asset provenance for contributed footage. Keep credentials and user media out of patches.
 
-Use your own Git identity for contributions. Founder-authored release commits use Abhimanyu Khurana's GitHub account, `abhikhur27`.
+Use your own Git identity for contributions. Founder-authored releases use Abhimanyu Khurana's GitHub account, `abhikhur27`.

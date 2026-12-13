@@ -9,3 +9,6 @@ playwright-report/
 !.env.example
 *.log
 release/
+
+src-tauri/target/
+src-tauri/gen/

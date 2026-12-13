@@ -1,0 +1,372 @@
+use crate::{
+    media::{args, cmd, msg, Studio, R},
+    model::{Clip, Project},
+};
+use std::{path::Path, process::Stdio};
+use tokio::io::{AsyncBufReadExt, BufReader};
+pub fn gain_expression(c: &Clip, fps: u32) -> String {
+    let mut value = c.keys.last().map_or("0".into(), |k| k.db.to_string());
+    for pair in c.keys.windows(2).rev() {
+        let (a, b) = (&pair[0], &pair[1]);
+        let t = a.frame as f64 / fps as f64;
+        let span = (b.frame - a.frame) as f64 / fps as f64;
+        value = format!(
+            "if(lt(t,{}),{}+({})*(t-{t})/{span},{value})",
+            b.frame as f64 / fps as f64,
+            a.db,
+            b.db - a.db
+        )
+    }
+    if let Some(k) = c.keys.first() {
+        value = format!(
+            "if(lte(t,{}),{},{value})",
+            k.frame as f64 / fps as f64,
+            k.db
+        )
+    }
+    format!("pow(10,({}+{value})/20)", c.gain_db)
+}
+struct Graph {
+    lines: Vec<String>,
+    serial: usize,
+}
+impl Graph {
+    fn line(&mut self, expr: String) -> String {
+        self.serial += 1;
+        let id = format!("n{}", self.serial);
+        self.lines.push(format!("{expr}[{id}]"));
+        format!("[{id}]")
+    }
+}
+fn seconds(fr: i64, fps: u32) -> f64 {
+    fr as f64 / fps as f64
+}
+// Borrow material from inside each neighbor. Keep the seam and total sequence length fixed.
+fn handles(
+    g: &mut Graph,
+    label: String,
+    c: &Clip,
+    incoming: i64,
+    outgoing: i64,
+    fps: u32,
+    audio: bool,
+) -> String {
+    let pre = incoming - incoming / 2;
+    let tail = outgoing / 2;
+    let mut ranges = vec![];
+    if incoming > 0 {
+        ranges.push((0, pre, incoming))
+    }
+    if c.duration - tail > pre {
+        ranges.push((pre, c.duration - tail, c.duration - tail - pre))
+    }
+    if outgoing > 0 {
+        ranges.push((c.duration - tail, c.duration, outgoing))
+    }
+    if ranges.len() == 1 && ranges[0].2 == c.duration {
+        return label;
+    }
+    let length = ranges.len();
+    let mut branches = vec![];
+    for _ in 0..length {
+        g.serial += 1;
+        branches.push(format!("[s{}]", g.serial))
+    }
+    g.lines.push(format!(
+        "{label}{}split={length}{}",
+        if audio { "a" } else { "" },
+        branches.join("")
+    ));
+    let mut parts = vec![];
+    for ((start, end, frames), branch) in ranges.into_iter().zip(branches) {
+        let rate = (end - start) as f64 / frames as f64;
+        let expr = if audio {
+            format!("{branch}atrim=start_sample={}:end_sample={},asetpts=PTS-STARTPTS,asetrate={},aresample=48000,apad,atrim=end_sample={}",start*48000/fps as i64,end*48000/fps as i64,(48000.*rate).round(),frames*48000/fps as i64)
+        } else {
+            format!("{branch}trim=start_frame={start}:end_frame={end},setpts=(PTS-STARTPTS)/{rate},fps={fps},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},setpts=PTS-STARTPTS")
+        };
+        parts.push(g.line(expr))
+    }
+    g.line(format!(
+        "{}concat=n={length}:v={}:a={}",
+        parts.join(""),
+        if audio { 0 } else { 1 },
+        if audio { 1 } else { 0 }
+    ))
+}
+pub async fn render(
+    st: &Studio,
+    p: &Project,
+    destination: &Path,
+    height: u32,
+    captions: bool,
+    normalize: bool,
+    notify: impl Fn(f64),
+) -> R<()> {
+    p.validate()?;
+    let fps = p.fps;
+    let end = p.end();
+    if end == 0 {
+        return Err("Add a clip before exporting".into());
+    }
+    if ![240, 1080, 2160].contains(&height) {
+        return Err("Unsupported export size".into());
+    }
+    let big = ((height as f64 * 16. / 9. / 2.).round() as u32) * 2;
+    let (w, h) = match p.aspect.as_str() {
+        "16:9" => (big, height),
+        "9:16" => (height, big),
+        _ => (height, height),
+    };
+    let full = seconds(end, fps);
+    let ff = st.tools().await?.0;
+    let temp = tempfile::tempdir_in(&st.root).map_err(msg)?;
+    let wd = temp.path();
+    let mut flags = args(&["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+    let mut g = Graph {
+        lines: vec![],
+        serial: 0,
+    };
+    let mut base = g.line(format!(
+        "color=black:s={w}x{h}:r={fps}:d={full},format=yuv444p"
+    ));
+    let mut mix = vec![];
+    let mut index = 0;
+    let mut texts = 0;
+    let solo = p.tracks.iter().any(|t| t.kind == "audio" && t.solo);
+    for track in &p.tracks {
+        let audio = track.kind == "audio";
+        if track.muted || audio && solo && !track.solo {
+            continue;
+        }
+        let mut clips = track
+            .clips
+            .iter()
+            .filter(|c| captions || !c.caption)
+            .collect::<Vec<_>>();
+        clips.sort_by_key(|c| c.start);
+        let mut group = String::new();
+        let mut group_start = 0;
+        for (i, c) in clips.iter().enumerate() {
+            let find = |left: &str, right: &str| {
+                p.transitions
+                    .iter()
+                    .find(|tr| tr.left == left && tr.right == right)
+            };
+            let inc = i.checked_sub(1).and_then(|j| find(&clips[j].id, &c.id));
+            let out = clips.get(i + 1).and_then(|r| find(&c.id, &r.id));
+            let dur = seconds(c.duration, fps);
+            let content = if let Some(id) = &c.asset_id {
+                let a = p
+                    .assets
+                    .iter()
+                    .find(|a| &a.id == id)
+                    .ok_or("Missing asset")?;
+                let still = a.kind == "image";
+                if still {
+                    flags.extend(args(&["-loop", "1", "-framerate", &fps.to_string()]))
+                } else {
+                    flags.extend(args(&["-ss", &c.source_in.to_string()]))
+                }
+                flags.extend(args(&[
+                    "-t",
+                    &(dur * c.speed + 0.06).to_string(),
+                    "-i",
+                    st.source(id)?.to_str().ok_or("Invalid source path")?,
+                ]));
+                let n = index;
+                index += 1;
+                if audio {
+                    let mut f=format!("[{n}:a:0]aresample=48000,aformat=channel_layouts=stereo,asetrate={},aresample=48000,asetpts=PTS-STARTPTS,asetnsamples=n=32:p=0,volume='{}':eval=frame",(48000.*c.speed).round(),gain_expression(c,fps));
+                    if c.fade_in > 0 {
+                        f.push_str(&format!(",afade=t=in:st=0:d={}", seconds(c.fade_in, fps)))
+                    }
+                    if c.fade_out > 0 {
+                        f.push_str(&format!(
+                            ",afade=t=out:st={}:d={}",
+                            seconds(c.duration - c.fade_out, fps),
+                            seconds(c.fade_out, fps)
+                        ))
+                    }
+                    g.line(format!(
+                        "{f},apad,atrim=end_sample={},asetpts=PTS-STARTPTS",
+                        c.duration * 48000 / fps as i64
+                    ))
+                } else {
+                    let raw=g.line(format!("[{n}:v:0]setpts=(PTS-STARTPTS)/{},fps={fps},scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=rgba,colorchannelmixer=aa={},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={}",c.speed,((w as f64*c.scale/2.).round() as u32).max(1)*2,((h as f64*c.scale/2.).round() as u32).max(1)*2,c.opacity,c.duration));
+                    let bg = g.line(format!(
+                        "color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba"
+                    ));
+                    g.line(format!(
+                        "{bg}{raw}overlay=x={w}*{}-w/2:y={h}*{}-h/2:format=auto,format=gbrap",
+                        c.x, c.y
+                    ))
+                }
+            } else {
+                texts += 1;
+                let name = format!("title{texts}.txt");
+                std::fs::write(wd.join(&name), c.text.as_deref().unwrap_or("")).map_err(msg)?;
+                let size = (c.font_size * h as f64 / 1080. * c.scale).max(1.);
+                g.line(format!("color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba,drawtext=fontfile=font.ttf:textfile={name}:expansion=none:fontsize={size}:fontcolor=0x{}@{}:x=w*{}-tw/2:y=h*{}-th/2,format=gbrap",&c.color[1..],c.opacity,c.x,c.y))
+            };
+            let prepared = handles(
+                &mut g,
+                content,
+                c,
+                inc.map_or(0, |t| t.duration),
+                out.map_or(0, |t| t.duration),
+                fps,
+                audio,
+            );
+            if let Some(t) = inc {
+                let d = seconds(t.duration, fps);
+                group = if audio {
+                    g.line(format!(
+                        "{group}{prepared}acrossfade=ns={}:c1=qsin:c2=qsin",
+                        t.duration * 48000 / fps as i64
+                    ))
+                } else {
+                    {
+                        let effect = if t.kind == "fadeblack" {
+                            "custom:expr=\'if(eq(PLANE,3),if(gt(P,0.5),A,B),if(gt(P,0.5),A*(2*P-1),B*(1-2*P)))\'"
+                        } else {
+                            t.kind.as_str()
+                        };
+                        g.line(format!(
+                            "{group}{prepared}xfade=transition={effect}:duration={d}:offset={}",
+                            seconds(c.start - group_start - t.duration / 2, fps)
+                        ))
+                    }
+                }
+            } else {
+                group = prepared;
+                group_start = c.start
+            }
+            if out.is_none() {
+                if audio {
+                    mix.push(g.line(format!(
+                        "{group}adelay={}S:all=1",
+                        group_start * 48000 / fps as i64
+                    )))
+                } else {
+                    let start = seconds(group_start, fps);
+                    let layer = g.line(format!("{group}setpts=PTS+{start}/TB"));
+                    base=g.line(format!("{base}{layer}overlay=eof_action=pass:repeatlast=0:format=auto:enable='gte(t,{start})*lt(t,{})'",seconds(c.start+c.duration,fps)))
+                }
+            }
+        }
+    }
+    if texts > 0 {
+        let font = std::env::var_os("WINDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "C:/Windows".into())
+            .join("Fonts/arial.ttf");
+        std::fs::copy(font, wd.join("font.ttf")).map_err(msg)?;
+    }
+    let sound = if mix.is_empty() {
+        g.line(format!("anullsrc=r=48000:cl=stereo:d={full}"))
+    } else {
+        g.line(format!(
+            "{}amix=inputs={}:normalize=0,apad,atrim=duration={full}{}",
+            mix.join(""),
+            mix.len(),
+            if normalize {
+                ",loudnorm=I=-16:TP=-1.5:LRA=11"
+            } else {
+                ""
+            }
+        ))
+    };
+    let video = g.line(format!("{base}format=yuv420p"));
+    std::fs::write(wd.join("graph.txt"), g.lines.join(";\n")).map_err(msg)?;
+    let ext = destination
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if !["mp4", "webm"].contains(&ext) {
+        return Err("Choose MP4 or WebM".into());
+    }
+    let staging = tempfile::Builder::new()
+        .suffix(&format!(".{ext}"))
+        .tempfile_in(destination.parent().ok_or("Missing output directory")?)
+        .map_err(msg)?
+        .into_temp_path();
+    flags.extend(args(&[
+        "-filter_complex_threads",
+        "2",
+        "-/filter_complex",
+        "graph.txt",
+        "-map",
+        &video,
+        "-map",
+        &sound,
+        "-t",
+        &full.to_string(),
+        "-threads",
+        "4",
+    ]));
+    if ext == "mp4" {
+        flags.extend(args(&[
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "19",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+        ]))
+    } else {
+        flags.extend(args(&[
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "6",
+            "-crf",
+            "32",
+            "-b:v",
+            "0",
+            "-c:a",
+            "libopus",
+        ]))
+    }
+    let mut child = cmd(&ff)
+        .args(flags)
+        .args(["-progress", "pipe:1", "-nostats"])
+        .arg(&staging)
+        .current_dir(wd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(msg)?;
+    let stderr = child.stderr.take().unwrap();
+    let errors = tokio::spawn(async move {
+        let mut s = String::new();
+        let mut f = BufReader::new(stderr);
+        tokio::io::AsyncReadExt::read_to_string(&mut f, &mut s)
+            .await
+            .ok();
+        s
+    });
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    while let Some(line) = lines.next_line().await.map_err(msg)? {
+        if let Some(v) = line
+            .strip_prefix("out_time_us=")
+            .and_then(|s| s.parse::<f64>().ok())
+        {
+            notify((v / 1e6 / full).clamp(0., 0.99))
+        }
+    }
+    let status = child.wait().await.map_err(msg)?;
+    let err = errors.await.map_err(msg)?;
+    if !status.success() {
+        return Err(err);
+    }
+    staging.persist(destination).map_err(msg)?;
+    notify(1.0);
+    Ok(())
+}

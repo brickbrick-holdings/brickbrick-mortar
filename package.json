@@ -1,7 +1,7 @@
 {
   "name": "brickbrick-mortar",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@11.25.0",
@@ -9,19 +9,16 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "pnpm --filter @mortar/timeline-schema build && pnpm --filter @mortar/server build && pnpm --filter @mortar/web build",
+    "build": "pnpm --filter @mortar/web build && cargo build --locked --release --manifest-path src-tauri/Cargo.toml",
     "package:win": "pnpm build && node scripts/package-win.mjs",
-    "start": "node --env-file-if-exists=.env apps/server/dist/index.js",
-    "dev": "pnpm --filter @mortar/timeline-schema build && pnpm --parallel --filter @mortar/server --filter @mortar/web dev",
-    "test": "pnpm --filter @mortar/timeline-schema build && tsx --test tests/*.test.ts",
-    "test:e2e": "playwright test"
+    "start": "pnpm build && cargo run --locked --release --manifest-path src-tauri/Cargo.toml",
+    "dev": "pnpm start",
+    "test": "tsx --test tests/*.test.ts && cargo test --locked --release --manifest-path src-tauri/Cargo.toml",
+    "test:e2e": "node scripts/smoke-desktop.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.0",
     "@types/node": "^24.0.0",
-    "electron": "45.7.0",
-    "electron-builder": "26.18.0",
-    "esbuild": "0.28.2",
     "prettier": "3.7.4",
     "tsx": "^4.20.0",
     "typescript": "~5.9.3"
