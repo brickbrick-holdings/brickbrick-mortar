@@ -75,8 +75,8 @@ async function mediaTools(appData, portableDir, progress) {
     const unpack = [
       "$ErrorActionPreference='Stop'",
       "Add-Type -AssemblyName System.IO.Compression.FileSystem",
-      "$archive=[IO.Compression.ZipFile]::OpenRead($env:CUTROOM_SETUP_ARCHIVE)",
-      "try { foreach ($name in 'ffmpeg.exe','ffprobe.exe') { $entry=$archive.Entries | Where-Object FullName -Like ('*/bin/'+$name) | Select-Object -First 1; if (!$entry) { throw 'Missing executable' }; [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,[IO.Path]::Combine($env:CUTROOM_SETUP_BIN,$name)) } } finally { $archive.Dispose() }",
+      "$archive=[IO.Compression.ZipFile]::OpenRead($env:MORTAR_SETUP_ARCHIVE)",
+      "try { foreach ($name in 'ffmpeg.exe','ffprobe.exe') { $entry=$archive.Entries | Where-Object FullName -Like ('*/bin/'+$name) | Select-Object -First 1; if (!$entry) { throw 'Missing executable' }; [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,[IO.Path]::Combine($env:MORTAR_SETUP_BIN,$name)) } } finally { $archive.Dispose() }",
     ].join("; ");
     await run(
       path.join(
@@ -92,8 +92,8 @@ async function mediaTools(appData, portableDir, progress) {
         timeout: 180000,
         env: {
           ...process.env,
-          CUTROOM_SETUP_ARCHIVE: archive,
-          CUTROOM_SETUP_BIN: bin,
+          MORTAR_SETUP_ARCHIVE: archive,
+          MORTAR_SETUP_BIN: bin,
         },
       },
     );

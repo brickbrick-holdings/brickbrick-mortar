@@ -15,7 +15,7 @@ import {
   type Project,
   type Clip,
   labels,
-} from "@cutroom/timeline-schema";
+} from "@mortar/timeline-schema";
 import { useEditor, useUI, edit, ui, seek } from "./store";
 function Field({
   name,

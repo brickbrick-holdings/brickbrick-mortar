@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X, Download, FolderOpen } from "lucide-react";
-import { blank, projectSchema, type Project } from "@cutroom/timeline-schema";
-import { edit, useEditor, ui } from "./store";
+import { blank, projectSchema, type Project } from "@mortar/timeline-schema";
+import { edit, useEditor, ui, api, flush } from "./store";
 
 export function SequenceDialog({ close }: { close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null),
@@ -40,7 +40,7 @@ export function SequenceDialog({ close }: { close: () => void }) {
     const a = document.createElement("a");
     a.href = href;
     a.download =
-      (doc.name.replace(/[^\w.-]+/g, "-") || "sequence") + ".cutroom.json";
+      (doc.name.replace(/[^\w.-]+/g, "-") || "sequence") + ".mortar.json";
     a.click();
     setTimeout(() => URL.revokeObjectURL(href), 10000);
   }
@@ -81,6 +81,25 @@ export function SequenceDialog({ close }: { close: () => void }) {
           if (file.current) file.current.value = "";
         }}
       />
+      <details>
+        <summary>Import a previous desktop library</summary>
+        <p>
+          Choose its projects folder to copy the timeline and original media
+          into Mortar. The desktop app will reopen the copy.
+        </p>
+        <button
+          onClick={async () => {
+            try {
+              await flush();
+              await api("import-library", { method: "POST" });
+            } catch (e) {
+              setError((e as Error).message);
+            }
+          }}
+        >
+          Choose library folder
+        </button>
+      </details>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -110,6 +129,7 @@ export function SequenceDialog({ close }: { close: () => void }) {
             >
               <option>16:9</option>
               <option>9:16</option>
+              <option>1:1</option>
             </select>
           </label>
           <label>

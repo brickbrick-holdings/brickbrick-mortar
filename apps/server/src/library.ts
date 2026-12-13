@@ -20,7 +20,7 @@ import {
   projectSchema,
   type Asset,
   type Project,
-} from "@cutroom/timeline-schema";
+} from "@mortar/timeline-schema";
 import { data, root, ff, native, inputFlags } from "./native.js";
 
 export const library = new Map<string, Asset>();
@@ -123,7 +123,28 @@ export async function importMedia(
     if ((!v && !audio) || (still && !v))
       throw Error("No supported media streams");
     const kind = still ? "image" : v ? "video" : "audio";
-    const duration = still ? 0 : Number(meta.format.duration ?? v?.duration);
+    let duration = still ? 0 : Number(meta.format.duration ?? v?.duration);
+    // Chromium MediaRecorder writes streaming WebM without a duration header.
+    if (!still && !Number.isFinite(duration) && ext === ".webm") {
+      const last = await native("ffprobe", [
+        "-v",
+        "error",
+        ...inputFlags,
+        "-show_entries",
+        "packet=pts_time,duration_time",
+        "-of",
+        "csv=p=0",
+        file,
+      ]);
+      for (const line of last.toString().trim().split(/\r?\n/)) {
+        const [pts, len] = line.split(",").map(Number);
+        if (Number.isFinite(pts))
+          duration = Math.max(
+            Number.isFinite(duration) ? duration : 0,
+            pts + (Number.isFinite(len) ? len : 0),
+          );
+      }
+    }
     if (
       !Number.isFinite(duration) ||
       (!still && duration < 1 / 30) ||

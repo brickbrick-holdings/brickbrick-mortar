@@ -6,13 +6,14 @@ import { randomUUID } from "node:crypto";
 import { Resvg } from "@resvg/resvg-js";
 import {
   endFrame,
+  displayText,
   entrance,
   entranceSeconds,
   fonts,
   roles,
   type Clip,
   type Project,
-} from "@cutroom/timeline-schema";
+} from "@mortar/timeline-schema";
 import { library, source } from "./library.js";
 import { data, ff, inputFlags } from "./native.js";
 
@@ -64,7 +65,7 @@ function textLayer(c: Clip, h: number) {
         "</text>",
     )
     .join("");
-  const fontFile = process.env.CUTROOM_FONT_PATH;
+  const fontFile = process.env.MORTAR_FONT_PATH;
   const opts = {
     font: {
       defaultFontFamily: family,
@@ -177,12 +178,12 @@ export function exportProject(project: Project, options: ExportOptions) {
   return job;
 }
 async function render(p: Project, opt: ExportOptions, file: string) {
-  const temp = await mkdtemp(path.join(tmpdir(), "cutroom-render-"));
+  const temp = await mkdtemp(path.join(tmpdir(), "mortar-render-"));
   const target = path.join(data, "renders", file),
     pending = target + ".partial." + opt.format;
   try {
     const w = p.aspect === "16:9" ? even((opt.height * 16) / 9) : opt.height,
-      h = p.aspect === "16:9" ? opt.height : even((opt.height * 16) / 9);
+      h = p.aspect === "9:16" ? even((opt.height * 16) / 9) : opt.height;
     const full = endFrame(p) / p.fps;
     const args: string[] = [],
       filters: string[] = [
@@ -202,10 +203,46 @@ async function render(p: Project, opt: ExportOptions, file: string) {
     for (const role of roles) {
       const t = p.tracks.find((t) => t.role === role)!;
       if (t.muted || (role === "captions" && !opt.captions)) continue;
-      for (const c of t.clips) {
+      const layers = t.clips.flatMap((c) => {
+        if (!c.counter) return [c];
+        const end = c.start + c.duration;
+        const points = [
+          ...new Set([
+            c.start,
+            ...p.markers
+              .filter(
+                (m) =>
+                  m.label.toLowerCase().includes(c.counter!.toLowerCase()) &&
+                  m.frame > c.start &&
+                  m.frame < end,
+              )
+              .map((m) => m.frame),
+            end,
+          ]),
+        ].sort((a, b) => a - b);
+        return points
+          .slice(0, -1)
+          .map((start, i) => ({
+            ...c,
+            start,
+            duration: points[i + 1] - start,
+            text: displayText(p, c, start),
+          }));
+      });
+      for (const c of layers) {
         const a = c.assetId ? library.get(c.assetId) : null;
         const duration = c.duration / p.fps,
           start = c.start / p.fps;
+        const crossfade =
+          c.crossfadeOut && a?.hasAudio
+            ? Math.max(
+                0,
+                Math.min(
+                  0.03,
+                  (a.durationSec - c.sourceIn) / c.speed - duration,
+                ),
+              )
+            : 0;
         let sw = 0,
           sh = 0;
         if (c.text !== null) {
@@ -235,7 +272,7 @@ async function render(p: Project, opt: ExportOptions, file: string) {
               "-ss",
               String(c.sourceIn),
               "-t",
-              String(duration * c.speed),
+              String((duration + crossfade) * c.speed),
             );
           args.push(...inputFlags, "-i", input);
           const fit = Math.min(w / (a.width || 1), h / (a.height || 1));
@@ -257,7 +294,11 @@ async function render(p: Project, opt: ExportOptions, file: string) {
               : []),
             "scale=" + even(sw * c.scale) + ":" + even(sh * c.scale),
             "setsar=1",
+            ...(c.saturation !== undefined
+              ? ["eq=saturation=" + c.saturation]
+              : []),
             "format=rgba",
+            ...(c.keyGreen ? ["colorkey=0x00ff00:0.35:0.12"] : []),
           ];
           if (c.rotation) {
             const ang = (c.rotation * Math.PI) / 180;
@@ -312,8 +353,11 @@ async function render(p: Project, opt: ExportOptions, file: string) {
             "atempo=" + Math.sqrt(c.speed),
             "atempo=" + Math.sqrt(c.speed),
             "volume=" + c.gain,
+            ...(c.denoise ? ["afftdn"] : []),
           ];
           if (c.fadeIn) chain.push("afade=t=in:st=0:d=" + c.fadeIn / p.fps);
+          if (crossfade)
+            chain.push("afade=t=out:st=" + duration + ":d=" + crossfade);
           if (c.fadeOut)
             chain.push(
               "afade=t=out:st=" +
@@ -322,7 +366,7 @@ async function render(p: Project, opt: ExportOptions, file: string) {
                 c.fadeOut / p.fps,
             );
           chain.push(
-            "atrim=duration=" + duration,
+            "atrim=duration=" + (duration + crossfade),
             "adelay=" + Math.round(start * 48000) + "S:all=1",
           );
           filters.push(

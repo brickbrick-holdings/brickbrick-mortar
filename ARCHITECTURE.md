@@ -32,3 +32,16 @@ The canvas draws the active visual clips and text at each frame. Media elements 
 | GET /api/exports/:id/file | Download a completed render |
 
 Mutating requests require the local client header. The server checks inbound Host and Origin and listens on loopback. Desktop requests additionally require the per-launch token. The future MCP package will share the same project operations.
+
+## Assistant proposals
+
+The server plans against the saved revision and the clip selection captured with each message. Deterministic commands and provider-generated intents enter the same typed operation layer. The renderer owns pending proposals and the included change indices. Keeping a proposal validates a new project, records undo history and autosaves through the existing revision path. A change to the underlying project invalidates its pending edit.
+
+The speech analyzer extracts mono 16 kHz audio from the requested source range in bounded chunks and maps word seconds to project frames at the clip's playback speed. The vision analyzer combines native keyframes with interval samples and contextual audio in 24-second windows. On-demand B-roll descriptions are cached with each asset. Word timestamps, take alternatives and counter bindings are stored in the project. The native renderer resolves counters at marker boundaries and mixes overlapping audio for softened cuts.
+
+| Endpoint | Purpose |
+| --- | --- |
+| GET /api/settings | Provider selections and configured key names |
+| PUT /api/settings | Update local settings and optional individual keys |
+| POST /api/assistant | Prepare typed changes against a saved revision |
+| POST /api/dictate | Transcribe a bounded microphone recording |

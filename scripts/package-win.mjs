@@ -28,8 +28,8 @@ const manifest = JSON.parse(
 await writeFile(
   path.join(shell, "package.json"),
   JSON.stringify({
-    name: "brickbrick-cutroom",
-    productName: "Cutroom",
+    name: "brickbrick-mortar",
+    productName: "Mortar",
     version: manifest.version,
     description: "A local-first multi-track video editor",
     author: "BrickBrick LLC",
@@ -98,7 +98,7 @@ for (const [i, { size, png }] of icons.entries()) {
   header.writeUInt32LE(offset, at + 12);
   offset += png.length;
 }
-const icon = path.join(stage, "cutroom.ico");
+const icon = path.join(stage, "mortar.ico");
 await writeFile(icon, Buffer.concat([header, ...icons.map((i) => i.png)]));
 await mkdir(path.join(studio, "native"));
 await copyFile(native, path.join(studio, "native", "resvg.node"));
@@ -111,11 +111,11 @@ await bundle({
   bundle: true,
   sourcemap: false,
   banner: {
-    js: "import {createRequire as cutroomRequire} from 'node:module';const require=cutroomRequire(import.meta.url);",
+    js: "import {createRequire as mortarRequire} from 'node:module';const require=mortarRequire(import.meta.url);",
   },
   plugins: [
     {
-      name: "cutroom-resvg-binding",
+      name: "mortar-resvg-binding",
       setup(build) {
         build.onResolve({ filter: /^\.\/js-binding\.js$/ }, (args) =>
           args.importer.includes("resvg-js")
@@ -130,13 +130,13 @@ await build({
   targets: Platform.WINDOWS.createTarget(["portable"], Arch.x64),
   publish: "never",
   config: {
-    appId: "org.brickbrick.cutroom",
-    productName: "Cutroom",
+    appId: "org.brickbrick.mortar",
+    productName: "Mortar",
     electronVersion: manifest.devDependencies.electron,
     directories: { app: shell, output: path.join(root, "release") },
     extraResources: [{ from: studio, to: "studio" }],
     npmRebuild: false,
     win: { target: "portable", icon, signExecutable: false },
-    portable: { artifactName: "Cutroom-${version}-windows-x64.exe" },
+    portable: { artifactName: "Mortar-${version}-windows-x64.exe" },
   },
 });

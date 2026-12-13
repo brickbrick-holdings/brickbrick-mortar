@@ -3,14 +3,14 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 export const root =
-  process.env.CUTROOM_ROOT ||
+  process.env.MORTAR_ROOT ||
   fileURLToPath(new URL("../../../", import.meta.url));
 const children = new Set<ReturnType<typeof spawn>>();
 export function stopMediaJobs() {
   for (const child of children) child.kill();
 }
 export const data = path.resolve(
-  process.env.CUTROOM_DATA_DIR || path.join(root, ".cutroom"),
+  process.env.MORTAR_DATA_DIR || path.join(root, ".mortar"),
 );
 export function executable(tool: "ffmpeg" | "ffprobe") {
   const local = path.join(

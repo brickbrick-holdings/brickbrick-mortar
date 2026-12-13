@@ -1,3 +1,4 @@
+import { displayText, clockTime } from "@mortar/timeline-schema";
 import { useEffect, useRef, useState } from "react";
 import { Maximize, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import {
@@ -12,7 +13,7 @@ import {
   type Project,
   type Clip,
   type Asset,
-} from "@cutroom/timeline-schema";
+} from "@mortar/timeline-schema";
 import { edit, ui, useEditor, useUI, seek } from "./store";
 
 let audioContext: AudioContext | undefined;
@@ -40,12 +41,14 @@ export function togglePlay() {
   }
   ui({
     playing: !s.playing,
+    shuttle: 1,
     frame: !s.playing && s.frame >= end ? 0 : s.frame,
   });
 }
 export default function Preview() {
   const doc = useEditor((s) => s.project),
     { frame, playing, selected } = useUI();
+  const greenCanvas = useRef<HTMLCanvasElement | null>(null);
   const ref = useRef<HTMLCanvasElement>(null),
     container = useRef<HTMLDivElement>(null);
   const gesture = useRef<{
@@ -81,7 +84,7 @@ export default function Preview() {
       const p = useEditor.getState().project;
       const st = useUI.getState();
       const w = p.aspect === "16:9" ? 1280 : 720,
-        h = p.aspect === "16:9" ? 720 : 1280;
+        h = p.aspect === "9:16" ? 1280 : 720;
       if (surface.width !== w || surface.height !== h) {
         surface.width = w;
         surface.height = h;
@@ -106,8 +109,8 @@ export default function Preview() {
         const tick = Math.floor(carry);
         carry -= tick;
         if (tick) {
-          const next = Math.min(end, st.frame + tick);
-          ui({ frame: next, playing: next < end });
+          const next = Math.max(0, Math.min(end, st.frame + tick * st.shuttle));
+          ui({ frame: next, playing: st.shuttle < 0 ? next > 0 : next < end });
         }
       } else carry = 0;
       wasPlaying = st.playing;
@@ -121,146 +124,206 @@ export default function Preview() {
       for (const role of roles) {
         const track = p.tracks.find((t) => t.role === role)!;
         if (track.muted) continue;
-        const c = track.clips.find(
-          (c) => c.start <= f && c.start + c.duration > f,
-        );
-        if (!c) continue;
-        const local = f - c.start,
-          a = p.assets.find((a) => a.id === c.assetId);
-        let drawable: CanvasImageSource | undefined;
-        if (a) {
-          let src = media.get(c.id);
-          if (!src || src.assetId !== a.id) {
-            if (src?.el instanceof HTMLMediaElement) src.el.pause();
-            src = { assetId: a.id, el: mediaFor(a) };
-            media.set(c.id, src);
-          }
-          active.add(c.id);
-          const el = src.el;
-          if (el instanceof HTMLMediaElement) {
-            const target = c.sourceIn + (local * c.speed) / p.fps;
-            if (
-              el.readyState >= 1 &&
-              !el.seeking &&
-              Math.abs(el.currentTime - target) > (run ? 0.13 : 0.012)
-            ) {
-              try {
-                el.currentTime = target;
-              } catch {
-                /* metadata is loading */
+        for (const c of track.clips.filter(
+          (c) =>
+            c.start <= f &&
+            c.start +
+              c.duration +
+              (c.crossfadeOut ? Math.ceil(0.03 * p.fps) : 0) >
+              f,
+        )) {
+          const local = f - c.start,
+            a = p.assets.find((a) => a.id === c.assetId);
+          let drawable: CanvasImageSource | undefined;
+          if (a) {
+            let src = media.get(c.id);
+            if (!src || src.assetId !== a.id) {
+              if (src?.el instanceof HTMLMediaElement) src.el.pause();
+              src = { assetId: a.id, el: mediaFor(a) };
+              media.set(c.id, src);
+            }
+            active.add(c.id);
+            const el = src.el;
+            if (el instanceof HTMLMediaElement) {
+              const target = c.sourceIn + (local * c.speed) / p.fps;
+              if (
+                el.readyState >= 1 &&
+                !el.seeking &&
+                Math.abs(el.currentTime - target) > (run ? 0.13 : 0.012)
+              ) {
+                try {
+                  el.currentTime = target;
+                } catch {
+                  /* metadata is loading */
+                }
               }
-            }
-            el.playbackRate = c.speed;
-            const level =
-              c.gain *
-              Math.max(
-                0,
-                Math.min(
-                  1,
-                  c.fadeIn ? local / c.fadeIn : 1,
-                  c.fadeOut ? (c.duration - local) / c.fadeOut : 1,
-                ),
-              );
-            if (a.hasAudio && audioContext && !src.gain) {
-              const gain = audioContext.createGain();
-              audioContext.createMediaElementSource(el).connect(gain);
-              gain.connect(audioContext.destination);
-              src.gain = gain;
-            }
-            if (src.gain) {
-              src.gain.gain.value = level;
-              el.volume = 1;
-            } else el.volume = Math.min(1, level);
-            el.muted = c.gain === 0;
-            if (run && el.paused && !el.ended) void el.play().catch(() => {});
-            else if (!run && !el.paused) el.pause();
-            if (el instanceof HTMLVideoElement && el.readyState >= 2)
-              drawable = el;
-          } else if (el.complete && el.naturalWidth) drawable = el;
-        }
-        if (!drawable && c.text === null) continue;
-        const g = gesture.current?.id === c.id ? gesture.current : null,
-          x = (g ? g.dx : c.x) * w,
-          y = (g ? g.dy : c.y) * h,
-          scale = g ? g.scale : c.scale;
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate(((g ? g.rotation : c.rotation) * Math.PI) / 180);
-        ctx.scale(scale, scale);
-        ctx.globalAlpha = alpha(c, local);
-        let ww = 0,
-          hh = 0;
-        if (drawable && a) {
-          const fit = Math.min(w / a.width, h / a.height);
-          ww = a.width * fit;
-          hh = a.height * fit;
-          const source = drawable as HTMLVideoElement | HTMLImageElement;
-          const sw =
-              source instanceof HTMLVideoElement
-                ? source.videoWidth
-                : source.naturalWidth,
-            sh =
-              source instanceof HTMLVideoElement
-                ? source.videoHeight
-                : source.naturalHeight;
-          ctx.drawImage(
-            drawable,
-            sw * c.crop,
-            sh * c.crop,
-            sw * (1 - 2 * c.crop),
-            sh * (1 - 2 * c.crop),
-            -ww / 2,
-            -hh / 2,
-            ww,
-            hh,
-          );
-        } else {
-          const size = (c.fontSize * h) / 1080;
-          const anim = entrance(c, local, p.fps);
-          ctx.globalAlpha *= anim.opacity;
-          ctx.translate(0, anim.shift * size);
-          ctx.scale(anim.scale, anim.scale);
-          ctx.font =
-            (c.bold ? "bold " : "normal ") +
-            size +
-            'px "' +
-            fonts[c.font] +
-            '"';
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          const lines = (c.text ?? "").split(/\r?\n/);
-          ww = Math.max(1, ...lines.map((s) => ctx.measureText(s).width));
-          hh = size * 1.2 * lines.length;
-          if (c.box) {
-            ctx.fillStyle = "rgba(17,17,17,.8)";
-            ctx.fillRect(-ww / 2 - size * 0.12, -hh / 2, ww + size * 0.24, hh);
+              el.playbackRate = c.speed;
+              const level =
+                c.gain *
+                (local >= c.duration
+                  ? Math.max(0, 1 - (local - c.duration) / (0.03 * p.fps))
+                  : 1) *
+                Math.max(
+                  0,
+                  Math.min(
+                    1,
+                    c.fadeIn ? local / c.fadeIn : 1,
+                    c.fadeOut ? (c.duration - local) / c.fadeOut : 1,
+                  ),
+                );
+              if (a.hasAudio && audioContext && !src.gain) {
+                const gain = audioContext.createGain();
+                audioContext.createMediaElementSource(el).connect(gain);
+                gain.connect(audioContext.destination);
+                src.gain = gain;
+              }
+              if (src.gain) {
+                src.gain.gain.value = level;
+                el.volume = 1;
+              } else el.volume = Math.min(1, level);
+              el.muted = c.gain === 0;
+              if (run && st.shuttle > 0 && el.paused && !el.ended)
+                void el.play().catch(() => {});
+              else if ((!run || st.shuttle < 0) && !el.paused) el.pause();
+              if (el instanceof HTMLVideoElement && el.readyState >= 2)
+                drawable = el;
+            } else if (el.complete && el.naturalWidth) drawable = el;
           }
-          ctx.fillStyle = c.color;
-          lines.forEach((s, i) =>
-            ctx.fillText(s, 0, (i - (lines.length - 1) / 2) * size * 1.2),
-          );
-        }
-        ctx.restore();
-        if (!track.locked)
-          bounds.current.push({ id: c.id, x, y, w: ww * scale, h: hh * scale });
-        if (c.id === id && show.current && !run) {
+          if (local >= c.duration || (!drawable && c.text === null)) continue;
+          const g = gesture.current?.id === c.id ? gesture.current : null,
+            x = (g ? g.dx : c.x) * w,
+            y = (g ? g.dy : c.y) * h,
+            scale = g ? g.scale : c.scale;
           ctx.save();
-          ctx.strokeStyle = "#e59a3c";
-          ctx.lineWidth = 2;
-          ctx.strokeRect(
-            x - (ww * scale) / 2,
-            y - (hh * scale) / 2,
-            ww * scale,
-            hh * scale,
-          );
-          ctx.fillStyle = "#e59a3c";
-          ctx.fillRect(
-            x + (ww * scale) / 2 - 5,
-            y + (hh * scale) / 2 - 5,
-            10,
-            10,
-          );
+          ctx.translate(x, y);
+          ctx.rotate(((g ? g.rotation : c.rotation) * Math.PI) / 180);
+          ctx.scale(scale, scale);
+          ctx.globalAlpha = alpha(c, local);
+          let ww = 0,
+            hh = 0;
+          if (drawable && a) {
+            const fit = Math.min(w / a.width, h / a.height);
+            ww = a.width * fit;
+            hh = a.height * fit;
+            const source = drawable as HTMLVideoElement | HTMLImageElement;
+            const sw =
+                source instanceof HTMLVideoElement
+                  ? source.videoWidth
+                  : source.naturalWidth,
+              sh =
+                source instanceof HTMLVideoElement
+                  ? source.videoHeight
+                  : source.naturalHeight;
+            ctx.filter = "saturate(" + (c.saturation ?? 1) + ")";
+            let visual: CanvasImageSource = drawable;
+            if (c.keyGreen) {
+              const cache =
+                greenCanvas.current ??
+                (greenCanvas.current = document.createElement("canvas"));
+              cache.width = Math.min(sw, 640);
+              cache.height = Math.max(1, Math.round((cache.width * sh) / sw));
+              const k = cache.getContext("2d", { willReadFrequently: true })!;
+              k.drawImage(drawable, 0, 0, cache.width, cache.height);
+              const image = k.getImageData(0, 0, cache.width, cache.height);
+              for (let j = 0; j < image.data.length; j += 4) {
+                const d = image.data;
+                if (
+                  d[j + 1] > 60 &&
+                  d[j + 1] > d[j] * 1.5 &&
+                  d[j + 1] > d[j + 2] * 1.5
+                )
+                  d[j + 3] = 0;
+              }
+              k.putImageData(image, 0, 0);
+              visual = cache;
+            }
+            ctx.drawImage(
+              visual,
+              (c.keyGreen ? greenCanvas.current!.width : sw) * c.crop,
+              (c.keyGreen ? greenCanvas.current!.height : sh) * c.crop,
+              (c.keyGreen ? greenCanvas.current!.width : sw) * (1 - 2 * c.crop),
+              (c.keyGreen ? greenCanvas.current!.height : sh) *
+                (1 - 2 * c.crop),
+              -ww / 2,
+              -hh / 2,
+              ww,
+              hh,
+            );
+          } else {
+            const size = (c.fontSize * h) / 1080;
+            const anim = entrance(c, local, p.fps);
+            ctx.globalAlpha *= anim.opacity;
+            ctx.translate(0, anim.shift * size);
+            ctx.scale(anim.scale, anim.scale);
+            ctx.font =
+              (c.bold ? "bold " : "normal ") +
+              size +
+              'px "' +
+              fonts[c.font] +
+              '"';
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            const lines = displayText(p, c, f).split(/\r?\n/);
+            ww = Math.max(1, ...lines.map((s) => ctx.measureText(s).width));
+            hh = size * 1.2 * lines.length;
+            if (c.box) {
+              ctx.fillStyle = "rgba(17,17,17,.8)";
+              ctx.fillRect(
+                -ww / 2 - size * 0.12,
+                -hh / 2,
+                ww + size * 0.24,
+                hh,
+              );
+            }
+            ctx.fillStyle = c.color;
+            lines.forEach((s, i) =>
+              ctx.fillText(s, 0, (i - (lines.length - 1) / 2) * size * 1.2),
+            );
+          }
           ctx.restore();
+          if (g) {
+            ctx.save();
+            ctx.strokeStyle = "#C8452D";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            if (Math.abs(g.dx - 0.5) < 0.015) {
+              ctx.moveTo(w / 2, 0);
+              ctx.lineTo(w / 2, h);
+            }
+            if (Math.abs(g.dy - 0.5) < 0.015) {
+              ctx.moveTo(0, h / 2);
+              ctx.lineTo(w, h / 2);
+            }
+            ctx.stroke();
+            ctx.restore();
+          }
+          if (!track.locked)
+            bounds.current.push({
+              id: c.id,
+              x,
+              y,
+              w: ww * scale,
+              h: hh * scale,
+            });
+          if (c.id === id && show.current && !run) {
+            ctx.save();
+            ctx.strokeStyle = "#C8452D";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(
+              x - (ww * scale) / 2,
+              y - (hh * scale) / 2,
+              ww * scale,
+              hh * scale,
+            );
+            ctx.fillStyle = "#C8452D";
+            ctx.fillRect(
+              x + (ww * scale) / 2 - 5,
+              y + (hh * scale) / 2 - 5,
+              10,
+              10,
+            );
+            ctx.restore();
+          }
         }
       }
       for (const [key, { el }] of media)
@@ -288,25 +351,17 @@ export default function Preview() {
   };
   return (
     <section className="monitor panel">
-      <header className="panel-head">
-        <h2>Program monitor</h2>
-        <button
-          className="format"
-          title="Switch aspect ratio"
-          onClick={() =>
-            edit((p) => {
-              p.aspect = p.aspect === "16:9" ? "9:16" : "16:9";
-            })
-          }
-        >
-          {doc.aspect}
-        </button>
-      </header>
       <div className="stage" ref={container}>
         <canvas
           ref={ref}
           aria-label="Program preview. Drag a layer to reposition it"
-          className={doc.aspect === "16:9" ? "wide" : "tall"}
+          className={
+            doc.aspect === "16:9"
+              ? "wide"
+              : doc.aspect === "1:1"
+                ? "square"
+                : "tall"
+          }
           onPointerDown={(e) => {
             if (!show.current) return;
             const pt = position(e),
@@ -327,6 +382,7 @@ export default function Preview() {
               Math.abs(px - hit.x - hit.w / 2) < 16 &&
               Math.abs(py - hit.y - hit.h / 2) < 16;
             ui({ selected: c.id, playing: false });
+            window.dispatchEvent(new Event("inspect-clip"));
             gesture.current = {
               id: c.id,
               c: { ...c },
@@ -390,7 +446,8 @@ export default function Preview() {
       </div>
       <div className="transport">
         <span className="tc">
-          {tc(frame, doc.fps)} <small>/ {tc(endFrame(doc), doc.fps)}</small>
+          {clockTime(frame, doc.fps)}{" "}
+          <small>/ {clockTime(endFrame(doc), doc.fps)}</small>
         </span>
         <div className="transport-buttons">
           <button
@@ -419,6 +476,19 @@ export default function Preview() {
             <SkipForward />
           </button>
         </div>
+        <select
+          aria-label="Canvas aspect ratio"
+          value={doc.aspect}
+          onChange={(e) =>
+            edit((p) => {
+              p.aspect = e.target.value as Project["aspect"];
+            })
+          }
+        >
+          {["16:9", "9:16", "1:1"].map((v) => (
+            <option key={v}>{v}</option>
+          ))}
+        </select>
         <div className="view-tools">
           <button
             title="Show layer handles"

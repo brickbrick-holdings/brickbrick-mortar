@@ -1,3 +1,3 @@
-# Cutroom MCP server
+# Mortar MCP server
 
-Reserved for the Phase 4 stdio and Streamable HTTP transports. Phase 1 runs entirely through the local editor and media API.
+Reserved for the Phase 4 stdio and Streamable HTTP transports. The desktop editor uses the local media and assistant APIs.

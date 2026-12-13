@@ -1,7 +1,7 @@
 {
-  "name": "brickbrick-cutroom",
+  "name": "brickbrick-mortar",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@11.25.0",
@@ -9,11 +9,11 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "pnpm --filter @cutroom/timeline-schema build && pnpm --filter @cutroom/server build && pnpm --filter @cutroom/web build",
+    "build": "pnpm --filter @mortar/timeline-schema build && pnpm --filter @mortar/server build && pnpm --filter @mortar/web build",
     "package:win": "pnpm build && node scripts/package-win.mjs",
     "start": "node --env-file-if-exists=.env apps/server/dist/index.js",
-    "dev": "pnpm --filter @cutroom/timeline-schema build && pnpm --parallel --filter @cutroom/server --filter @cutroom/web dev",
-    "test": "pnpm --filter @cutroom/timeline-schema build && tsx --test tests/*.test.ts",
+    "dev": "pnpm --filter @mortar/timeline-schema build && pnpm --parallel --filter @mortar/server --filter @mortar/web dev",
+    "test": "pnpm --filter @mortar/timeline-schema build && tsx --test tests/*.test.ts",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

@@ -1,3 +1,4 @@
+import { type Asset, type Role, insertAsset } from "@mortar/timeline-schema";
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 import { temporal } from "zundo";
@@ -6,7 +7,7 @@ import {
   blank,
   endFrame,
   type Project,
-} from "@cutroom/timeline-schema";
+} from "@mortar/timeline-schema";
 
 type Editor = {
   project: Project;
@@ -33,12 +34,14 @@ export const useEditor = create<Editor>()(
 export const useUI = create<{
   frame: number;
   playing: boolean;
+  shuttle: number;
   selected: string | null;
   message: string;
   saving: string;
   loaded: boolean;
 }>(() => ({
   frame: 0,
+  shuttle: 1,
   playing: false,
   selected: null,
   message: "",
@@ -72,7 +75,7 @@ export async function api<T>(
 ): Promise<T> {
   const res = await fetch("/api/" + url, {
     ...options,
-    headers: { "x-cutroom-client": "local", ...options.headers },
+    headers: { "x-mortar-client": "local", ...options.headers },
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
@@ -134,3 +137,27 @@ window.addEventListener("beforeunload", (e) => {
     e.returnValue = "";
   }
 });
+
+export async function uploadMedia(
+  files: File[],
+  target?: { role: Role; at: number },
+) {
+  let at = target?.at ?? 0;
+  for (const f of files) {
+    const form = new FormData();
+    form.append("file", f);
+    try {
+      const a = await api<Asset>("assets", { method: "POST", body: form });
+      edit((d) => {
+        d.assets.push(a);
+      });
+      if (target)
+        edit((d) => {
+          const c = insertAsset(d, a, target.role, at);
+          at = c.start + c.duration;
+        });
+    } catch (e) {
+      report(e);
+    }
+  }
+}

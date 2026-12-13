@@ -8,11 +8,11 @@ import { chromium } from "@playwright/test";
 
 // Launch the actual portable distribution in a fresh, isolated user directory.
 const exe = path.resolve(
-  process.argv[2] || "release/Cutroom-0.1.0-windows-x64.exe",
+  process.argv[2] || "release/Mortar-0.2.0-windows-x64.exe",
 );
 await access(exe);
-const data = await mkdtemp(path.join(os.tmpdir(), "cutroom-desktop-test-"));
-const env = { ...process.env, CUTROOM_DESKTOP_DATA_DIR: data };
+const data = await mkdtemp(path.join(os.tmpdir(), "mortar-desktop-test-"));
+const env = { ...process.env, MORTAR_DESKTOP_DATA_DIR: data };
 delete env.ELECTRON_RUN_AS_NODE;
 const child = spawn(exe, ["--remote-debugging-port=0"], {
   env,
@@ -55,6 +55,30 @@ try {
     403,
     "Desktop API should require this window’s session",
   );
+  await page.getByLabel("Settings / Keys").click();
+  await page.getByText("Keys are encrypted", { exact: false }).waitFor();
+  const fixture = "mortar-test-" + crypto.randomUUID();
+  await page.getByLabel("local key", { exact: true }).fill(fixture);
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await page.locator("dialog").waitFor({ state: "detached" });
+  const sealed = await readFile(path.join(data, "assistant-settings.bin"));
+  assert.ok(sealed.length > 0 && !sealed.includes(Buffer.from(fixture)));
+  await page.getByLabel("Settings / Keys").click();
+  await page.getByPlaceholder("Saved ••••").waitFor();
+  assert.equal(
+    await page.getByLabel("local key", { exact: true }).inputValue(),
+    "",
+  );
+  await page.getByLabel("Close settings").click();
+  await page.getByLabel("Assistant message").fill("mark here");
+  await page.getByLabel("Send message").click();
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await page.getByRole("button", { name: "Keep all" }).click();
+  await page.getByLabel("Seek to Marker", { exact: true }).waitFor();
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Text", exact: true })
+    .click();
   await page.getByRole("button", { name: "Add caption", exact: true }).click();
   await page.getByLabel("Layer text").fill("Desktop export proof");
   await page.getByRole("button", { name: "Export", exact: true }).click();

@@ -7,7 +7,11 @@ export default defineConfig({
   use: {
     viewport: { width: 1440, height: 900 },
     launchOptions: {
-      executablePath: process.env.CUTROOM_TEST_CHROME || undefined,
+      args: [
+        "--use-fake-device-for-media-stream",
+        "--use-fake-ui-for-media-stream",
+      ],
+      executablePath: process.env.MORTAR_TEST_CHROME || undefined,
     },
     screenshot: "only-on-failure",
   },

@@ -1,6 +1,6 @@
 # Third-party notices
 
-The Cutroom application code is MIT licensed. Third-party software, fonts and example media retain their own terms.
+The Mortar application code is MIT licensed. Third-party software, fonts and example media retain their own terms.
 
 ## Example footage
 
@@ -16,6 +16,6 @@ See [NASA media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-
 
 ## Desktop runtime and media processing
 
-The desktop shell includes Electron and its Chromium notices. The Windows release includes build and runtime dependency license notices under `resources/studio/notices`. Barlow Condensed, IBM Plex Sans and IBM Plex Mono are distributed under the SIL Open Font License.
+The desktop shell includes Electron and its Chromium notices. The Windows release includes build and runtime dependency license notices under `resources/studio/notices`. Inter is distributed under the SIL Open Font License.
 
-Cutroom invokes FFmpeg and FFprobe as separate native programs. The portable release obtains the unmodified, version-pinned Windows essentials archive from [Gyan's FFmpeg builds](https://www.gyan.dev/ffmpeg/builds/) on first use and verifies its SHA-256 digest before extraction. The archive and its binaries are distributed by the upstream provider. See [FFmpeg licensing](https://ffmpeg.org/legal.html). Users can supply their own compatible native binaries instead.
+Mortar invokes FFmpeg and FFprobe as separate native programs. The portable release obtains the unmodified, version-pinned Windows essentials archive from [Gyan's FFmpeg builds](https://www.gyan.dev/ffmpeg/builds/) on first use and verifies its SHA-256 digest before extraction. The archive and its binaries are distributed by the upstream provider. See [FFmpeg licensing](https://ffmpeg.org/legal.html). Users can supply their own compatible native binaries instead.

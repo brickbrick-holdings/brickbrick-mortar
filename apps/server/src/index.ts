@@ -3,10 +3,10 @@ import multipart from "@fastify/multipart";
 import serve from "@fastify/static";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream, existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { projectSchema } from "@cutroom/timeline-schema";
+import { projectSchema } from "@mortar/timeline-schema";
 import { data, root, ff, inputFlags, stopMediaJobs } from "./native.js";
 import {
   init,
@@ -20,13 +20,21 @@ import {
 } from "./library.js";
 import { exportProject, jobs } from "./render.js";
 
+import {
+  loadSettings,
+  publicSettings,
+  saveSettings,
+  transcribe,
+} from "./providers.js";
+import { plan } from "./assistant.js";
+import { indexImported } from "./analysis.js";
 const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024 });
-const port = Number(process.env.CUTROOM_PORT || 4617);
+const port = Number(process.env.MORTAR_PORT || 4617);
 app.addHook("onRequest", async (req, reply) => {
   const port = req.raw.socket.localPort;
   if (
-    process.env.CUTROOM_SESSION &&
-    req.headers["x-cutroom-session"] !== process.env.CUTROOM_SESSION
+    process.env.MORTAR_SESSION &&
+    req.headers["x-mortar-session"] !== process.env.MORTAR_SESSION
   )
     return reply.code(403).send({ error: "Desktop session required" });
   const host = req.headers.host?.toLowerCase();
@@ -45,23 +53,91 @@ app.addHook("onRequest", async (req, reply) => {
     return reply.code(403).send({ error: "Untrusted origin" });
   if (
     !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
-    req.headers["x-cutroom-client"] !== "local"
+    req.headers["x-mortar-client"] !== "local"
   )
     return reply.code(403).send({ error: "Missing local client header" });
   reply.header("X-Content-Type-Options", "nosniff");
 });
 app.setErrorHandler((error: Error & { statusCode?: number }, req, reply) =>
-  reply
-    .code(error.statusCode || 400)
-    .send({
-      error:
-        error instanceof z.ZodError ? error.issues[0].message : error.message,
-    }),
+  reply.code(error.statusCode || 400).send({
+    error:
+      error instanceof z.ZodError ? error.issues[0].message : error.message,
+  }),
 );
 await app.register(multipart, {
   limits: { fileSize: 2 * 1024 ** 3, files: 1, fields: 0 },
 });
 await init();
+await loadSettings();
+const prefs = path.join(
+  process.env.MORTAR_PREFERENCES_DIR || data,
+  "theme.json",
+);
+app.get("/api/theme", async () => {
+  try {
+    return {
+      theme: z
+        .enum(["light", "dark"])
+        .parse(JSON.parse(await readFile(prefs, "utf8"))),
+    };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    return { theme: null };
+  }
+});
+app.put("/api/theme", async (req) => {
+  const { theme } = z
+    .object({ theme: z.enum(["light", "dark"]) })
+    .parse(req.body);
+  const tmp = prefs + "." + crypto.randomUUID();
+  await writeFile(tmp, JSON.stringify(theme));
+  await rename(tmp, prefs);
+  return { theme };
+});
+app.post("/api/import-library", async () => {
+  const picker = (
+    globalThis as typeof globalThis & {
+      mortarPickLibrary?: (validate: (s: unknown) => void) => Promise<boolean>;
+    }
+  ).mortarPickLibrary;
+  if (!picker) throw Error("Open the Windows desktop app to import a library");
+  if ([...jobs.values()].some((job) => job.status === "rendering"))
+    throw Error("Finish the current render first");
+  return {
+    restarting: await picker((s) =>
+      z.object({ revision: z.number().int(), project: projectSchema }).parse(s),
+    ),
+  };
+});
+app.get("/api/settings", async () => publicSettings());
+app.put("/api/settings", async (req) => saveSettings(req.body));
+app.post("/api/assistant", async (req) => {
+  const v = z
+    .object({
+      revision: z.number().int(),
+      message: z.string().trim().min(1).max(4000),
+      selected: z.string().nullable(),
+      at: z.number().int().nonnegative(),
+      vibe: z.boolean(),
+    })
+    .parse(req.body);
+  if (v.revision !== saved.revision)
+    throw Error("Save the current sequence first");
+  return plan(saved.project, v.message, v.selected, v.at, v.vibe);
+});
+app.post("/api/dictate", async (req) => {
+  const part = await req.file({ limits: { fileSize: 12 * 1024 * 1024 } });
+  if (!part) throw Error("Record a command first");
+  const buf = await part.toBuffer();
+  if (buf.length > 12 * 1024 * 1024) throw Error("Record a shorter command");
+  return {
+    text: (await transcribe(buf, part.mimetype))
+      .map((w) => w.word)
+      .join(" ")
+      .trim(),
+  };
+});
+
 await app.register(serve, { root: data, serve: false });
 app.get("/api/project", async () => saved);
 let saving = false;
@@ -70,12 +146,10 @@ app.put("/api/project", async (req, reply) => {
     .object({ revision: z.number().int(), project: projectSchema })
     .parse(req.body);
   if (saving || revision !== saved.revision)
-    return reply
-      .code(409)
-      .send({
-        error:
-          "Project changed in another window. Reload to use the latest version.",
-      });
+    return reply.code(409).send({
+      error:
+        "Project changed in another window. Reload to use the latest version.",
+    });
   for (const asset of project.assets) {
     const canonical = library.get(asset.id);
     if (!canonical || JSON.stringify(canonical) !== JSON.stringify(asset))
@@ -101,7 +175,9 @@ app.post("/api/assets", async (req) => {
     const input = path.join(tmp, "upload");
     await pipeline(part.file, createWriteStream(input, { flags: "wx" }));
     if (part.file.truncated) throw Error("File exceeds 2 GB");
-    return await importMedia(input, name);
+    const asset = await importMedia(input, name);
+    indexImported(asset);
+    return asset;
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -182,7 +258,7 @@ app.get<{ Params: { id: string } }>(
     return reply
       .header(
         "Content-Disposition",
-        'attachment; filename="cutroom-export.' + j.file.split(".").pop() + '"',
+        'attachment; filename="mortar-export.' + j.file.split(".").pop() + '"',
       )
       .sendFile(j.file, path.join(data, "renders"));
   },
@@ -195,4 +271,4 @@ export async function close() {
   stopMediaJobs();
   await app.close();
 }
-if (!process.env.CUTROOM_SESSION) console.log("Cutroom is ready at " + address);
+if (!process.env.MORTAR_SESSION) console.log("Mortar is ready at " + address);

@@ -51,6 +51,25 @@ export const clipSchema = z.object({
   font: z.enum(["sans", "serif", "mono"]).default("sans"),
   bold: z.boolean().default(true),
   animation: z.enum(["none", "fade", "slide", "pop"]).default("none"),
+  crossfadeOut: z.boolean().optional(),
+  words: z
+    .array(z.object({ word: z.string().max(300), start: frame, end: frame }))
+    .max(1000)
+    .optional(),
+  counter: z.string().max(120).optional(),
+  denoise: z.boolean().optional(),
+  keyGreen: z.boolean().optional(),
+  saturation: z.number().min(0).max(2).optional(),
+  takes: z
+    .array(
+      z.object({
+        sourceIn: z.number().nonnegative(),
+        duration: length,
+        label: z.string().max(120),
+      }),
+    )
+    .max(100)
+    .optional(),
   rotation: z.number().min(-180).max(180),
   opacity: z.number().min(0).max(1),
   fadeIn: frame,
@@ -78,7 +97,9 @@ export const projectSchema = z
     version: z.literal(VERSION),
     name: z.string().trim().min(1).max(120),
     fps: z.union([z.literal(30), z.literal(60)]),
-    aspect: z.enum(["16:9", "9:16"]),
+    aspect: z.enum(["16:9", "9:16", "1:1"]),
+    normalize: z.boolean().optional(),
+    script: z.string().max(20000).optional(),
     assets: z.array(assetSchema).max(1000),
     tracks: z.array(trackSchema).length(6),
     markers: z.array(markerSchema).max(2000),
@@ -96,9 +117,12 @@ export const projectSchema = z
       for (const c of [...t.clips].sort((a, b) => a.start - b.start)) {
         if (ids.has(c.id)) problem("Duplicate clip identifier");
         ids.add(c.id);
-        if (c.start < end || c.start + c.duration > MAX_FRAMES)
+        if (
+          (t.role !== "graphics" && c.start < end) ||
+          c.start + c.duration > MAX_FRAMES
+        )
           problem("Clips must fit the track without overlap");
-        end = c.start + c.duration;
+        end = Math.max(end, c.start + c.duration);
         if (c.text !== null) {
           if (!["graphics", "captions"].includes(t.role) || c.assetId !== null)
             problem("Text belongs on a graphics or captions track");
@@ -305,4 +329,86 @@ export function tc(frame: number, fps: number) {
   return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60, frame % fps]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
+}
+
+export function displayText(p: Project, c: Clip, frame: number) {
+  return c.counter
+    ? String(
+        p.markers.filter(
+          (m) =>
+            m.label.toLowerCase().includes(c.counter!.toLowerCase()) &&
+            m.frame <= frame,
+        ).length,
+      )
+    : (c.text ?? "");
+}
+export function clockTime(frame: number, fps: number) {
+  const sec = frame / fps;
+  return (
+    String(Math.floor(sec / 60)).padStart(2, "0") +
+    ":" +
+    (sec % 60).toFixed(1).padStart(4, "0")
+  );
+}
+export * from "./proposals.js";
+
+export function pacingHeat(p: Project, total: number, bins = 96) {
+  const heat = Array.from({ length: bins }, () => ({
+    sum: 0,
+    silent: 0,
+    cuts: 0,
+  }));
+  for (const t of p.tracks) {
+    if (t.muted) continue;
+    for (const clip of t.clips) {
+      const first = Math.floor((clip.start / total) * bins),
+        last = Math.min(
+          bins - 1,
+          Math.floor(((clip.start + clip.duration) / total) * bins),
+        );
+      if (t.role === "video" && heat[first]) heat[first].cuts++;
+      const a = p.assets.find((a) => a.id === clip.assetId);
+      if (!a?.hasAudio || !a.peaks.length || !a.durationSec) continue;
+      for (let i = first; i <= last; i++) {
+        const bin = heat[i];
+        if (!bin) continue;
+        for (let j = 0; j < 8; j++) {
+          const f = (total * (i + (j + 0.5) / 8)) / bins;
+          if (f < clip.start || f >= clip.start + clip.duration) continue;
+          const index = Math.min(
+            a.peaks.length - 1,
+            Math.floor(
+              ((clip.sourceIn + ((f - clip.start) * clip.speed) / p.fps) *
+                a.peaks.length) /
+                a.durationSec,
+            ),
+          );
+          const level = (a.peaks[index] || 0) * clip.gain;
+          bin.sum += level / 8;
+          if (level < 0.025) bin.silent += 0.125;
+        }
+      }
+    }
+  }
+  return heat.map((b) =>
+    Math.max(
+      0,
+      Math.min(
+        1,
+        b.sum * (1 - Math.min(1, b.silent) * 0.55) +
+          Math.min(0.4, b.cuts * 0.2),
+      ),
+    ),
+  );
+}
+export function swapTake(p: Project, id: string, index: number) {
+  const { t, c } = writable(p, id),
+    take = c.takes?.[index];
+  if (!take) throw Error("Take is unavailable");
+  const oldEnd = c.start + c.duration;
+  for (const peer of t.clips)
+    if (peer.id !== id && peer.start >= oldEnd)
+      peer.start += take.duration - c.duration;
+  c.duration = take.duration;
+  c.sourceIn = take.sourceIn;
 }

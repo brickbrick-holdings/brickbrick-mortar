@@ -1,6 +1,6 @@
 node_modules/
 dist/
-.cutroom/
+.mortar/
 .tools/
 test-results/
 playwright-report/

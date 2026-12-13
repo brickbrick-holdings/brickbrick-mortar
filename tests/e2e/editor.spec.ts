@@ -7,7 +7,7 @@ import os from "node:os";
 
 let dir: string, server: ChildProcess, origin: string;
 const root = process.cwd(),
-  headers = { "x-cutroom-client": "local" };
+  headers = { "x-mortar-client": "local" };
 function binary(name: string) {
   const local = path.join(
     root,
@@ -20,10 +20,10 @@ function binary(name: string) {
   );
 }
 test.beforeAll(async () => {
-  dir = await mkdtemp(path.join(os.tmpdir(), "cutroom-e2e-"));
+  dir = await mkdtemp(path.join(os.tmpdir(), "mortar-e2e-"));
   server = spawn(process.execPath, ["apps/server/dist/index.js"], {
     cwd: root,
-    env: { ...process.env, CUTROOM_PORT: "0", CUTROOM_DATA_DIR: dir },
+    env: { ...process.env, MORTAR_PORT: "0", MORTAR_DATA_DIR: dir },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -89,6 +89,10 @@ test("import, split, undo, edit, save, reopen and render an actual H.264 movie",
   await page.getByRole("button", { name: "Redo", exact: true }).click();
   await expect(clip).toHaveCount(2);
   await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Media", exact: true })
+    .click();
   const sample = path.join(dir, "art.svg");
   await writeFile(
     sample,
@@ -102,6 +106,10 @@ test("import, split, undo, edit, save, reopen and render an actual H.264 movie",
     ]);
   await expect(page.getByTitle("Append art.svg to timeline")).toBeVisible();
   await expect(page.locator(".asset")).toHaveCount(6);
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Text", exact: true })
+    .click();
   await page.getByRole("button", { name: "Add title", exact: true }).click();
   await page.getByLabel("Layer text").fill("Phase one");
   await expect(
@@ -161,9 +169,16 @@ test("starts a portrait 60 fps sequence and renders a short 4K WebM", async ({
   await page.goto(origin);
   await page.getByLabel("Open sequence settings").click();
   await page.getByLabel("New sequence name").fill("Vertical study");
-  await page.getByRole("combobox", { name: /^Canvas/ }).selectOption("9:16");
+  await page
+    .getByRole("dialog")
+    .getByRole("combobox", { name: /^Canvas/ })
+    .selectOption("9:16");
   await page.getByRole("combobox", { name: /^Timebase/ }).selectOption("60");
   await page.getByRole("button", { name: "Create sequence" }).click();
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Text", exact: true })
+    .click();
   await page.getByRole("button", { name: "Add caption", exact: true }).click();
   const length = page.getByLabel("Length (s)", { exact: true });
   await page.getByRole("combobox", { name: /^Entrance/ }).selectOption("pop");
@@ -254,4 +269,160 @@ test("native imports handle MOV, WebM, MP3 and PNG with playable proxies", async
         ).peaks.length,
       ).toBeGreaterThan(0);
   }
+});
+
+test("both themes fit desktop sizes; proposal review, partial acceptance, undo and scope", async ({
+  page,
+  request,
+}, info) => {
+  page.setDefaultTimeout(12000);
+  await page.goto(origin);
+  await page.getByLabel("Project title").waitFor();
+  for (const [width, height] of [
+    [1440, 900],
+    [1024, 768],
+    [850, 650],
+  ]) {
+    await page.setViewportSize({ width, height });
+    for (const theme of ["dark", "light"]) {
+      if ((await page.locator("html").getAttribute("data-theme")) !== theme)
+        await page.getByLabel("Toggle theme").click();
+      expect(
+        await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth <= innerWidth &&
+            document.documentElement.scrollHeight <= innerHeight,
+        ),
+      ).toBe(true);
+      const preview = await page.locator("canvas").boundingBox();
+      expect(preview!.height).toBeGreaterThan(60);
+      await page.screenshot({
+        path: info.outputPath(theme + "-" + width + ".png"),
+      });
+    }
+  }
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const before = await page.locator(".stage canvas").boundingBox();
+  await page.getByLabel("Collapse context panel").click();
+  await expect(page.locator(".context")).toHaveCount(0);
+  await page.keyboard.press("]");
+  await expect(page.locator(".context")).toBeVisible();
+  expect(before!.width).toBeGreaterThan(100);
+  await page.getByLabel("Assistant message").fill("Make it 1:1");
+  await page.getByLabel("Send message").click();
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await page.getByRole("button", { name: "Keep all" }).click();
+  await expect(page.getByLabel("Canvas aspect ratio")).toHaveValue("1:1");
+  await page.getByLabel("Undo proposal").click();
+  await expect(page.getByLabel("Canvas aspect ratio")).not.toHaveValue("1:1");
+  const { createServer } = await import("node:http");
+  const model = createServer(async (req, res) => {
+    expect(req.url).toBe("/v1/chat/completions");
+    let body = "";
+    for await (const part of req) body += part;
+    const data = JSON.parse(body);
+    expect(data.model).toBe("fixture-model");
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify([
+                { tool: "add_marker", start: 0, text: "A" },
+                { tool: "add_marker", start: 0.1, text: "B" },
+              ]),
+            },
+          },
+        ],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
+  try {
+    const addr = model.address() as { port: number };
+    const config = await request.put(origin + "/api/settings", {
+      headers,
+      data: {
+        provider: "local",
+        model: "fixture-model",
+        localUrl: "http://127.0.0.1:" + addr.port + "/v1",
+        keys: { local: "test-only" },
+      },
+    });
+    expect(config.ok()).toBe(true);
+    expect(await config.text()).not.toContain("test-only");
+    await page.getByLabel("Assistant message").fill("Place two beat markers");
+    await page.getByLabel("Send message").click();
+    await page.getByRole("button", { name: "Review changes" }).last().click();
+    await page.getByLabel("Include marker 2").click();
+    await page.getByRole("button", { name: "Keep selected" }).click();
+    await expect(page.getByLabel("Seek to A", { exact: true })).toHaveCount(1);
+    await expect(page.getByLabel("Seek to B", { exact: true })).toHaveCount(0);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      model.close((e) => (e ? reject(e) : resolve())),
+    );
+  }
+});
+
+test("dictated commands retain the recording playhead and operating-system files drop onto a track", async ({
+  page,
+  context,
+  request,
+}) => {
+  page.setDefaultTimeout(15000);
+  await context.grantPermissions(["microphone"], { origin });
+  await page.goto(origin);
+  await page.getByLabel("Open sequence settings").click();
+  await page.getByLabel("New sequence name").fill("Voice and drop");
+  await page.getByRole("button", { name: "Create sequence" }).click();
+  const bytes = [
+    ...(await readFile(path.join(root, "examples/lunar-study/traverse.mp4"))),
+  ];
+  const transfer = await page.evaluateHandle((data) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(
+      new File([new Uint8Array(data)], "Dropped footage.mp4", {
+        type: "video/mp4",
+      }),
+    );
+    return transfer;
+  }, bytes);
+  const lane = page.locator(".track-row.video .lane");
+  const bounds = await lane.boundingBox();
+  await lane.dispatchEvent("drop", {
+    dataTransfer: transfer,
+    clientX: bounds!.x,
+    clientY: bounds!.y + 5,
+  });
+  await expect(
+    page.getByRole("button", { name: "Select clip Dropped footage.mp4" }),
+  ).toHaveCount(1);
+  await page.route("**/api/dictate", async (route) => {
+    expect(route.request().postDataBuffer()!.length).toBeGreaterThan(200);
+    await route.fulfill({ json: { text: "mark here" } });
+  });
+  await page.getByLabel("Play", { exact: true }).click();
+  await page.keyboard.down("v");
+  await expect(page.getByLabel("Stop dictation")).toBeVisible();
+  await expect
+    .poll(async () => page.locator(".transport .tc").innerText())
+    .not.toContain("00:00.0 /");
+  await page.keyboard.up("v");
+  await expect(page.getByLabel("Assistant message")).toHaveValue("mark here");
+  await page.getByLabel("Pause", { exact: true }).click();
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/assistant"));
+  await page.getByLabel("Send message").click();
+  const at = (await sent).postDataJSON().at;
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await page.getByRole("button", { name: "Keep all" }).click();
+  await expect
+    .poll(async () => {
+      const d = await (await request.get(origin + "/api/project")).json();
+      return d.project.markers.find((m: any) => m.label === "Marker")?.frame;
+    })
+    .toBe(at);
 });

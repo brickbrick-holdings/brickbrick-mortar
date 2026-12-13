@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useReview, toggleRegion, resolveProposal } from "./review";
+import { uploadMedia } from "./store";
+import { clockTime, pacingHeat } from "@mortar/timeline-schema";
+import { useStore } from "zustand";
+import { Undo2, Redo2, Layers3 } from "lucide-react";
+import { useEffect, useRef, useState, useMemo } from "react";
 import {
   Film,
   Layers,
@@ -30,7 +35,7 @@ import {
   insertAsset,
   type Clip,
   type Role,
-} from "@cutroom/timeline-schema";
+} from "@mortar/timeline-schema";
 import { useEditor, useUI, ui, seek, edit } from "./store";
 const icons = {
   video: Film,
@@ -65,6 +70,24 @@ export function Timeline() {
     { frame, selected } = useUI(),
     [zoom, setZoom] = useState(1),
     [snap, setSnap] = useState(true);
+  const history = useStore(useEditor.temporal, (v) => v),
+    [extra, expand] = useState(false),
+    [{ active, entries }] = [useReview()],
+    review = entries.find((e) => e.id === active && e.status === "pending"),
+    [drop, D] = useState<{ role: Role; frame: number } | null>(null);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (
+        e.key.toLowerCase() === "n" &&
+        !e.repeat &&
+        !document.querySelector("dialog[open]") &&
+        !(e.target as HTMLElement)?.closest("input,select,textarea")
+      )
+        setSnap((v) => !v);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   const scroll = useRef<HTMLDivElement>(null),
     [viewport, setViewport] = useState(900),
     [ghost, setGhost] = useState<{
@@ -86,7 +109,7 @@ export function Timeline() {
     ro.observe(scroll.current!);
     return () => ro.disconnect();
   }, []);
-  const label = viewport < 650 ? 98 : 128,
+  const label = 80,
     end = endFrame(p),
     maxFrame = Math.max(
       p.fps * 16,
@@ -96,6 +119,7 @@ export function Timeline() {
         2 *
         p.fps,
     );
+  const heat = useMemo(() => pacingHeat(p, maxFrame), [p, maxFrame]);
   const width = Math.max(180, (viewport - label - 2) * zoom),
     ppf = width / maxFrame;
   const quantize = (n: number, id?: string) => {
@@ -136,6 +160,7 @@ export function Timeline() {
   ) {
     e.stopPropagation();
     ui({ selected: c.id, playing: false });
+    window.dispatchEvent(new Event("inspect-clip"));
     if (locked) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = {
@@ -192,8 +217,6 @@ export function Timeline() {
   return (
     <section className="timeline panel">
       <header className="timeline-tools">
-        <h2>Timeline</h2>
-        <span className="rule" />
         <button
           title="Split selected clip (S)"
           aria-label="Split selected clip"
@@ -206,6 +229,7 @@ export function Timeline() {
           }
         >
           <Scissors />
+          Split
         </button>
         <button
           title="Delete selected clip"
@@ -213,6 +237,30 @@ export function Timeline() {
           onClick={() => selected && edit((d) => remove(d, selected, false))}
         >
           <Trash2 />
+          Delete
+        </button>
+        <button
+          aria-label="Undo"
+          disabled={!history.pastStates.length}
+          onClick={() => history.undo()}
+        >
+          <Undo2 />
+          Undo
+        </button>
+        <button
+          aria-label="Redo"
+          disabled={!history.futureStates.length}
+          onClick={() => history.redo()}
+        >
+          <Redo2 />
+          Redo
+        </button>
+        <button
+          title="Show additional tracks"
+          aria-pressed={extra}
+          onClick={() => expand(!extra)}
+        >
+          <Layers3 />
         </button>
         <button title="Add marker" onClick={marker}>
           <Flag />
@@ -225,7 +273,7 @@ export function Timeline() {
           <Magnet />
         </button>
         <div className="spacer" />
-        <span className="fps">{p.fps} FPS</span>
+        <span className="fps">Zoom</span>
         <button
           aria-label="Zoom timeline out"
           onClick={() => setZoom(Math.max(1, zoom - 0.5))}
@@ -248,6 +296,24 @@ export function Timeline() {
           <Plus />
         </button>
       </header>
+      {review && (
+        <div className="review-bar">
+          <span>
+            {review.included.length} / {review.result.changes.length} changes
+          </span>
+          <button
+            onClick={() => resolveProposal(review.id, true)}
+            disabled={!review.included.length}
+          >
+            {review.included.length === review.result.changes.length
+              ? "Keep all"
+              : "Keep selected"}
+          </button>
+          <button onClick={() => resolveProposal(review.id, false)}>
+            Revert all
+          </button>
+        </div>
+      )}
       <div className="timeline-scroll" ref={scroll}>
         <div
           className="timeline-content"
@@ -293,128 +359,224 @@ export function Timeline() {
               ))}
             </div>
           </div>
-          {roles.map((role) => {
-            const t = p.tracks.find((t) => t.role === role)!,
-              Icon = icons[role];
-            return (
-              <div
-                className={"track-row " + role + (t.muted ? " muted" : "")}
-                data-role={role}
-                key={role}
-              >
-                <div className="track-label">
-                  <Icon />
-                  <span>{labels[role]}</span>
+          <div className="heat-row" aria-label="Timeline pacing heatmap">
+            {heat.map((energy, i) => (
+              <i
+                key={i}
+                style={{
+                  background:
+                    energy < 0.025
+                      ? "var(--border)"
+                      : energy > 0.35
+                        ? "#c8452d"
+                        : "#ad864b",
+                }}
+              />
+            ))}
+          </div>
+          {review && (
+            <div className="diff-lane">
+              {review.result.changes.map((c, i) => {
+                const frame =
+                  "start" in c
+                    ? c.start
+                    : ("id" in c && c.id ? getClip(p, c.id)?.c.start : 0) || 0;
+                const duration =
+                  "end" in c ? c.end - frame : Math.ceil(p.fps * 0.4);
+                return (
                   <button
-                    aria-label={(t.locked ? "Unlock " : "Lock ") + labels[role]}
-                    aria-pressed={t.locked}
-                    onClick={() =>
-                      edit((d) => {
-                        d.tracks.find((t) => t.role === role)!.locked =
-                          !t.locked;
-                      })
-                    }
-                  >
-                    {t.locked ? <Lock /> : <LockOpen />}
-                  </button>
-                  <button
-                    aria-label={(t.muted ? "Unmute " : "Mute ") + labels[role]}
-                    aria-pressed={t.muted}
-                    onClick={() =>
-                      edit((d) => {
-                        d.tracks.find((t) => t.role === role)!.muted = !t.muted;
-                      })
-                    }
-                  >
-                    {t.muted ? <VolumeX /> : <Volume2 />}
-                  </button>
-                </div>
+                    key={i}
+                    className={"diff " + c.kind}
+                    title={c.kind + " · " + clockTime(frame, p.fps)}
+                    aria-label={"Include " + c.kind + " " + (i + 1)}
+                    aria-pressed={review.included.includes(i)}
+                    style={{
+                      left: frame * ppf,
+                      minWidth: Math.max(10, duration * ppf),
+                      top: (i % 2) * 12,
+                    }}
+                    onClick={() => toggleRegion(review.id, i)}
+                  />
+                );
+              })}
+            </div>
+          )}
+          {(
+            [
+              "video",
+              "audio",
+              "captions",
+              "graphics",
+              "music",
+              "overlay",
+            ] as Role[]
+          )
+            .filter(
+              (role) =>
+                extra ||
+                ["video", "audio", "captions"].includes(role) ||
+                p.tracks.find((t) => t.role === role)?.clips.length,
+            )
+            .map((role) => {
+              const t = p.tracks.find((t) => t.role === role)!,
+                Icon = icons[role];
+              return (
                 <div
-                  className="lane"
-                  onPointerDown={(e) => {
-                    if (e.target === e.currentTarget) {
-                      ui({ selected: null, playing: false });
-                      toFrame(e);
-                    }
-                  }}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    const id = e.dataTransfer.getData(
-                      "application/x-cutroom-asset",
-                    );
-                    if (!id) return;
-                    e.preventDefault();
-                    const at = quantize(
-                      (e.clientX -
-                        e.currentTarget.getBoundingClientRect().left) /
-                        ppf,
-                    );
-                    edit((d) => {
-                      const a = d.assets.find((a) => a.id === id);
-                      if (a) insertAsset(d, a, role, at);
-                    });
-                  }}
+                  className={"track-row " + role + (t.muted ? " muted" : "")}
+                  data-role={role}
+                  key={role}
                 >
-                  {t.clips.map((c) => {
-                    const a = p.assets.find((a) => a.id === c.assetId),
-                      g = ghost?.id === c.id ? ghost : c;
-                    return (
-                      <div
-                        key={c.id}
-                        tabIndex={0}
-                        role="button"
-                        aria-label={"Select clip " + (c.text ?? c.name)}
-                        aria-pressed={selected === c.id}
-                        className={
-                          "clip " + (selected === c.id ? "chosen " : "") + role
-                        }
-                        style={{
-                          left: g.start * ppf,
-                          width: Math.max(2, g.duration * ppf - 1),
-                        }}
-                        onFocus={() => ui({ selected: c.id })}
-                        onPointerDown={(e) => begin(e, c, "move", t.locked)}
-                        onPointerMove={(e) => {
-                          const g = proposed(e);
-                          if (g) setGhost(g);
-                        }}
-                        onPointerUp={finish}
-                        onPointerCancel={() => {
-                          setGhost(null);
-                          drag.current = null;
-                        }}
-                      >
-                        {a && a.kind !== "audio" && (
-                          <div
-                            className="filmstrip"
-                            style={{
-                              backgroundImage:
-                                "url(/api/assets/" + a.id + "/thumb)",
-                            }}
+                  <div className="track-label">
+                    <Icon />
+                    <span>{labels[role]}</span>
+                    <button
+                      aria-label={
+                        (t.locked ? "Unlock " : "Lock ") + labels[role]
+                      }
+                      aria-pressed={t.locked}
+                      onClick={() =>
+                        edit((d) => {
+                          d.tracks.find((t) => t.role === role)!.locked =
+                            !t.locked;
+                        })
+                      }
+                    >
+                      {t.locked ? <Lock /> : <LockOpen />}
+                    </button>
+                    <button
+                      aria-label={
+                        (t.muted ? "Unmute " : "Mute ") + labels[role]
+                      }
+                      aria-pressed={t.muted}
+                      onClick={() =>
+                        edit((d) => {
+                          d.tracks.find((t) => t.role === role)!.muted =
+                            !t.muted;
+                        })
+                      }
+                    >
+                      {t.muted ? <VolumeX /> : <Volume2 />}
+                    </button>
+                  </div>
+                  <div
+                    className="lane"
+                    onPointerDown={(e) => {
+                      if (e.target === e.currentTarget) {
+                        ui({ selected: null, playing: false });
+                        toFrame(e);
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      D({
+                        role,
+                        frame: quantize(
+                          (e.clientX -
+                            e.currentTarget.getBoundingClientRect().left) /
+                            ppf,
+                        ),
+                      });
+                    }}
+                    onDragLeave={() => D(null)}
+                    onDrop={(e) => {
+                      const id = e.dataTransfer.getData(
+                        "application/x-mortar-asset",
+                      );
+                      D(null);
+                      e.preventDefault();
+                      const at = quantize(
+                        (e.clientX -
+                          e.currentTarget.getBoundingClientRect().left) /
+                          ppf,
+                      );
+                      if (e.dataTransfer.files.length) {
+                        void uploadMedia(Array.from(e.dataTransfer.files), {
+                          role,
+                          at,
+                        });
+                        return;
+                      }
+                      if (!id) return;
+                      edit((d) => {
+                        const a = d.assets.find((a) => a.id === id);
+                        if (a) insertAsset(d, a, role, at);
+                      });
+                    }}
+                  >
+                    {drop?.role === role && (
+                      <i
+                        className="snap-point"
+                        style={{ left: drop.frame * ppf }}
+                      />
+                    )}
+                    {t.clips.map((c) => {
+                      const a = p.assets.find((a) => a.id === c.assetId),
+                        g = ghost?.id === c.id ? ghost : c;
+                      return (
+                        <div
+                          key={c.id}
+                          tabIndex={0}
+                          role="button"
+                          aria-label={"Select clip " + (c.text ?? c.name)}
+                          aria-pressed={selected === c.id}
+                          className={
+                            "clip " +
+                            (selected === c.id ? "chosen " : "") +
+                            role
+                          }
+                          style={{
+                            left: g.start * ppf,
+                            width: Math.max(2, g.duration * ppf - 1),
+                          }}
+                          onFocus={() => ui({ selected: c.id })}
+                          onPointerDown={(e) => begin(e, c, "move", t.locked)}
+                          onPointerMove={(e) => {
+                            const g = proposed(e);
+                            if (g) setGhost(g);
+                          }}
+                          onPointerUp={finish}
+                          onPointerCancel={() => {
+                            setGhost(null);
+                            drag.current = null;
+                          }}
+                        >
+                          {a && a.kind !== "audio" && (
+                            <div
+                              className="filmstrip"
+                              style={{
+                                backgroundImage:
+                                  "url(/api/assets/" + a.id + "/thumb)",
+                              }}
+                            />
+                          )}
+                          {a?.kind === "audio" && <Wave peaks={a.peaks} />}
+                          {ghost?.id === c.id && (
+                            <small className="trim-clock">
+                              {clockTime(ghost.start, p.fps)} /{" "}
+                              {clockTime(ghost.start + ghost.duration, p.fps)}
+                            </small>
+                          )}
+                          <span className="clip-name">
+                            {c.text !== null ? <Type size={12} /> : null}
+                            {c.text ?? c.name}
+                          </span>
+                          <span
+                            className="handle left"
+                            title="Trim in"
+                            onPointerDown={(e) => begin(e, c, "in", t.locked)}
                           />
-                        )}
-                        {a?.kind === "audio" && <Wave peaks={a.peaks} />}
-                        <span className="clip-name">
-                          {c.text !== null ? <Type size={12} /> : null}
-                          {c.text ?? c.name}
-                        </span>
-                        <span
-                          className="handle left"
-                          title="Trim in"
-                          onPointerDown={(e) => begin(e, c, "in", t.locked)}
-                        />
-                        <span
-                          className="handle right"
-                          title="Trim out"
-                          onPointerDown={(e) => begin(e, c, "out", t.locked)}
-                        />
-                      </div>
-                    );
-                  })}
+                          <span
+                            className="handle right"
+                            title="Trim out"
+                            onPointerDown={(e) => begin(e, c, "out", t.locked)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
           <div className="head-guide" style={{ left: label + frame * ppf }}>
             <i />
           </div>

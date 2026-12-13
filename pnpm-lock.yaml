@@ -35,15 +35,15 @@ importers:
 
   apps/server:
     dependencies:
-      '@cutroom/timeline-schema':
-        specifier: workspace:*
-        version: link:../../packages/timeline-schema
       '@fastify/multipart':
         specifier: ^9.3.0
         version: 9.4.0
       '@fastify/static':
         specifier: ^8.2.0
         version: 8.3.0
+      '@mortar/timeline-schema':
+        specifier: workspace:*
+        version: link:../../packages/timeline-schema
       '@resvg/resvg-js':
         specifier: ^2.6.2
         version: 2.6.2
@@ -59,9 +59,6 @@ importers:
 
   apps/web:
     dependencies:
-      '@cutroom/timeline-schema':
-        specifier: workspace:*
-        version: link:../../packages/timeline-schema
       '@fontsource/barlow-condensed':
         specifier: ^5.2.0
         version: 5.3.1
@@ -71,8 +68,14 @@ importers:
       '@fontsource/ibm-plex-sans':
         specifier: ^5.2.0
         version: 5.3.1
+      '@fontsource/inter':
+        specifier: ^5.3.2
+        version: 5.3.2
+      '@mortar/timeline-schema':
+        specifier: workspace:*
+        version: link:../../packages/timeline-schema
       immer:
-        specifier: ^10.1.0
+        specifier: ^10.2.0
         version: 10.2.0
       lucide-react:
         specifier: ^0.560.0
@@ -444,6 +447,9 @@ packages:
 
   '@fontsource/ibm-plex-sans@5.3.1':
     resolution: {integrity: sha512-hoPG0UApEs3Ih291ylTaf0nRsX8XJOC6xixDJrjyycEUtsNaEG7u4d2YSljBtxfeMtyBJYITGZXq2ssa1J4nQA==}
+
+  '@fontsource/inter@5.3.2':
+    resolution: {integrity: sha512-I+pXQo1WKffhFiryhbijhnUhoTYAy5WXaAXrRWe7VzMFEKUyQEnSrbNB3IogsYpw1rD0RUNm5SzrV5CCuBMQ7w==}
 
   '@isaacs/cliui@9.0.0':
     resolution: {integrity: sha512-AokJm4tuBHillT+FpMtxQ60n8ObyXBatq7jD2/JA9dxbDDokKQm8KMht5ibGzLVU9IJDIKK4TPKgMHEYMn3lMg==}
@@ -2624,6 +2630,8 @@ snapshots:
   '@fontsource/ibm-plex-mono@5.3.2': {}
 
   '@fontsource/ibm-plex-sans@5.3.1': {}
+
+  '@fontsource/inter@5.3.2': {}
 
   '@isaacs/cliui@9.0.0': {}
 
