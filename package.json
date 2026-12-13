@@ -1,0 +1,29 @@
+{
+  "name": "brickbrick-cutroom",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @cutroom/timeline-schema build && pnpm --filter @cutroom/server build && pnpm --filter @cutroom/web build",
+    "package:win": "pnpm build && node scripts/package-win.mjs",
+    "start": "node --env-file-if-exists=.env apps/server/dist/index.js",
+    "dev": "pnpm --filter @cutroom/timeline-schema build && pnpm --parallel --filter @cutroom/server --filter @cutroom/web dev",
+    "test": "pnpm --filter @cutroom/timeline-schema build && tsx --test tests/*.test.ts",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.0",
+    "@types/node": "^24.0.0",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "prettier": "3.7.4",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3"
+  }
+}
