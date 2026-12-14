@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 const root = await mkdtemp(join(tmpdir(), "mortar-qa-"));
-const exe = resolve("release/v0.4.1/Mortar-0.4.1-windows-x64.exe");
+const exe = resolve("release/v0.5.0/Mortar-0.5.0-windows-x64.exe");
 const cache = join(root, "tools", "ffmpeg-9.1");
 const ff = join(cache, "ffmpeg.exe"),
   probe = join(cache, "ffprobe.exe");
@@ -27,7 +27,8 @@ if (!process.argv.includes("--cold") && existsSync(".tools/ffmpeg.exe")) {
       copyFile(resolve(".tools", name), join(cache, name)),
     );
 }
-const speech = process.argv.includes("--speech"),
+const rhythm = process.argv.includes("--rhythm"),
+  speech = process.argv.includes("--speech") || rhythm,
   offline = process.env.MORTAR_QA_SPEECH_CACHE;
 if (speech && offline) {
   const target = join(root, "tools", "speech");
@@ -105,7 +106,11 @@ try {
     "Lunar field study",
   );
   await expect(page.locator(".asset3")).toHaveCount(4);
-  if (speech) {
+  if (rhythm) {
+    await import("../tests/rhythm-ui.mjs").then((m) =>
+      m.check({ invoke, page, root, sample, ff }),
+    );
+  } else if (speech) {
     await import("../tests/speech-check.mjs").then((m) =>
       m.check({ invoke, page, root, sample, ff, offline: !!offline }),
     );

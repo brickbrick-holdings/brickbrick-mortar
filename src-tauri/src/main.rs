@@ -5,6 +5,7 @@ mod media;
 mod model;
 mod projects;
 mod render;
+mod rhythm;
 mod speech;
 use media::{args, atomic, msg, output, Studio, R};
 use model::{Asset, Project};
@@ -188,6 +189,21 @@ async fn set_settings(st: State<'_, Studio>, settings: assistant::Settings) -> R
     settings.save(&st)
 }
 #[tauri::command]
+async fn test_provider(st: State<'_, Studio>) -> R<String> {
+    let settings = assistant::Settings::load(&st.root)?;
+    let value = assistant::reason(
+        &st.root,
+        settings,
+        "Place a marker named Connection at frame 0".into(),
+        json!({"frame":0,"fps":30,"tracks":[]}),
+    )
+    .await?;
+    if !value.is_array() {
+        return Err("Provider connected but did not return a valid editing response".into());
+    }
+    Ok("Connection verified".into())
+}
+#[tauri::command]
 async fn assistant_edits(st: State<'_, Studio>, message: String, context: Value) -> R<Value> {
     assistant::reason(
         &st.root,
@@ -228,17 +244,25 @@ async fn transcribe(
     }
 }
 #[tauri::command]
+async fn detect_beats(st: State<'_, Studio>, id: String, start: f64, duration: f64) -> R<Vec<f64>> {
+    rhythm::beats(&st, &id, start, duration).await
+}
+#[tauri::command]
 async fn transcribe_clip(
     st: State<'_, Studio>,
     app: AppHandle,
     id: String,
     start: f64,
     duration: f64,
+    local_only: Option<bool>,
 ) -> R<Value> {
     if start < 0. || duration <= 0. || duration > 86400. {
         return Err("Invalid speech range".into());
     }
-    let s = assistant::Settings::load(&st.root)?;
+    let mut s = assistant::Settings::load(&st.root)?;
+    if local_only.unwrap_or(false) {
+        s.speech_byok = false;
+    }
     let ff = st.tools().await?.0;
     let source = st.source(&id)?;
     let mut words = vec![];
@@ -445,9 +469,11 @@ fn main() {
             cloud::cloud_balance,
             get_settings,
             set_settings,
+            test_provider,
             assistant_edits,
             inspect_frame,
             transcribe_clip,
+            detect_beats,
             dictate,
             prepare_speech,
             demo_media,

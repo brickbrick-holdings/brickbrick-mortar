@@ -13,6 +13,23 @@ import {
 } from "./edits";
 import { locate, track, split, type Clip, type Asset } from "./model";
 import { edit, error, selectedIds, ui, useProject, useUI } from "./session";
+import { analyze, applyAutomation, type RhythmRequest } from "./rhythm";
+import { ipc } from "./session";
+async function rhythmAction(req: RhythmRequest) {
+  const p = useProject.getState().project,
+    s = useUI.getState();
+  try {
+    ui({ busy: "Analyzing timeline audio locally…" });
+    const a = await analyze(p, req, s.selected, ipc, s.frame);
+    if (useProject.getState().project !== p)
+      throw Error("The timeline changed. Run the action again.");
+    if (edit((d) => applyAutomation(d, a))) ui({ status: a.label });
+  } catch (e) {
+    error(e);
+  } finally {
+    ui({ busy: "" });
+  }
+}
 import { markHere, removeSelected } from "./Timeline";
 let copied: { fragment: Fragment; assets: Asset[]; fps: number } | undefined;
 let copiedAttributes: Clip | undefined;
@@ -162,6 +179,7 @@ export function ClipMenu() {
     s = useUI(),
     hit = locate(p, s.selected);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null),
+    [dialogue, chooseDialogue] = useState(false),
     [picking, pick] = useState(false),
     [groups, setGroups] = useState<Group[]>([
       "transform",
@@ -189,8 +207,8 @@ export function ClipMenu() {
     };
   }, []);
   useEffect(() => {
-    if (picking) dialog.current?.showModal();
-  }, [picking]);
+    if (picking || dialogue) dialog.current?.showModal();
+  }, [picking, dialogue]);
   useEffect(() => {
     const el = menu.current;
     if (pos && el) {
@@ -201,6 +219,53 @@ export function ClipMenu() {
       el.querySelector("button")?.focus();
     }
   }, [pos]);
+  if (dialogue && hit)
+    return (
+      <dialog
+        className="modal3"
+        ref={dialog}
+        onCancel={() => chooseDialogue(false)}
+      >
+        <h2>Duck under dialogue</h2>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const id = new FormData(e.currentTarget).get("dialogue") as string;
+            chooseDialogue(false);
+            void rhythmAction({ op: "auto_duck_audio", dialogueTrackId: id });
+          }}
+        >
+          <label>
+            Dialogue track
+            <select name="dialogue" required>
+              {p.tracks
+                .filter((t) => t.kind === "audio")
+                .map(
+                  (t, i) =>
+                    t.id !== hit.t.id &&
+                    !t.muted &&
+                    t.clips.some(
+                      (a) =>
+                        !a.disabled &&
+                        a.start < hit.c.start + hit.c.duration &&
+                        a.start + a.duration > hit.c.start,
+                    ) && (
+                      <option value={t.id} key={t.id}>
+                        A{i + 1} · {t.clips.map((c) => c.name).join(", ")}
+                      </option>
+                    ),
+                )}
+            </select>
+          </label>
+          <footer>
+            <button type="button" onClick={() => chooseDialogue(false)}>
+              Cancel
+            </button>
+            <button className="primary">Apply ducking</button>
+          </footer>
+        </form>
+      </dialog>
+    );
   if (picking && hit)
     return (
       <dialog ref={dialog} className="modal3" onCancel={() => pick(false)}>
@@ -249,6 +314,27 @@ export function ClipMenu() {
       onClick={() => {
         setPos(null);
         if (id === "picker") pick(true);
+        else if (id === "auto_duck_audio") {
+          const tracks = p.tracks.filter(
+            (t) =>
+              t.kind === "audio" &&
+              t.id !== hit.t.id &&
+              !t.muted &&
+              t.clips.some(
+                (c) =>
+                  !c.disabled &&
+                  c.start < hit.c.start + hit.c.duration &&
+                  c.start + c.duration > hit.c.start,
+              ),
+          );
+          if (tracks.length > 1) chooseDialogue(true);
+          else void rhythmAction({ op: "auto_duck_audio" });
+        } else if (
+          id === "detect_beats" ||
+          id === "add_camera_shake" ||
+          id === "beat_pulse"
+        )
+          void rhythmAction({ op: id });
         else perform(id);
       }}
     >
@@ -278,6 +364,28 @@ export function ClipMenu() {
         }
       }}
     >
+      {hit.t.kind === "audio" ? (
+        <>
+          {button("detect_beats", "Detect Beats", "", hit.t.locked)}
+          {button(
+            "auto_duck_audio",
+            "Auto-Duck Under Dialogue",
+            "",
+            hit.t.locked,
+          )}
+        </>
+      ) : (
+        <>
+          {button(
+            "add_camera_shake",
+            "Screen Shake on Beats",
+            "",
+            hit.t.locked,
+          )}
+          {button("beat_pulse", "Beat Pulse", "", hit.t.locked)}
+        </>
+      )}
+      <hr />
       {button("copy", "Copy", "Ctrl+C")}
       {button("cut", "Cut", "Ctrl+X")}
       {button("paste", "Paste", "Ctrl+V", !copied)}

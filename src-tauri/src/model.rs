@@ -19,6 +19,14 @@ pub struct Point {
     pub db: f64,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct TransformKey {
+    pub frame: i64,
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    pub rotation: f64,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Marker {
     pub id: String,
     pub frame: i64,
@@ -46,6 +54,10 @@ pub struct Clip {
     pub fade_in: i64,
     pub fade_out: i64,
     pub keys: Vec<Point>,
+    #[serde(default)]
+    pub motion: Vec<TransformKey>,
+    #[serde(default)]
+    pub beats: Vec<i64>,
     pub markers: Vec<Marker>,
     pub link: Option<String>,
     #[serde(default)]
@@ -259,6 +271,23 @@ impl Project {
                         return Err("Invalid gain keyframe".into());
                     }
                     last = k.frame
+                }
+                if c.motion.windows(2).any(|w| w[1].frame <= w[0].frame)
+                    || c.motion.iter().any(|k| {
+                        k.frame < 0
+                            || k.frame >= c.duration
+                            || !(-1.0..=2.0).contains(&k.x)
+                            || !(-1.0..=2.0).contains(&k.y)
+                            || !(0.05..=8.).contains(&k.scale)
+                            || !(-360.0..=360.).contains(&k.rotation)
+                    })
+                {
+                    return Err("Invalid transform keyframe".into());
+                }
+                if c.beats.windows(2).any(|w| w[1] <= w[0])
+                    || c.beats.iter().any(|k| *k < 0 || *k >= c.duration)
+                {
+                    return Err("Invalid beat positions".into());
                 }
                 for m in &c.markers {
                     if !check(&m.id) || m.frame < 0 || m.frame >= c.duration || !color(&m.color) {

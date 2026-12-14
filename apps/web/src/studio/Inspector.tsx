@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { locate, type Clip } from "./model";
+import { locate, transformAt, setTransform, type Clip } from "./model";
 import { retime, expand, linkClips } from "./edits";
 import { edit, error, ipc, ui, useProject, useUI } from "./session";
 export function Inspector() {
   const p = useProject((s) => s.project),
     id = useUI((s) => s.selected),
+    playhead = useUI((s) => s.frame),
+    snap = useUI((s) => s.snap),
     hit = locate(p, id),
     [tab, T] = useState(""),
     [busy, B] = useState(false);
@@ -41,6 +43,23 @@ export function Inspector() {
   ];
   const active = tabs.includes(tab) ? tab : tabs[0];
   const target = active === "Audio" && audio ? audio : c;
+  const relative = Math.min(c.duration - 1, Math.max(0, playhead - c.start));
+  const ticks = p.tracks
+    .flatMap((t) =>
+      t.clips.flatMap((a) => (a.beats || []).map((b) => a.start + b - c.start)),
+    )
+    .filter((b) => b >= 0 && b < c.duration && Math.abs(b - relative) <= 2);
+  const keyframe =
+    snap && ticks.length
+      ? ticks.sort((a, b) => Math.abs(a - relative) - Math.abs(b - relative))[0]
+      : relative;
+  const pose = transformAt(c, keyframe);
+  const setPose = (change: Partial<typeof pose>) =>
+    edit((p) => {
+      const h = locate(p, c.id)!;
+      if (h.t.locked) throw Error("Unlock the track");
+      setTransform(h.c, { ...transformAt(h.c, keyframe), ...change });
+    });
   const field = (k: keyof Clip, v: unknown) =>
     edit((p) => {
       const h = locate(p, target.id)!;
@@ -225,10 +244,84 @@ export function Inspector() {
                 />
               </>
             )}
-            {range("Scale", "scale", 0.05, 4, 0.01)}
+            <div className="motion-keys">
+              <button onClick={() => setPose({})}>
+                Add transform keyframe
+              </button>
+              {!!c.motion?.length && (
+                <>
+                  <select
+                    aria-label="Transform keyframes"
+                    value={
+                      c.motion.some((k) => k.frame === relative) ? relative : ""
+                    }
+                    onChange={(e) =>
+                      ui({
+                        frame: c.start + Number(e.target.value),
+                        playing: false,
+                      })
+                    }
+                  >
+                    <option value="" disabled>
+                      Select keyframe
+                    </option>
+                    {c.motion.map((k) => (
+                      <option key={k.frame} value={k.frame}>
+                        Frame {c.start + k.frame}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    disabled={!c.motion.some((k) => k.frame === keyframe)}
+                    onClick={() =>
+                      field(
+                        "motion",
+                        c.motion?.filter((k) => k.frame !== keyframe),
+                      )
+                    }
+                  >
+                    Remove key
+                  </button>
+                </>
+              )}
+            </div>
+            {(["scale", "rotation", "x", "y"] as const).map((k) => {
+              const label = {
+                scale: "Scale",
+                rotation: "Rotation",
+                x: "Horizontal position",
+                y: "Vertical position",
+              }[k];
+              const [min, max, step] =
+                k === "scale"
+                  ? [0.05, 8, 0.01]
+                  : k === "rotation"
+                    ? [-360, 360, 0.1]
+                    : c.motion?.length
+                      ? [-1, 2, 0.01]
+                      : [0, 1, 0.01];
+              return (
+                <label key={k} className="slider3">
+                  {label}
+                  <output>{Number(pose[k].toFixed(2))}</output>
+                  <input
+                    aria-label={label}
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={step}
+                    value={pose[k]}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (c.motion?.length || k === "rotation")
+                        setPose({ [k]: v });
+                      else field(k, v);
+                    }}
+                  />
+                </label>
+              );
+            })}
             {range("Opacity", "opacity", 0, 1, 0.01)}
-            {range("Horizontal position", "x", 0, 1, 0.01)}
-            {range("Vertical position", "y", 0, 1, 0.01)}
           </>
         )}
         {c.link && (

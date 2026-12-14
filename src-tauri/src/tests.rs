@@ -21,11 +21,20 @@ fn private_settings_roundtrip_preserves_unmodified_keys() {
     settings
         .keys
         .insert("local".into(), "test-secret-only".into());
+    for p in ["gemini", "openai", "deepseek"] {
+        settings.keys.insert(p.into(), format!(" fixture-{p} "));
+    }
+    settings.provider = "gemini".into();
+    settings.model = "gemini-2.5-flash".into();
     settings.save(&st).unwrap();
     let bytes = std::fs::read(dir.path().join("providers.bin")).unwrap();
     assert!(!bytes.windows(16).any(|w| w == b"test-secret-only"));
     let loaded = Settings::load(dir.path()).unwrap();
     assert_eq!(loaded.keys["local"], "test-secret-only");
+    for p in ["gemini", "openai", "deepseek"] {
+        assert_eq!(loaded.keys[p], format!("fixture-{p}"));
+    }
+    assert_eq!(loaded.model, "gemini-2.5-flash");
     assert!(loaded.public().get("keys").is_none());
 }
 #[test]

@@ -92,6 +92,13 @@ impl Settings {
         {
             return Err("Unknown provider".into());
         }
+        self.model = self.model.trim().to_owned();
+        if self.provider != "builtin" && self.model.is_empty() {
+            return Err("Enter a model ID".into());
+        }
+        if self.local_url.trim().is_empty() {
+            self.local_url = "http://127.0.0.1:1234/v1".into()
+        }
         let u = reqwest::Url::parse(&self.local_url).map_err(msg)?;
         if !["http", "https"].contains(&u.scheme())
             || !matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
@@ -118,7 +125,11 @@ impl Settings {
             if v.is_empty() {
                 keys.remove(&k);
             } else {
-                keys.insert(k, v);
+                let value = v.trim();
+                if value.is_empty() || value.chars().any(char::is_whitespace) {
+                    return Err(format!("Invalid {k} key: remove spaces inside the key"));
+                }
+                keys.insert(k, value.to_string());
             }
         }
         self.keys = keys;
@@ -155,99 +166,210 @@ async fn response(req: reqwest::RequestBuilder) -> R<Value> {
     }
     r.json().await.map_err(msg)
 }
-pub async fn reason(root: &Path, s: Settings, message: String, context: Value) -> R<Value> {
-    let system="Return only a JSON array of editing operations. Allowed objects: {op:'marker',frame:number,label:string}, {op:'title',frame:number,text:string}, {op:'split',id:string,frame:number}, {op:'delete',id:string}, {op:'aspect',aspect:'16:9'|'9:16'|'1:1'}, {op:'gain',id:string,db:number}. Frames are absolute sequence frames. Use supplied clip IDs and honor the selection. Do not invent transcript or visual evidence.";
-    let payload = json!({"request":message,"timeline":context}).to_string();
-    let agent = client()?;
-    let prompt = format!("{system}\n{payload}");
-    let text = if s.managed {
-        let mut request = json!({"provider":s.provider,"model":s.model,"thinkingBudget":s.thinking_budget,"prompt":prompt});
-        if s.provider == "deepseek" {
-            request["tools"] = json!([{
-                "type":"function",
-                "function":{
-                    "name":"propose_edits",
-                    "description":"Propose timeline edits for user review. Follow the allowed operation shapes in the prompt.",
-                    "parameters":{"type":"object","properties":{"operations":{"type":"array","items":{"type":"object"}}},"required":["operations"]}
-                }
-            }]);
+const EDIT_GUIDE:&str="Propose edits for user review. Return a JSON object with operations, or explanation (a short plain-English answer if the request is unsupported). Operations: marker(frame,label), title(frame,text), split(id,frame), delete(id), aspect(aspect), gain(id,db), detect_beats(clipId), add_camera_shake(clipId,musicClipId?,timestamps?,intensity?,decayMs?), beat_pulse(clipId,musicClipId?), auto_duck_audio(musicClipId,dialogueTrackId,duckDb). Set op to the operation name. Frames are absolute sequence frames. Optional timestamps are absolute seconds. For shake on beat, omit timestamps to analyze the real song locally. Intensity ranges 0 through 1. Use only supplied IDs. Honor the selected target. Never invent evidence or introduce unsupported operations.";
+fn edit_tool() -> Value {
+    json!({"type":"function","function":{"name":"propose_edits","description":"Return timeline edits or explain why no edit applies.","parameters":{"type":"object","properties":{"operations":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["marker","title","split","delete","aspect","gain","detect_beats","add_camera_shake","beat_pulse","auto_duck_audio"]}},"required":["op"]}},"explanation":{"type":"string"}}}}})
+}
+fn parse_operations(raw: &Value) -> Option<Value> {
+    let mut v = raw.clone();
+    if let Some(calls) = v.get("toolCalls").and_then(Value::as_array) {
+        if calls.len() != 1 || calls[0]["function"]["name"] != "propose_edits" {
+            return None;
         }
-        let value = crate::cloud::call(root, "reason", request).await?;
-        if let Some(calls) = value["toolCalls"].as_array() {
-            if calls.len() != 1 || calls[0]["function"]["name"] != "propose_edits" {
-                return Err("Unexpected timeline tool response".into());
-            }
-            let arguments: Value = serde_json::from_str(
-                calls[0]["function"]["arguments"]
-                    .as_str()
-                    .ok_or("Missing tool arguments")?,
-            )
-            .map_err(msg)?;
-            if !arguments["operations"].is_array() {
-                return Err("Missing proposed operations".into());
-            }
-            return Ok(arguments["operations"].clone());
+        v = calls[0]["function"]["arguments"].clone();
+    }
+    if let Some(text) = v.as_str() {
+        let first = text.find(['{', '['])?;
+        v = serde_json::Deserializer::from_str(&text[first..])
+            .into_iter::<Value>()
+            .next()?
+            .ok()?;
+    }
+    if let Some(why) = v
+        .get("explanation")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        if v["operations"].as_array().is_none_or(Vec::is_empty) {
+            return Some(json!({"explanation":why}));
         }
-        value.as_str().ok_or("Invalid cloud result")?.to_owned()
-    } else if s.provider == "gemini" {
-        if s.model.is_empty()
-            || !s
-                .model
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.')
-        {
-            return Err("Invalid Gemini model".into());
-        }
-        let mut config = json!({"responseMimeType":"application/json","maxOutputTokens":4096});
-        if s.model.starts_with("gemini-2.5") {
-            config["thinkingConfig"] = json!({"thinkingBudget":s.thinking_budget})
-        }
-        let v = response(
-            agent
-                .post(format!(
-                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-                    s.model
-                ))
-                .header("x-goog-api-key", s.key("gemini")?)
-                .json(&json!({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":config})),
-        )
-        .await?;
-        v["candidates"][0]["content"]["parts"]
-            .as_array()
-            .ok_or("No Gemini response")?
-            .iter()
-            .filter(|p| p["thought"] != true)
-            .filter_map(|p| p["text"].as_str())
-            .collect::<String>()
-    } else if s.provider == "anthropic" {
-        let v=response(agent.post("https://api.anthropic.com/v1/messages").header("x-api-key",s.key("anthropic")?).header("anthropic-version","2023-06-01").json(&json!({"model":s.model,"max_tokens":2000,"system":system,"messages":[{"role":"user","content":payload}]}))).await?;
-        v["content"][0]["text"].as_str().unwrap_or("").to_string()
+    }
+    let ops = if v.is_array() {
+        v.as_array()?
     } else {
-        let base = match s.provider.as_str() {
-            "local" => s.local_url.as_str(),
-            "openai" => "https://api.openai.com/v1",
-            "openrouter" => "https://openrouter.ai/api/v1",
-            "deepseek" => "https://api.deepseek.com",
-            _ => return Err("Choose a reasoning provider in Settings for this request".into()),
-        };
-        let mut req = agent.post(format!("{}/chat/completions", base.trim_end_matches('/')));
-        if s.provider != "local" || s.keys.contains_key("local") {
-            req = req.bearer_auth(s.key(&s.provider)?)
-        }
-        let v=response(req.json(&json!({"model":s.model,"messages":[{"role":"system","content":system},{"role":"user","content":payload}]}))).await?;
-        v["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
+        v.get("operations")?.as_array()?
     };
-    serde_json::from_str(
-        text.trim()
-            .trim_start_matches("```json")
-            .trim_start_matches("```")
-            .trim_end_matches("```")
-            .trim(),
+    if ops.len() > 200
+        || ops.iter().any(|o| {
+            !matches!(
+                o["op"].as_str(),
+                Some(
+                    "marker"
+                        | "title"
+                        | "split"
+                        | "delete"
+                        | "aspect"
+                        | "gain"
+                        | "add_camera_shake"
+                        | "detect_beats"
+                        | "beat_pulse"
+                        | "auto_duck_audio"
+                )
+            )
+        })
+    {
+        return None;
+    }
+    Some(json!(ops))
+}
+fn gemini_request(model: &str, budget: i32, prompt: &str) -> R<(String, Value)> {
+    let id = model.strip_prefix("models/").unwrap_or(model);
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    {
+        return Err("Invalid Gemini model ID".into());
+    }
+    let mut config = json!({"responseMimeType":"application/json","maxOutputTokens":4096});
+    if id.starts_with("gemini-2.5") {
+        let value = if budget == -1 {
+            -1
+        } else if id.ends_with("-pro") {
+            budget.clamp(128, 32768)
+        } else {
+            budget.clamp(0, 24576)
+        };
+        config["thinkingConfig"] = json!({"thinkingBudget":value});
+    }
+    Ok((
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{id}:generateContent"),
+        json!({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":config}),
+    ))
+}
+async fn ask(root: &Path, s: &Settings, prompt: &str) -> R<Value> {
+    let agent = client()?;
+    if s.managed {
+        let mut body = json!({"provider":s.provider,"model":s.model,"thinkingBudget":s.thinking_budget,"prompt":prompt});
+        if s.provider == "deepseek" {
+            body["tools"] = json!([edit_tool()]);
+            body["toolChoice"] = json!({"type":"function","function":{"name":"propose_edits"}});
+        }
+        return crate::cloud::call(root, "reason", body).await;
+    }
+    if s.provider == "gemini" {
+        let key = s.key("gemini")?;
+        let mut model = s.model.as_str();
+        loop {
+            let (url, body) = gemini_request(model, s.thinking_budget, prompt)?;
+            let r = agent
+                .post(url)
+                .header("x-goog-api-key", key)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| "Gemini connection failed")?;
+            if r.status().as_u16() == 404 && model.trim_start_matches("models/") == "gemini-2.5-pro"
+            {
+                model = "gemini-2.5-flash";
+                continue;
+            }
+            if !r.status().is_success() {
+                return Err(format!(
+                    "Gemini returned {}. Check your key and model access.",
+                    r.status()
+                ));
+            }
+            let v: Value = r.json().await.map_err(msg)?;
+            let parts = v["candidates"][0]["content"]["parts"]
+                .as_array()
+                .ok_or("Gemini returned no content")?;
+            return Ok(Value::String(
+                parts
+                    .iter()
+                    .filter(|p| p["thought"] != true)
+                    .filter_map(|p| p["text"].as_str())
+                    .collect(),
+            ));
+        }
+    }
+    if s.provider == "anthropic" {
+        let v=response(agent.post("https://api.anthropic.com/v1/messages").header("x-api-key",s.key("anthropic")?).header("anthropic-version","2023-06-01").json(&json!({"model":s.model,"max_tokens":2000,"messages":[{"role":"user","content":prompt}]}))).await?;
+        return Ok(v["content"][0]["text"].clone());
+    }
+    let base = match s.provider.as_str() {
+        "local" => s.local_url.as_str(),
+        "openai" => "https://api.openai.com/v1",
+        "openrouter" => "https://openrouter.ai/api/v1",
+        "deepseek" => "https://api.deepseek.com",
+        _ => return Err("Choose a reasoning provider in Settings for this request".into()),
+    };
+    let mut req = agent.post(format!("{}/chat/completions", base.trim_end_matches('/')));
+    if s.provider != "local" || s.keys.contains_key("local") {
+        req = req.bearer_auth(s.key(&s.provider)?)
+    }
+    let mut body = json!({"model":s.model,"messages":[{"role":"system","content":EDIT_GUIDE},{"role":"user","content":prompt}]});
+    if s.provider == "deepseek" {
+        body["tools"] = json!([edit_tool()]);
+        body["tool_choice"] = json!({"type":"function","function":{"name":"propose_edits"}});
+        body["thinking"] = json!({"type":"disabled"});
+    }
+    let v = response(req.json(&body)).await?;
+    let m = &v["choices"][0]["message"];
+    if m["tool_calls"].as_array().is_some_and(|a| !a.is_empty()) {
+        Ok(json!({"toolCalls":m["tool_calls"]}))
+    } else {
+        Ok(m["content"].clone())
+    }
+}
+pub async fn reason(root: &Path, s: Settings, message: String, context: Value) -> R<Value> {
+    let mut prompt = format!(
+        "{EDIT_GUIDE}\n{}",
+        json!({"request":message,"timeline":context})
+    );
+    for _ in 0..2 {
+        if let Some(result) = parse_operations(&ask(root, &s, &prompt).await?) {
+            return Ok(result);
+        }
+        prompt.push_str("\nYour previous reply did not match the edit schema. Return one propose_edits result. For an unsupported effect, return an explanation.");
+    }
+    Ok(
+        json!({"explanation":"I could not turn that request into a reviewable edit. I can add titles and markers, split a clip, change its framing or gain, sync motion to beats, and duck music under dialogue."}),
     )
-    .map_err(|_| "Provider did not return valid edit operations".into())
+}
+#[cfg(test)]
+mod edit_requests {
+    use super::*;
+    #[test]
+    fn gemini_reasoning() {
+        for (model, budget, expected) in [
+            ("gemini-2.5-flash", 31000, 24576),
+            ("gemini-2.5-pro", 0, 128),
+        ] {
+            let (url, b) = gemini_request(model, budget, "test").unwrap();
+            assert_eq!(url,format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"));
+            assert_eq!(
+                b["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+                expected
+            );
+        }
+    }
+    #[test]
+    fn extracts_and_validates_edits() {
+        let args = json!({"operations":[{"op":"beat_pulse"}]}).to_string();
+        let wrapped = json!({"toolCalls":[{"function":{"name":"propose_edits","arguments":args}}]});
+        assert_eq!(parse_operations(&wrapped).unwrap()[0]["op"], "beat_pulse");
+        assert_eq!(
+            parse_operations(&json!("Here is the result: ```json\n[{}]\n```")),
+            None
+        );
+        assert!(parse_operations(&json!(r#"json: [{"op":"marker","frame":0}]"#)).is_some());
+        assert_eq!(
+            parse_operations(&json!({"operations":[],"explanation":"Try a beat pulse."})).unwrap()
+                ["explanation"],
+            "Try a beat pulse."
+        );
+    }
 }
 pub async fn speech(s: &Settings, data: Vec<u8>, mime: &str) -> R<Value> {
     if s.managed || !s.speech_byok || s.speech == "local" {

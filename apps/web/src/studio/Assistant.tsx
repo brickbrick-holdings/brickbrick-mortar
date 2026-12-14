@@ -5,6 +5,22 @@ import { z } from "zod";
 import { produce } from "immer";
 import { time, erase, locate, split, title, uid, type Project } from "./model";
 import { edit, ipc, useUI, useProject } from "./session";
+import { analyze, applyAutomation, type Automation } from "./rhythm";
+const rhythmOp = z.object({
+  op: z.enum([
+    "detect_beats",
+    "add_camera_shake",
+    "beat_pulse",
+    "auto_duck_audio",
+  ]),
+  clipId: z.string().optional(),
+  musicClipId: z.string().optional(),
+  dialogueTrackId: z.string().optional(),
+  timestamps: z.array(z.number().nonnegative()).max(10000).optional(),
+  decayMs: z.number().min(32).max(3000).optional(),
+  intensity: z.number().min(0).max(1).optional(),
+  duckDb: z.number().min(-48).max(0).optional(),
+});
 type Settings = {
   provider: string;
   managed: boolean;
@@ -17,10 +33,21 @@ type Settings = {
   speechByok: boolean;
   configured: string[];
 };
+const providerModels: Record<string, string> = {
+  builtin: "",
+  gemini: "gemini-2.5-flash",
+  openai: "gpt-4o-mini",
+  deepseek: "deepseek-flash",
+  anthropic: "claude-sonnet-4-5",
+  openrouter: "openai/gpt-4o-mini",
+  local: "local-model",
+};
 export function Keys({ close }: { close: () => void }) {
   const [s, S] = useState<Settings>(),
     [keys, K] = useState<Record<string, string>>({}),
-    [err, E] = useState("");
+    [err, E] = useState(""),
+    [notice, N] = useState(""),
+    [saving, Saving] = useState(false);
   const [balance, B] = useState<{
       remainingMicrocents: number;
       limitCents: number;
@@ -39,6 +66,30 @@ export function Keys({ close }: { close: () => void }) {
       })
       .catch((e) => E(String(e)));
   }, []);
+  async function save(test = false) {
+    if (!s || saving) return;
+    Saving(true);
+    E("");
+    N("");
+    try {
+      const data = await ipc<Settings>("set_settings", {
+        settings: { ...s, keys },
+      });
+      S(data);
+      K({});
+      N("Saved");
+      if (test) {
+        N("Saved. Testing connection…");
+        const result = await ipc<string>("test_provider");
+        N("Saved. " + result);
+      }
+    } catch (e) {
+      E(String(e));
+      N("");
+    } finally {
+      Saving(false);
+    }
+  }
   return (
     <dialog className="modal3" ref={ref} onCancel={close}>
       <header>
@@ -49,14 +100,13 @@ export function Keys({ close }: { close: () => void }) {
       </header>
       {s && (
         <form
-          onSubmit={async (e) => {
+          onChange={() => {
+            N("");
+            E("");
+          }}
+          onSubmit={(e) => {
             e.preventDefault();
-            try {
-              await ipc("set_settings", { settings: { ...s, keys } });
-              close();
-            } catch (e) {
-              E(String(e));
-            }
+            void save();
           }}
         >
           <label>
@@ -141,11 +191,7 @@ export function Keys({ close }: { close: () => void }) {
                 S({
                   ...s,
                   provider: e.target.value,
-                  model: s.managed
-                    ? e.target.value === "gemini"
-                      ? "gemini-2.5-pro"
-                      : "deepseek-flash"
-                    : s.model,
+                  model: providerModels[e.target.value],
                 })
               }
             >
@@ -190,6 +236,12 @@ export function Keys({ close }: { close: () => void }) {
             <option value="gemini-2.5-pro" />
             <option value="gemini-2.5-flash" />
           </datalist>
+          {s.provider === "gemini" &&
+            s.model.trim().endsWith("gemini-2.5-pro") && (
+              <p>
+                If Google returns 404 for Pro, Mortar retries with Gemini Flash.
+              </p>
+            )}
           {s.provider === "gemini" && (
             <label>
               Thinking budget
@@ -255,7 +307,12 @@ export function Keys({ close }: { close: () => void }) {
                   autoComplete="off"
                   placeholder={s.configured.includes(k) ? "Saved" : "Enter key"}
                   value={keys[k] ?? ""}
-                  onChange={(e) => K({ ...keys, [k]: e.target.value })}
+                  onChange={(e) => {
+                    const next = { ...keys };
+                    if (e.target.value) next[k] = e.target.value;
+                    else delete next[k];
+                    K(next);
+                  }}
                 />
                 {s.configured.includes(k) && (
                   <button type="button" onClick={() => K({ ...keys, [k]: "" })}>
@@ -264,7 +321,19 @@ export function Keys({ close }: { close: () => void }) {
                 )}
               </label>
             ))}
-          <button className="primary">Save settings</button>
+          <footer>
+            <button
+              type="button"
+              disabled={saving || s.provider === "builtin"}
+              onClick={() => void save(true)}
+            >
+              Save and test
+            </button>
+            <button disabled={saving} className="primary">
+              Save settings
+            </button>
+          </footer>
+          {notice && <p role="status">{notice}</p>}
         </form>
       )}
       {err && <p role="alert">{err}</p>}
@@ -302,7 +371,7 @@ const op = z.discriminatedUnion("op", [
     db: z.number().min(-60).max(12),
   }),
 ]);
-type Op = z.infer<typeof op>;
+type Op = z.infer<typeof op> | Automation;
 function apply(p: Project, list: Op[], selected: string) {
   const scope = selected ? locate(p, selected) : null;
   for (const a of list) {
@@ -315,6 +384,9 @@ function apply(p: Project, list: Op[], selected: string) {
     )
       throw Error("The proposed time is outside the clip");
     switch (a.op) {
+      case "automation":
+        applyAutomation(p, a);
+        break;
       case "marker":
         p.markers.push({
           id: uid(),
@@ -509,29 +581,54 @@ export function Assistant({ settings }: { settings: () => void }) {
               });
           }
         }
-      } else
-        ops = z
-          .array(op)
-          .max(200)
-          .parse(
-            await ipc("assistant_edits", {
-              message: raw,
-              context: {
-                frame,
-                fps: p.fps,
-                selected: id || null,
-                tracks: p.tracks.map((t) => ({
-                  kind: t.kind,
-                  clips: t.clips.map((c) => ({
-                    id: c.id,
-                    name: c.name,
-                    start: c.start,
-                    duration: c.duration,
-                  })),
+      } else {
+        const local = /^(?:detect|find) (?:the )?beats[.!]?$/i.test(raw)
+          ? "detect_beats"
+          : /^(?:add )?(?:screen|camera) shake (?:on|to) (?:the )?beat(?:s)?(?: with the song)?[.!]?$/i.test(
+                raw,
+              )
+            ? "add_camera_shake"
+            : /^(?:add )?beat pulse[.!]?$/i.test(raw)
+              ? "beat_pulse"
+              : /^duck (?:the )?music under (?:the )?dialogue[.!]?$/i.test(raw)
+                ? "auto_duck_audio"
+                : null;
+        if (local) ops = [await analyze(base, { op: local }, id, ipc, frame)];
+        else {
+          const result = await ipc<unknown>("assistant_edits", {
+            message: raw,
+            context: {
+              frame,
+              fps: p.fps,
+              selected: id || null,
+              tracks: p.tracks.map((t) => ({
+                id: t.id,
+                kind: t.kind,
+                clips: t.clips.map((c) => ({
+                  id: c.id,
+                  name: c.name,
+                  start: c.start,
+                  duration: c.duration,
                 })),
-              },
-            }),
-          );
+              })),
+            },
+          });
+          if (result && typeof result === "object" && "explanation" in result)
+            summary = String(result.explanation);
+          else
+            for (const item of z
+              .array(z.union([op, rhythmOp]))
+              .max(200)
+              .parse(result)) {
+              const tool = rhythmOp.safeParse(item);
+              ops.push(
+                tool.success
+                  ? await analyze(base, tool.data, id, ipc, frame)
+                  : op.parse(item),
+              );
+            }
+        }
+      }
       produce(base, (d) => apply(d, ops, id));
       L((v) => [
         ...v,
@@ -724,7 +821,8 @@ export function Assistant({ settings }: { settings: () => void }) {
                           )
                         }
                       />
-                      {o.op} {"frame" in o ? "· " + o.frame + "f" : ""}
+                      {o.op === "automation" ? o.label : o.op}{" "}
+                      {"frame" in o ? "· " + o.frame + "f" : ""}
                     </label>
                   ))}
                   <button

@@ -488,7 +488,7 @@ fieldset {
 }
 .nle-row {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
+  grid-template-columns: 144px minmax(0, 1fr);
   border-bottom: 1px solid var(--line);
 }
 .track-head {
@@ -906,4 +906,90 @@ fieldset {
 .project-tabs [aria-pressed="true"] {
   text-decoration: underline;
   text-underline-offset: 4px;
+}
+
+.beat-tick {
+  position: absolute;
+  top: 0;
+  height: 5px;
+  width: 1px;
+  background: currentColor;
+  opacity: 0.65;
+  pointer-events: none;
+}
+.track-head .track-add {
+  padding: 2px;
+  min-width: 20px;
+  display: grid;
+  place-items: center;
+  margin-right: 2px;
+}
+.track-add svg {
+  width: 13px;
+  height: 13px;
+}
+.clip-menu {
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 18px #0003;
+  padding: 5px;
+  border-radius: 7px;
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+}
+.clip-menu button {
+  align-items: center;
+  min-height: 26px;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.clip-menu kbd {
+  margin-left: 22px;
+  font-variant-numeric: tabular-nums;
+}
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid #c8452d;
+  outline-offset: 2px;
+}
+button:not(:disabled):active {
+  transform: translateY(1px);
+}
+
+.bar3 button,
+.rail3 button,
+.tools3 button,
+.transport3 button {
+  border-radius: 4px;
+}
+.modal3 {
+  box-shadow: 0 12px 36px #0004;
+  border: 1px solid var(--line);
+}
+.modal3 input:not([type="range"]),
+.modal3 select,
+.ask3 input {
+  border: 1px solid var(--line);
+}
+.motion-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0;
+}
+.motion-keys button,
+.motion-keys select {
+  border: 1px solid var(--line);
+  font-size: 11px;
+}
+.clip-menu hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 3px;
+}
+
+.track-add-space {
+  width: 22px;
+  flex: none;
 }

@@ -156,6 +156,81 @@ export async function checkUpgrades({
     const v = stream(file);
     assert.equal(v.width / v.height, 4 / 3);
   }
+  const clickFile = join(root, "rhythm-clicks.wav");
+  exec(ff, [
+    "-f",
+    "lavfi",
+    "-i",
+    "aevalsrc=if(lt(mod(t+0.3\\,0.5)\\,0.025)\\,0.6*sin(2*PI*220*t)\\,0):s=16000:d=2",
+    clickFile,
+  ]);
+  const clicks = await invoke("import_media", { path: clickFile }),
+    ticks = await invoke("detect_beats", {
+      id: clicks.id,
+      start: 0,
+      duration: 2,
+    });
+  assert.equal(ticks.length, 4);
+  assert.ok(ticks.every((t, i) => Math.abs(t - (0.2 + 0.5 * i)) <= 0.025));
+  const { tsImport } = await import("tsx/esm/api");
+  const { beatMotion, duckEnvelope } = await tsImport(
+    "../apps/web/src/studio/rhythm.ts",
+    import.meta.url,
+  );
+  const baseline = { ...clip("shake", asset, 0), x: 0.5, y: 0.5, scale: 0.45 };
+  const motion = beatMotion(
+    baseline,
+    ticks.map((t) => Math.round(t * 30)),
+    30,
+    false,
+    1,
+  );
+  const keys = duckEnvelope(baseline, [[12, 24]], 30, -12);
+  const fx = await render("beat-shake-dialogue", { keys }, { motion });
+  // The right edge of the red rectangle crosses this pixel during the first shake.
+  const baselinePixel = pixel(fx, 0.1, 235, 120),
+    beatPixel = pixel(fx, ticks[0], 235, 120);
+  assert.ok(
+    baselinePixel[0] < 30 && beatPixel[0] > 150,
+    "onset export pixels " + [baselinePixel, beatPixel],
+  );
+  const rmsAt = (time) => {
+    const pcm = exec(ff, [
+      "-ss",
+      String(time),
+      "-t",
+      "0.05",
+      "-i",
+      fx,
+      "-vn",
+      "-ac",
+      "1",
+      "-ar",
+      "16000",
+      "-f",
+      "f32le",
+      "pipe:1",
+    ]);
+    let sum = 0;
+    for (let i = 0; i < pcm.length; i += 4) sum += pcm.readFloatLE(i) ** 2;
+    return Math.sqrt(sum / (pcm.length / 4));
+  };
+  const unducked = rmsAt(0.1),
+    spoken = rmsAt(0.5),
+    recovered = rmsAt(1.1);
+  assert.ok(
+    Math.abs(20 * Math.log10(spoken / unducked) + 12) < 0.8 &&
+      Math.abs(20 * Math.log10(recovered / unducked)) < 0.8,
+  );
+  console.log(
+    "PASS metronome onset times",
+    ticks,
+    "shake export pixels",
+    baselinePixel,
+    beatPixel,
+    "dialogue dip dB",
+    20 * Math.log10(spoken / unducked),
+  );
   const reverse = await render(
     "fast-reverse",
     { speed: 2, reverse: true, maintainPitch: true, pan: -1 },

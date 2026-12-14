@@ -4,14 +4,14 @@ Mortar is a local-first video editor for Windows x64. It opens a native desktop 
 
 ## Run Mortar
 
-Download [Mortar 0.4.1 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.4.1/Mortar-0.4.1-windows-x64.exe) and double-click the portable executable. This release is unsigned. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.4.1/SHA256SUMS.txt).
+Download [Mortar 0.5.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.5.0/Mortar-0.5.0-windows-x64.exe) and double-click the portable executable. This release is unsigned. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.5.0/SHA256SUMS.txt).
 
 Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it, install the [Microsoft runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The first launch downloads and verifies the pinned Gyan FFmpeg essentials archive. For an offline first launch, place compatible Windows x64 `ffmpeg.exe` and `ffprobe.exe` in a `media-tools` folder beside Mortar. Once cached, editing and export run offline. External AI requests require a configured provider.
 
 ## Edit a sequence
 
 1. Click **Import** or drop files onto the media bin. Click a thumbnail to append it, or drag it to a compatible track. Dropping video with sound onto a visual track creates a linked audio clip. **Clip > Unlink audio and video** separates them.
-2. Stack video, images, titles and captions on V tracks. Higher numbers render on top. Drag above the top track to create another layer. Add tracks using **+ V** and **+ A**. Each track has a lock and mute control, and audio tracks also have solo. Empty tracks can be removed.
+2. Stack video, images, titles and captions on V tracks. Higher numbers render on top. Drag above the top track to create another layer. Use the plus beside V1 or A1 to add a track. Each track has a lock and mute control, and audio tracks also have solo. Empty tracks can be removed.
 3. Drag either clip edge to trim. Drag the audio volume line to change gain. Ctrl-click it to add a keyframe, then move the circular keyframe in time or level. Drag the upper corners to set fades. Waveforms show the decoded peak and RMS envelope.
 4. Drag a tile from **Transitions** onto a cut between adjacent clips. Resize its two-sided block by dragging either edge. Select it and press Delete to remove it. Constant power applies to audio.
 5. Choose **Text** or **Captions** to add editable layers. Drag a layer in the program monitor to position it. Open **Clip** to edit its text, scale, opacity or position.
@@ -34,11 +34,13 @@ Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it
 
 Right-click a selection to copy attributes, extract audio, create a compound or export that selection. Double-click a compound to expand it. The Clip inspector adjusts channel routing, pan, gain, fades, normalization, playback direction, pitch preservation and color. The stereo meter beside the transport shows preview levels.
 
+Right-click a music clip and choose **Detect Beats** to mark local onsets. Enable snapping to align clips, cuts and keyframes. With music under a video, choose **Screen Shake on Beats** or **Beat Pulse** on the video. Its Clip inspector lets you select, change or delete each transform keyframe. **Auto-Duck Under Dialogue** on a music clip uses local speech detection on a separate track and writes editable volume ramps.
+
 Click a marker pin to edit its label or color. Keyboard editing shortcuts yield to text fields. Wheel shortcuts apply within the timeline.
 
 ## Assistant
 
-“Mark here”, “split here” and “make it 9:16” work locally. Review and keep individual proposed changes. For free-form requests, Settings supports Gemini 2.5 Pro or Flash with a configurable thinking budget, OpenAI, Anthropic, DeepSeek, OpenRouter and a local OpenAI-compatible endpoint. Selected-frame questions use Gemini. Windows DPAPI protects provider keys for the current user.
+“Mark here”, “split here” and “make it 9:16” work locally. Review and keep individual proposed changes. For free-form requests, Settings supports Gemini 2.5 Pro or Flash with a configurable thinking budget, OpenAI, Anthropic, DeepSeek, OpenRouter and a local OpenAI-compatible endpoint. Selected-frame questions use Gemini. Use **Save and test** to check the selected provider. If Google denies access to the Pro model with a 404, Mortar retries using Flash. Windows DPAPI protects provider keys for the current user.
 
 Managed mode opens Google sign-in in the system browser. Text and timeline requests use DeepSeek. Frame inspection uses Gemini Flash, and Gemini Pro reasoning is available in Settings. These operations share the account's monthly allowance. Windows DPAPI protects the desktop session.
 
@@ -55,6 +57,6 @@ pnpm test
 pnpm test:e2e
 ```
 
-`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.4.1/`. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
+`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.5.0/`. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --rhythm` to verify local beat detection, dialogue ducking, assistant review and on-beat preview frames. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
 
 See [architecture](ARCHITECTURE.md), [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY.md). Mortar is MIT licensed.

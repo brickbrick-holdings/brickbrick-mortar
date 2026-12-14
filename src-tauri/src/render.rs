@@ -5,26 +5,52 @@ use crate::{
 use std::{path::Path, process::Stdio};
 use tokio::io::{AsyncBufReadExt, BufReader};
 pub fn gain_expression(c: &Clip, fps: f64) -> String {
-    let mut value = c.keys.last().map_or("0".into(), |k| k.db.to_string());
-    for pair in c.keys.windows(2).rev() {
-        let (a, b) = (&pair[0], &pair[1]);
-        let t = a.frame as f64 / fps as f64;
-        let span = (b.frame - a.frame) as f64 / fps as f64;
-        value = format!(
-            "if(lt(t,{}),{}+({})*(t-{t})/{span},{value})",
-            b.frame as f64 / fps as f64,
-            a.db,
-            b.db - a.db
-        )
-    }
-    if let Some(k) = c.keys.first() {
-        value = format!(
-            "if(lte(t,{}),{},{value})",
-            k.frame as f64 / fps as f64,
-            k.db
-        )
-    }
+    let keys = c.keys.iter().map(|k| (k.frame, k.db)).collect::<Vec<_>>();
+    let value = if keys.is_empty() {
+        "0".to_owned()
+    } else {
+        curve(&keys, &format!("(t*{fps})"))
+    };
     format!("pow(10,({}+{value})/20)", c.gain_db)
+}
+// AVExpr's balanced interval tree keeps long automation lanes within its recursion limit.
+fn curve(keys: &[(i64, f64)], clock: &str) -> String {
+    if keys.len() == 1 {
+        return format!("{:.7}", keys[0].1);
+    }
+    if keys.len() == 2 {
+        let ((a, x), (b, y)) = (keys[0], keys[1]);
+        if (x - y).abs() < 0.0000001 {
+            return format!("{x:.7}");
+        }
+        return format!("({x:.7}+({:.7})*clip(({clock}-{a})/{},0,1))", y - x, b - a);
+    }
+    let mid = keys.len() / 2;
+    format!(
+        "if(lte({clock},{}),{},{})",
+        keys[mid].0,
+        curve(&keys[..=mid], clock),
+        curve(&keys[mid..], clock)
+    )
+}
+fn motion_filter(c: &Clip, w: u32, h: u32) -> String {
+    let key = |f: fn(&crate::model::TransformKey) -> f64| {
+        curve(
+            &c.motion.iter().map(|k| (k.frame, f(k))).collect::<Vec<_>>(),
+            "in",
+        )
+    };
+    let x = key(|k| k.x);
+    let y = key(|k| k.y);
+    let scale = key(|k| k.scale);
+    let angle = key(|k| k.rotation.to_radians());
+    let mut filter = String::from(
+        "format=yuva444p,pad=iw+4:ih+4:2:2:color=black@0,perspective=sense=destination:eval=frame",
+    );
+    for (i, (sx, sy)) in [(-1, -1), (1, -1), (-1, 1), (1, 1)].into_iter().enumerate() {
+        filter.push_str(&format!(":x{i}='2+{w}*({x})+({scale})*({sx}*W/2*cos({angle})-({sy})*H/2*sin({angle}))':y{i}='2+{h}*({y})+({scale})*({sx}*W/2*sin({angle})+({sy})*H/2*cos({angle}))'"));
+    }
+    format!("{filter},crop={w}:{h}:2:2,format=gbrap")
 }
 fn color_filters(c: &Clip) -> String {
     if c.exposure == 0. && c.contrast == 1. && c.saturation == 1. && c.temperature == 0. {
@@ -180,6 +206,11 @@ pub async fn render(
             let inc = i.checked_sub(1).and_then(|j| find(&clips[j].id, &c.id));
             let out = clips.get(i + 1).and_then(|r| find(&c.id, &r.id));
             let dur = seconds(c.duration, fps);
+            let (x, y, scale) = if !audio && !c.motion.is_empty() {
+                (0.5, 0.5, 1.0)
+            } else {
+                (c.x, c.y, c.scale)
+            };
             let content = if let Some(id) = &c.asset_id {
                 let a = p
                     .assets
@@ -231,21 +262,26 @@ pub async fn render(
                 } else {
                     let rev = if c.reverse && !still { "reverse," } else { "" };
                     let grade = color_filters(c);
-                    let raw=g.line(format!("[{n}:v:0]trim=duration={span},{rev}setpts=(PTS-STARTPTS)/{},fps={fps},scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=rgba,{grade}colorchannelmixer=aa={},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={}",c.speed,((w as f64*c.scale/2.).round() as u32).max(1)*2,((h as f64*c.scale/2.).round() as u32).max(1)*2,c.opacity,c.duration,span=dur*c.speed));
+                    let raw=g.line(format!("[{n}:v:0]trim=duration={span},{rev}setpts=(PTS-STARTPTS)/{},fps={fps},scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=rgba,{grade}colorchannelmixer=aa={},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={}",c.speed,((w as f64*scale/2.).round() as u32).max(1)*2,((h as f64*scale/2.).round() as u32).max(1)*2,c.opacity,c.duration,span=dur*c.speed));
                     let bg = g.line(format!(
                         "color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba"
                     ));
                     g.line(format!(
                         "{bg}{raw}overlay=x={w}*{}-w/2:y={h}*{}-h/2:format=auto,format=gbrap",
-                        c.x, c.y
+                        x, y
                     ))
                 }
             } else {
                 texts += 1;
                 let name = format!("title{texts}.txt");
                 std::fs::write(wd.join(&name), c.text.as_deref().unwrap_or("")).map_err(msg)?;
-                let size = (c.font_size * h as f64 / 1080. * c.scale).max(1.);
-                g.line(format!("color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba,drawtext=fontfile=font.ttf:textfile={name}:expansion=none:fontsize={size}:fontcolor=0x{}@{}:x=w*{}-tw/2:y=h*{}-th/2,format=gbrap",&c.color[1..],c.opacity,c.x,c.y))
+                let size = (c.font_size * h as f64 / 1080. * scale).max(1.);
+                g.line(format!("color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba,drawtext=fontfile=font.ttf:textfile={name}:expansion=none:fontsize={size}:fontcolor=0x{}@{}:x=w*{}-tw/2:y=h*{}-th/2,format=gbrap",&c.color[1..],c.opacity,x,y))
+            };
+            let content = if !audio && !c.motion.is_empty() {
+                g.line(format!("{content}{}", motion_filter(c, w, h)))
+            } else {
+                content
             };
             let prepared = handles(
                 &mut g,

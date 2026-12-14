@@ -8,6 +8,7 @@ import {
   place,
   trim,
   dbAt,
+  remapMotion,
   type Project,
   type Clip,
   type Track,
@@ -25,7 +26,7 @@ export function dimensions(p: Project): [number, number] {
           : [1920, 1080];
 }
 export const controls = {
-  transform: ["x", "y", "scale", "opacity"],
+  transform: ["x", "y", "scale", "opacity", "motion"],
   color: ["contrast", "saturation", "temperature", "exposure"],
   audio: ["gainDb", "fill", "pan", "keys", "fadeIn", "fadeOut"],
   speed: ["speed", "maintainPitch", "reverse"],
@@ -67,6 +68,11 @@ export function retime(
       throw Error("Make room for the slower clip");
     const scale = (n: number) =>
       Math.max(0, Math.min(len - 1, Math.round((n * len) / old)));
+    remapMotion(c, scale, (f) =>
+      changes.reverse !== undefined && changes.reverse !== c.reverse
+        ? len - 1 - scale(f)
+        : scale(f),
+    );
     c.markers.forEach((m) => (m.frame = scale(m.frame)));
     c.keys = [
       ...new Map(
@@ -100,7 +106,11 @@ export function attributes(
     }
     for (const group of groups.filter((g) => g !== "speed"))
       for (const k of controls[group]) {
-        if (k === "keys") {
+        if (k === "motion") {
+          c.motion = (source.motion || [])
+            .filter((k) => k.frame < c.duration)
+            .map((k) => ({ ...k }));
+        } else if (k === "keys") {
           c.keys = source.keys
             .filter((x) => x.frame < c.duration)
             .map((x) => ({ ...x }));
@@ -402,6 +412,7 @@ export function conform(p: Project, rate: number) {
             ),
           );
         const count = c.duration;
+        remapMotion(c, (n) => Math.min(count - 1, f(n)));
         c.keys = [
           ...new Map(
             c.keys.map((k) => [

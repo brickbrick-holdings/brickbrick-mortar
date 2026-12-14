@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { Play, Pause, SkipBack, SkipForward } from "lucide-react";
 import {
   amplitude,
+  transformAt,
+  setTransform,
   end,
   sample,
   time,
@@ -236,9 +238,10 @@ export function Monitor() {
           }
           if (sound || (!drawable && !c.text)) continue;
           ctx.save();
+          const pose = transformAt(c, s.local);
           let alpha = c.opacity,
-            x = (drag.current?.id === c.id ? drag.current.x : c.x) * w,
-            y = (drag.current?.id === c.id ? drag.current.y : c.y) * h;
+            x = (drag.current?.id === c.id ? drag.current.x : pose.x) * w,
+            y = (drag.current?.id === c.id ? drag.current.y : pose.y) * h;
           if (s.effect === "fade") {
             alpha *= s.incoming ? s.mix : 1 - s.mix;
             if (s.incoming) ctx.globalCompositeOperation = "lighter";
@@ -267,16 +270,19 @@ export function Monitor() {
               c.id +
               ")";
           }
+          ctx.translate(x, y);
+          ctx.rotate((pose.rotation * Math.PI) / 180);
+          ctx.translate(-x, -y);
           ctx.globalAlpha = alpha;
           let ww = 0,
             hh = 0;
           if (drawable && a) {
-            const scale = Math.min(w / a.width, h / a.height) * c.scale;
+            const scale = Math.min(w / a.width, h / a.height) * pose.scale;
             ww = a.width * scale;
             hh = a.height * scale;
             ctx.drawImage(drawable, x - ww / 2, y - hh / 2, ww, hh);
           } else {
-            const size = (c.fontSize * c.scale * h) / 1080;
+            const size = (c.fontSize * pose.scale * h) / 1080;
             ctx.fillStyle = c.color;
             ctx.font = size + "px Arial";
             ctx.textAlign = "center";
@@ -397,7 +403,13 @@ export function Monitor() {
                 const c = p.tracks
                   .flatMap((t) => t.clips)
                   .find((c) => c.id === d.id);
-                if (c) {
+                if (c?.motion?.length) {
+                  const at = Math.max(
+                    0,
+                    Math.min(c.duration - 1, useUI.getState().frame - c.start),
+                  );
+                  setTransform(c, { ...transformAt(c, at), x: d.x, y: d.y });
+                } else if (c) {
                   c.x = d.x;
                   c.y = d.y;
                 }

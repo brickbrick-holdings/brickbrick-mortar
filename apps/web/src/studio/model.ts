@@ -17,6 +17,13 @@ export type Marker = {
   color: string;
 };
 export type Point = { frame: number; db: number };
+export type TransformKey = {
+  frame: number;
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+};
 export type Clip = {
   id: string;
   name: string;
@@ -36,6 +43,8 @@ export type Clip = {
   fadeIn: number;
   fadeOut: number;
   keys: Point[];
+  motion?: TransformKey[];
+  beats?: number[];
   markers: Marker[];
   link: string | null;
   caption: boolean;
@@ -253,6 +262,55 @@ function linked(p: Project, id: string) {
   if (group.some((x) => x.t.locked)) throw Error("Unlock linked tracks first");
   return group;
 }
+export function transformAt(c: Clip, frame: number): TransformKey {
+  const keys = c.motion || [];
+  if (!keys.length)
+    return { frame, x: c.x, y: c.y, scale: c.scale, rotation: 0 };
+  const next = keys.findIndex((k) => k.frame >= frame);
+  if (next <= 0) return { ...keys[next === 0 ? 0 : keys.length - 1], frame };
+  const a = keys[next - 1],
+    b = keys[next],
+    u = (frame - a.frame) / (b.frame - a.frame);
+  const mix = (x: number, y: number) => x + (y - x) * u;
+  return {
+    frame,
+    x: mix(a.x, b.x),
+    y: mix(a.y, b.y),
+    scale: mix(a.scale, b.scale),
+    rotation: mix(a.rotation, b.rotation),
+  };
+}
+export function setTransform(c: Clip, key: TransformKey) {
+  c.motion = [
+    ...(c.motion || []).filter((k) => k.frame !== key.frame),
+    key,
+  ].sort((a, b) => a.frame - b.frame);
+}
+function sliceMotion(c: Clip, at: number, len: number) {
+  const beats = (c.beats || [])
+    .map((f) => f - at)
+    .filter((f) => f >= 0 && f < len);
+  const motion = c.motion?.length
+    ? [
+        { ...transformAt(c, at), frame: 0 },
+        ...c.motion
+          .filter((k) => k.frame > at && k.frame < at + len - 1)
+          .map((k) => ({ ...k, frame: k.frame - at })),
+        ...(len > 1
+          ? [{ ...transformAt(c, at + len - 1), frame: len - 1 }]
+          : []),
+      ]
+    : [];
+  return { beats, motion };
+}
+export function remapMotion(c: Clip, f: (n: number) => number, beatFrame = f) {
+  c.motion = [
+    ...new Map(
+      (c.motion || []).map((k) => [f(k.frame), { ...k, frame: f(k.frame) }]),
+    ).values(),
+  ].sort((a, b) => a.frame - b.frame);
+  c.beats = [...new Set((c.beats || []).map(beatFrame))].sort((a, b) => a - b);
+}
 export function dbAt(c: Clip, frame: number) {
   if (!c.keys.length) return 0;
   const next = c.keys.findIndex((k) => k.frame >= frame);
@@ -321,6 +379,7 @@ export function trim(
     )
       throw Error("Adjacent clip blocks trim");
     const at = edge === "in" ? delta : 0;
+    Object.assign(c, sliceMotion(c, at, n));
     const last = dbAt(c, at + n - 1),
       first = dbAt(c, at);
     if (c.keys.length) {
@@ -352,6 +411,7 @@ export function split(p: Project, id: string, frame: number) {
       id: uid(),
       start: frame,
       duration: c.duration - d,
+      ...sliceMotion(c, d, c.duration - d),
       sourceIn: c.sourceIn + (c.reverse ? 0 : d * c.speed) / p.fps,
       keys: c.keys
         .filter((k) => k.frame > d)
@@ -370,6 +430,7 @@ export function split(p: Project, id: string, frame: number) {
     }
     c.markers = c.markers.filter((m) => m.frame < d);
     if (c.reverse) c.sourceIn += ((c.duration - d) * c.speed) / p.fps;
+    Object.assign(c, sliceMotion(c, 0, d));
     c.duration = d;
     c.fadeOut = 0;
     c.fadeIn = Math.min(c.fadeIn, d);

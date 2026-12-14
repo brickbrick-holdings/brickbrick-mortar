@@ -213,7 +213,7 @@ export function Timeline() {
     [ghost, G] = useState<Drag | null>(null),
     drag = useRef<Drag | null>(null),
     [hover, H] = useState<{ id: string; f: number } | null>(null);
-  const gutter = 120,
+  const gutter = 144,
     total = Math.max(p.fps * 12, end(p) + p.fps * 2),
     ppf = Math.max(0.04, ((view - gutter - 5) / total) * s.zoom),
     width = Math.max(view - gutter - 5, total * ppf);
@@ -248,12 +248,20 @@ export function Timeline() {
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
   }, [s.zoom, s.row]);
+  const beatFrames = [
+    ...new Set(
+      p.tracks.flatMap((t) =>
+        t.clips.flatMap((c) => (c.beats || []).map((b) => c.start + b)),
+      ),
+    ),
+  ].sort((a, b) => a - b);
   function snap(n: number, id?: string) {
     n = Math.max(0, Math.round(n));
     if (!s.snap) return n;
     let best = n,
       dist = 7 / ppf;
     for (const v of [
+      ...beatFrames,
       s.frame,
       ...p.markers.map((m) => m.frame),
       ...p.tracks.flatMap((t) =>
@@ -303,11 +311,11 @@ export function Timeline() {
     const lane = e.currentTarget.closest<HTMLElement>("[data-lane]")!;
     const f = Math.floor((e.clientX - lane.getBoundingClientRect().left) / ppf);
     if (mode === "move" && s.tool === "razor") {
-      edit((p) => split(p, c.id, f));
+      edit((p) => split(p, c.id, snap(f, c.id)));
       return;
     }
     if (mode === "gain" && (e.ctrlKey || e.metaKey)) {
-      const at = Math.max(0, Math.min(c.duration - 1, f - c.start));
+      const at = Math.max(0, Math.min(c.duration - 1, snap(f, c.id) - c.start));
       edit((p) => {
         const target = locate(p, c.id)!.c;
         if (!target.keys.some((k) => k.frame === at))
@@ -373,7 +381,13 @@ export function Timeline() {
       val.duration = d.mode === "in" ? c.start + c.duration - at : at - c.start;
       val.label = time(at, p.fps);
     } else if (d.mode === "gain" || d.mode === "key") {
-      val.start = Math.max(0, Math.min(c.duration - 1, d.base + delta));
+      val.start = Math.max(
+        0,
+        Math.min(
+          c.duration - 1,
+          snap(c.start + d.base + delta, c.id) - c.start,
+        ),
+      );
       val.db = Math.max(
         -60,
         Math.min(
@@ -542,6 +556,22 @@ export function Timeline() {
             {sound ? "A" : "V"}
             {n}
           </b>
+          {n === 1 ? (
+            <button
+              className="track-add"
+              aria-label={sound ? "Add audio track" : "Add visual track"}
+              title={sound ? "Add audio track" : "Add visual track"}
+              onClick={() =>
+                edit((p) => {
+                  p.tracks.push(track(t.kind));
+                })
+              }
+            >
+              <Plus />
+            </button>
+          ) : (
+            <span aria-hidden="true" className="track-add-space" />
+          )}
           <button
             title="Mute track"
             aria-pressed={t.muted}
@@ -811,6 +841,14 @@ export function Timeline() {
                     ))}
                   </>
                 )}
+                {(c.beats || []).map((f) => (
+                  <i
+                    aria-hidden="true"
+                    key={f}
+                    className="beat-tick"
+                    style={{ left: f * ppf }}
+                  />
+                ))}
                 {c.markers.map((m) => markerButton(m, m.frame * ppf, c.id))}
                 <i
                   className="trim-edge in"
@@ -937,26 +975,6 @@ export function Timeline() {
           <Trash2 />
         </button>
         <div className="spacer" />
-        <button
-          aria-label="Add visual track"
-          onClick={() =>
-            edit((p) => {
-              p.tracks.push(track("visual"));
-            })
-          }
-        >
-          <Plus />V
-        </button>
-        <button
-          aria-label="Add audio track"
-          onClick={() =>
-            edit((p) => {
-              p.tracks.push(track("audio"));
-            })
-          }
-        >
-          <Plus />A
-        </button>
         <label>
           Zoom{" "}
           <input
@@ -1014,6 +1032,14 @@ export function Timeline() {
                 <span key={i} style={{ left: i * interval * ppf }}>
                   {time(i * interval, p.fps).slice(0, 5)}
                 </span>
+              ))}
+              {beatFrames.map((f) => (
+                <i
+                  aria-hidden="true"
+                  key={f}
+                  className="beat-tick"
+                  style={{ left: f * ppf }}
+                />
               ))}
               {p.markers.map((m) => markerButton(m, m.frame * ppf))}
             </div>
