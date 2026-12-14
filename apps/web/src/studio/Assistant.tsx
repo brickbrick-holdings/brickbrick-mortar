@@ -235,11 +235,17 @@ export function Keys({ close }: { close: () => void }) {
             <option value="deepseek-flash" />
             <option value="gemini-2.5-pro" />
             <option value="gemini-2.5-flash" />
+            {!s.managed && <option value="gemini-3.5-flash-lite" />}
           </datalist>
           {s.provider === "gemini" &&
-            s.model.trim().endsWith("gemini-2.5-pro") && (
+            (s.managed
+              ? /^(models\/)?gemini-2\.5-pro$/
+              : /^(models\/)?gemini-2\.5-(pro|flash)$/
+            ).test(s.model.trim()) && (
               <p>
-                If Google returns 404 for Pro, Mortar retries with Gemini Flash.
+                {s.managed
+                  ? "If Google returns 404 for Pro, Mortar retries with Gemini Flash."
+                  : "If Google returns 404 for this model, Mortar retries with Gemini 3.5 Flash-Lite."}
               </p>
             )}
           {s.provider === "gemini" && (

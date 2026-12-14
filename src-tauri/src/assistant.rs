@@ -247,6 +247,12 @@ fn gemini_request(model: &str, budget: i32, prompt: &str) -> R<(String, Value)> 
         json!({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":config}),
     ))
 }
+fn gemini_byok_fallback(model: &str, status: u16) -> Option<&'static str> {
+    match (status, model.strip_prefix("models/").unwrap_or(model)) {
+        (404, "gemini-2.5-pro" | "gemini-2.5-flash") => Some("gemini-3.5-flash-lite"),
+        _ => None,
+    }
+}
 async fn ask(root: &Path, s: &Settings, prompt: &str) -> R<Value> {
     let agent = client()?;
     if s.managed {
@@ -269,9 +275,8 @@ async fn ask(root: &Path, s: &Settings, prompt: &str) -> R<Value> {
                 .send()
                 .await
                 .map_err(|_| "Gemini connection failed")?;
-            if r.status().as_u16() == 404 && model.trim_start_matches("models/") == "gemini-2.5-pro"
-            {
-                model = "gemini-2.5-flash";
+            if let Some(fallback) = gemini_byok_fallback(model, r.status().as_u16()) {
+                model = fallback;
                 continue;
             }
             if !r.status().is_success() {
@@ -353,6 +358,19 @@ mod edit_requests {
                 expected
             );
         }
+    }
+    #[test]
+    fn unavailable_gemini_models_retry_once_with_current_flash_lite() {
+        for model in ["gemini-2.5-pro", "models/gemini-2.5-flash"] {
+            let fallback = gemini_byok_fallback(model, 404).unwrap();
+            let (url, body) = gemini_request(fallback, 128, "test").unwrap();
+            assert_eq!(url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
+            assert!(body["generationConfig"].get("thinkingConfig").is_none());
+            assert_eq!(gemini_byok_fallback(fallback, 404), None);
+            assert_eq!(gemini_byok_fallback(model, 429), None);
+            assert_eq!(gemini_byok_fallback(model, 403), None);
+        }
+        assert_eq!(gemini_byok_fallback("custom-model", 404), None);
     }
     #[test]
     fn extracts_and_validates_edits() {
