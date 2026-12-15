@@ -79,3 +79,32 @@ async fn native_waveform_resolves_silence_and_sine_bins() {
     assert_eq!(peak.len(), 100);
     assert!(peak[5] < 0.00001 && peak[75] > 0.11 && rms[75] > 0.08 && rms[75] < peak[75]);
 }
+
+#[tokio::test]
+async fn portable_project_preserves_nested_font_and_cube_resources() {
+    let first = tempfile::tempdir().unwrap();
+    let st = studio(first.path());
+    let font = crate::fonts::import(
+        first.path(),
+        include_bytes!("../fonts/anton/font.ttf").to_vec(),
+    )
+    .unwrap();
+    let cube = b"LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    let look = crate::looks::install(first.path(), cube).unwrap();
+    assert!(crate::looks::parse("LUT_3D_SIZE 5\n0 0 0").is_err());
+    let c = json!({"id":"text","name":"Title","start":0,"duration":30,"assetId":null,"text":"Test","sourceIn":0,"speed":1,"x":0.5,"y":0.5,"scale":1,"opacity":1,"fontId":font,"fontSize":70,"color":"#ffffff","gainDb":0,"fadeIn":0,"fadeOut":0,"keys":[],"markers":[],"link":null,"look":look});
+    let p:Project=serde_json::from_value(json!({"version":2,"name":"Test","fps":30,"aspect":"16:9","assets":[],"markers":[],"transitions":[],"tracks":[{"id":"v1","kind":"visual","locked":false,"muted":false,"solo":false,"clips":[c]},{"id":"a1","kind":"audio","locked":false,"muted":false,"solo":false,"clips":[]}]})).unwrap();
+    let archive = first.path().join("example.mortar.zip");
+    crate::projects::pack(&st, &p, &archive).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let p = crate::projects::unpack(&studio(dest.path()), &archive)
+        .await
+        .unwrap();
+    let c = &p.tracks[0].clips[0];
+    let file = crate::fonts::resolve(dest.path(), &c.font_id).unwrap();
+    assert_eq!(
+        std::fs::read(file).unwrap(),
+        include_bytes!("../fonts/anton/font.ttf")
+    );
+    assert!(crate::looks::load(dest.path(), &c.look).is_ok());
+}

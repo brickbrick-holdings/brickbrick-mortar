@@ -1,0 +1,47 @@
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  sign,
+  verify,
+} from "node:crypto";
+import { readFile, writeFile, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import pkg from "../package.json" with { type: "json" };
+const version = pkg.version,
+  dir = "release/v" + version,
+  file = dir + "/Mortar-" + version + "-windows-x64.exe";
+let input = "";
+process.stdin.setEncoding("utf8");
+for await (const s of process.stdin) input += s;
+const key = createPrivateKey({
+  key: Buffer.from(input.trim(), "base64"),
+  type: "pkcs8",
+  format: "der",
+});
+input = "";
+const pub = createPublicKey(key);
+if (
+  pub.export({ format: "jwk" }).x !==
+  (await readFile("src-tauri/update-public-key.txt", "utf8")).trim()
+)
+  throw Error("Signing identity mismatch");
+const size = (await stat(file)).size,
+  hash = createHash("sha256");
+for await (const data of createReadStream(file)) hash.update(data);
+const sha256 = hash.digest("hex"),
+  message = Buffer.from(
+    ["mortar-windows-x64", version, size, sha256, ""].join("\n"),
+  ),
+  signature = sign(null, message, key);
+if (!verify(null, message, pub, signature))
+  throw Error("Manifest verification failed");
+await writeFile(
+  dir + "/latest.json",
+  JSON.stringify(
+    { version, size, sha256, signature: signature.toString("base64") },
+    null,
+    2,
+  ) + "\n",
+);
+console.log("Verified update manifest for", version, sha256);

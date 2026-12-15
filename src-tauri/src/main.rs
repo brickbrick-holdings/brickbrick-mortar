@@ -1,12 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod assistant;
 mod cloud;
+mod fonts;
+mod lifecycle;
+mod looks;
 mod media;
 mod model;
 mod projects;
 mod render;
 mod rhythm;
 mod speech;
+mod updates;
 use media::{args, atomic, msg, output, Studio, R};
 use model::{Asset, Project};
 use serde_json::{json, Value};
@@ -74,20 +78,79 @@ async fn media_paths(st: State<'_, Studio>, app: AppHandle, id: String) -> R<Val
     let dir = st.dir(&id)?;
     let a: Asset = serde_json::from_slice(&std::fs::read(dir.join("asset.json")).map_err(msg)?)
         .map_err(msg)?;
+    let original = st.source(&id)?;
     let proxy = match a.kind.as_str() {
         "audio" => dir.join("proxy.m4a"),
-        "video" => dir.join("proxy.mp4"),
+        "video" if dir.join("scrub.mp4").is_file() => dir.join("scrub.mp4"),
+        "video" if dir.join("proxy.mp4").is_file() => dir.join("proxy.mp4"),
         _ => st.source(&id)?,
     };
     if !proxy.is_file() || !st.source(&id)?.is_file() {
         return Err("Missing local media".into());
     }
+    app.asset_protocol_scope()
+        .allow_file(&original)
+        .map_err(msg)?;
     let thumb = dir.join("thumb.jpg");
     app.asset_protocol_scope().allow_file(&proxy).map_err(msg)?;
     if thumb.exists() {
         app.asset_protocol_scope().allow_file(&thumb).map_err(msg)?
     }
-    Ok(json!({"proxy":proxy,"thumb":if thumb.exists(){Some(thumb)}else{None}}))
+    Ok(
+        json!({"proxy":proxy,"original":original,"ready":dir.join("scrub.mp4").is_file(),"thumb":if thumb.exists(){Some(thumb)}else{None}}),
+    )
+}
+#[tauri::command]
+async fn prepare_scrub(st: State<'_, Studio>, app: AppHandle, id: String) -> R<PathBuf> {
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _slot = SLOT.acquire().await.map_err(msg)?;
+    let dir = st.dir(&id)?;
+    let dst = dir.join("scrub.mp4");
+    if !dst.is_file() {
+        let temp = tempfile::Builder::new()
+            .suffix(".mp4")
+            .tempfile_in(&dir)
+            .map_err(msg)?
+            .into_temp_path();
+        let ff = st.tools().await?.0;
+        let source = st.source(&id)?;
+        output(
+            &ff,
+            &args(&[
+                "-nostdin",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                source.to_str().ok_or("Invalid path")?,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-vf",
+                "scale=960:540:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                "4",
+                "-bf",
+                "0",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                temp.to_str().ok_or("Invalid path")?,
+            ]),
+        )
+        .await?;
+        temp.persist(&dst).map_err(msg)?;
+    }
+    app.asset_protocol_scope().allow_file(&dst).map_err(msg)?;
+    Ok(dst)
 }
 #[tauri::command]
 async fn waveform_peaks(st: State<'_, Studio>, id: String) -> R<Value> {
@@ -310,6 +373,20 @@ async fn dictate(st: State<'_, Studio>, app: AppHandle, bytes: Vec<u8>) -> R<Val
 }
 #[tauri::command]
 async fn demo_media(st: State<'_, Studio>) -> R<Vec<Asset>> {
+    let mut cancel = example_cancel().subscribe();
+    tokio::select! {result=prepare_example(&st)=>result,_=cancel.changed()=>Err("Example setup cancelled".into())}
+}
+fn example_cancel() -> &'static tokio::sync::watch::Sender<u64> {
+    static CANCEL: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> =
+        std::sync::OnceLock::new();
+    CANCEL.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+#[tauri::command]
+fn cancel_example() {
+    example_cancel().send_modify(|n| *n = n.wrapping_add(1));
+}
+async fn prepare_example(st: &Studio) -> R<Vec<Asset>> {
+    st.tools().await?;
     let tmp = tempfile::tempdir_in(&st.root).map_err(msg)?;
     let mut v = vec![];
     for (name, b) in [
@@ -332,7 +409,15 @@ async fn demo_media(st: State<'_, Studio>) -> R<Vec<Asset>> {
     ] {
         let p = tmp.path().join(name);
         std::fs::write(&p, b).map_err(msg)?;
-        v.push(media::ingest(&st, &p).await?)
+        lifecycle::progress(format!("Opening example media: {name}"));
+        v.push(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(90),
+                media::ingest_legacy(st, &p, name),
+            )
+            .await
+            .map_err(|_| format!("Example media timed out: {name}"))??,
+        )
     }
     Ok(v)
 }
@@ -428,13 +513,18 @@ fn file_backup(path: &Path) -> R<()> {
     Ok(())
 }
 fn main() {
+    if !matches!(updates::startup(), Ok(false)) {
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_focus();
             }
         }))
+        .on_window_event(lifecycle::window_event)
         .setup(|app| {
+            lifecycle::register(app.handle().clone());
             let root = std::env::var_os("MORTAR_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or(app.path().app_local_data_dir()?);
@@ -453,6 +543,18 @@ fn main() {
             choose_media,
             import_media,
             media_paths,
+            prepare_scrub,
+            lifecycle::set_dirty,
+            cancel_example,
+            updates::check_update,
+            updates::install_update,
+            updates::apply_update,
+            looks::look_grid,
+            looks::import_look,
+            fonts::title_image,
+            fonts::font_catalog,
+            fonts::font_file,
+            fonts::import_font,
             waveform_peaks,
             extract_frame,
             probe_media,

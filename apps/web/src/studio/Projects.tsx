@@ -17,6 +17,7 @@ export function Projects({ close }: { close: () => void }) {
     [aspect, A] = useState(p.aspect),
     [width, W] = useState(dimensions(p)[0]),
     [height, H] = useState(dimensions(p)[1]),
+    [proxy, setProxy] = useState(p.proxyMode || "auto"),
     [fps, F] = useState(p.fps),
     [err, E] = useState(""),
     [busy, B] = useState(false),
@@ -43,6 +44,7 @@ export function Projects({ close }: { close: () => void }) {
   }
   function setup(d: Project) {
     conform(d, fps);
+    d.proxyMode = proxy;
     d.aspect = aspect;
     d.width = width;
     d.height = height;
@@ -174,6 +176,16 @@ export function Projects({ close }: { close: () => void }) {
             )}
             {(tab === "Project settings" || tab === "New project") && (
               <>
+                <label>
+                  Proxy Mode
+                  <select
+                    value={proxy}
+                    onChange={(e) => setProxy(e.target.value as "auto" | "off")}
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="off">Off</option>
+                  </select>
+                </label>
                 <label>
                   Canvas
                   <select

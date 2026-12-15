@@ -1,3 +1,4 @@
+import { closeGaps } from "./edits";
 import { useEffect, useRef, useState } from "react";
 import {
   attributes,
@@ -53,13 +54,21 @@ function perform(action: string) {
       });
       return;
     }
+    if (action === "all") {
+      select(p.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      return;
+    }
     if (!first) return;
     switch (action) {
+      case "closeGaps":
+        edit((d) => closeGaps(d, ids.length > 1 ? ids : [], first.t.id));
+        break;
       case "copy":
       case "cut": {
         const f = fragment(p, ids);
         copied = { fragment: f, assets: p.assets, fps: p.fps };
-        if (action === "cut" && edit((d) => removeClips(d, ids))) select([]);
+        if (action === "cut" && edit((d) => removeClips(d, ids, s.ripple)))
+          select([]);
         break;
       }
       case "duplicate": {
@@ -147,6 +156,7 @@ export function clipShortcut(e: KeyboardEvent) {
     e.ctrlKey || e.metaKey
       ? (
           {
+            a: "all",
             c: "copy",
             x: "cut",
             v: "paste",
@@ -178,7 +188,11 @@ export function ClipMenu() {
   const p = useProject((s) => s.project),
     s = useUI(),
     hit = locate(p, s.selected);
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null),
+  const [pos, setPos] = useState<{
+      x: number;
+      y: number;
+      track?: string;
+    } | null>(null),
     [dialogue, chooseDialogue] = useState(false),
     [picking, pick] = useState(false),
     [groups, setGroups] = useState<Group[]>([
@@ -306,6 +320,23 @@ export function ClipMenu() {
         </footer>
       </dialog>
     );
+  if (pos?.track) {
+    const track = p.tracks.find((t) => t.id === pos.track);
+    return (
+      <div className="clip-menu" role="menu" ref={menu}>
+        <button
+          role="menuitem"
+          disabled={!track || track.locked}
+          onClick={() => {
+            if (track) edit((d) => closeGaps(d, [], track.id));
+            setPos(null);
+          }}
+        >
+          Close gaps on track
+        </button>
+      </div>
+    );
+  }
   if (!pos || !hit) return null;
   const button = (id: string, label: string, hint = "", disabled = false) => (
     <button
@@ -364,6 +395,7 @@ export function ClipMenu() {
         }
       }}
     >
+      {button("closeGaps", "Close gaps", "", hit.t.locked)}
       {hit.t.kind === "audio" ? (
         <>
           {button("detect_beats", "Detect Beats", "", hit.t.locked)}

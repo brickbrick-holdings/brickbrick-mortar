@@ -27,13 +27,21 @@ export function dimensions(p: Project): [number, number] {
 }
 export const controls = {
   transform: ["x", "y", "scale", "opacity", "motion"],
-  color: ["contrast", "saturation", "temperature", "exposure"],
-  audio: ["gainDb", "fill", "pan", "keys", "fadeIn", "fadeOut"],
+  color: [
+    "contrast",
+    "saturation",
+    "temperature",
+    "exposure",
+    "look",
+    "lookName",
+    "intensity",
+  ],
+  audio: ["gainDb", "fill", "pan", "keys", "fadeIn", "fadeOut", "fadeCurve"],
   speed: ["speed", "maintainPitch", "reverse"],
 } as const;
 export type Group = keyof typeof controls;
 export const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
-function items(p: Project, ids: string[], links = false) {
+export function items(p: Project, ids: string[], links = false) {
   const list = ids.map((id) => locate(p, id)).filter((x) => !!x);
   const groups = new Set(list.map((h) => h.c.link).filter(Boolean));
   return p.tracks.flatMap((t) =>
@@ -43,6 +51,79 @@ function items(p: Project, ids: string[], links = false) {
       )
       .map((c) => ({ t, c })),
   );
+}
+export function moveSelection(
+  p: Project,
+  ids: string[],
+  anchor: string,
+  destination: string,
+  at: number,
+) {
+  const group = items(p, ids, true),
+    hit = locate(p, anchor)!,
+    dest = p.tracks.find((t) => t.id === destination);
+  if (!dest || dest.kind !== hit.t.kind)
+    throw Error("Choose a compatible track");
+  const lanes = p.tracks.filter((t) => t.kind === hit.t.kind),
+    shift = lanes.indexOf(dest) - lanes.indexOf(hit.t);
+  const delta = Math.max(
+    at - hit.c.start,
+    -Math.min(...group.map((h) => h.c.start)),
+  );
+  const moving = new Set(group.map((h) => h.c.id));
+  const placements = group.map(({ t, c }) => {
+    const target = t.kind === hit.t.kind ? lanes[lanes.indexOf(t) + shift] : t;
+    if (!target || target.locked || t.locked)
+      throw Error("The selection needs unlocked destination tracks");
+    const start = c.start + delta;
+    if (
+      target.clips.some(
+        (v) =>
+          !moving.has(v.id) &&
+          v.start < start + c.duration &&
+          v.start + v.duration > start,
+      )
+    )
+      throw Error("Make room for the selection");
+    return { target, c, start };
+  });
+  for (const t of p.tracks) t.clips = t.clips.filter((c) => !moving.has(c.id));
+  for (const { target, c, start } of placements) {
+    c.start = start;
+    place(target, c);
+  }
+  clean(p);
+}
+export function closeGaps(p: Project, ids: string[], trackId: string) {
+  const targets = ids.length
+    ? ids
+    : (p.tracks.find((t) => t.id === trackId)?.clips || []).map((c) => c.id);
+  const ordered = targets
+    .map((id) => locate(p, id))
+    .filter((h) => !!h)
+    .sort((a, b) => a.c.start - b.c.start);
+  const visited = new Set<string>();
+  for (const { c } of ordered) {
+    if (visited.has(c.id)) continue;
+    const group = items(p, [c.id], true),
+      members = new Set(group.map((h) => h.c.id));
+    for (const id of members) visited.add(id);
+    if (group.some((h) => h.t.locked)) continue;
+    const gap = Math.min(
+      ...group.map(({ t, c }) => {
+        const previousEnd = t.clips.reduce(
+          (end, v) =>
+            !members.has(v.id) && v.start < c.start
+              ? Math.max(end, v.start + v.duration)
+              : end,
+          0,
+        );
+        return Math.max(0, c.start - previousEnd);
+      }),
+    );
+    for (const { c } of group) c.start -= gap;
+  }
+  clean(p);
 }
 export function retime(
   p: Project,

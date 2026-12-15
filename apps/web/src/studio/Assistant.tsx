@@ -1,3 +1,4 @@
+import { UpdateCheck } from "./Updates";
 import { recordPCM } from "./microphone";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Mic, ScanEye, X } from "lucide-react";
@@ -98,6 +99,7 @@ export function Keys({ close }: { close: () => void }) {
           <X />
         </button>
       </header>
+      <UpdateCheck />
       {s && (
         <form
           onChange={() => {

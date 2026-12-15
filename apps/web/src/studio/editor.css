@@ -128,7 +128,11 @@ small,
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   display: grid;
-  grid-template-rows: 49px minmax(0, 1fr) clamp(216px, 37vh, 430px);
+  grid-template-rows: 49px minmax(0, 1fr) 7px clamp(
+      170px,
+      var(--timeline-height, 44vh),
+      calc(100dvh - 215px)
+    );
   overflow: hidden;
 }
 .bar3,
@@ -992,4 +996,66 @@ button:not(:disabled):active {
 .track-add-space {
   width: 22px;
   flex: none;
+}
+
+.timeline-splitter {
+  cursor: row-resize;
+  touch-action: none;
+  background: var(--line);
+  border-block: 2px solid transparent;
+  background-clip: content-box;
+}
+.timeline-splitter:hover,
+.timeline-splitter:focus-visible {
+  background-color: #c8452d;
+}
+.selection-marquee {
+  position: fixed;
+  pointer-events: none;
+  background: #c8452d26;
+  border: 1px solid #c8452d;
+  z-index: 8;
+}
+
+.font-picker,
+.font-picker section {
+  display: grid;
+  gap: 4px;
+}
+.font-results {
+  max-height: 220px;
+  overflow: auto;
+}
+.font-results strong {
+  margin-top: 8px;
+}
+.font-results button {
+  text-align: left;
+  justify-content: flex-start;
+}
+.fade-handle {
+  width: 13px;
+  height: 11px;
+  z-index: 4;
+  cursor: ew-resize;
+}
+
+.setup-notice {
+  position: fixed;
+  bottom: 10px;
+  left: 12px;
+  max-width: min(90vw, 620px);
+  padding: 8px 12px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  z-index: 15;
+  background: var(--panel);
+  border: 1px solid currentColor;
+  border-radius: 5px;
+}
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

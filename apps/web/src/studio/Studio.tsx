@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { libraryPointer } from "./Timeline";
+import { UpdateBanner } from "./Updates";
 import mark from "../../../../src-tauri/icons/mark.svg";
 import {
   end,
@@ -25,6 +26,7 @@ import {
   time,
   title,
   transitions,
+  adjustment,
   type Effect,
   type Project,
 } from "./model";
@@ -33,6 +35,9 @@ import {
   error,
   flush,
   importFiles,
+  loadExample,
+  skipExample,
+  reconnectMedia,
   ipc,
   seek,
   start,
@@ -51,6 +56,56 @@ const tabs = {
   Transitions: Blend,
   Clip: SlidersHorizontal,
 };
+function TimelineSplitter() {
+  const bar = useRef<HTMLDivElement>(null);
+  function resize(px: number) {
+    const h = Math.round(Math.max(170, Math.min(innerHeight - 215, px)));
+    bar.current?.parentElement?.style.setProperty(
+      "--timeline-height",
+      h + "px",
+    );
+    bar.current?.setAttribute("aria-valuenow", String(h));
+    localStorage.setItem("mortar-timeline-height", String(h));
+  }
+  useEffect(() => {
+    const apply = () =>
+      resize(
+        Number(localStorage.getItem("mortar-timeline-height")) ||
+          innerHeight * 0.44,
+      );
+    apply();
+    window.addEventListener("resize", apply);
+    return () => window.removeEventListener("resize", apply);
+  }, []);
+  return (
+    <div
+      ref={bar}
+      role="separator"
+      tabIndex={0}
+      aria-label="Resize timeline"
+      aria-orientation="horizontal"
+      className="timeline-splitter"
+      onKeyDown={(e) => {
+        if (["ArrowUp", "ArrowDown"].includes(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          resize(
+            innerHeight -
+              e.currentTarget.getBoundingClientRect().bottom +
+              (e.key === "ArrowUp" ? 20 : -20),
+          );
+        }
+      }}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId))
+          resize(innerHeight - e.clientY);
+      }}
+    />
+  );
+}
 function Library() {
   const p = useProject((s) => s.project),
     s = useUI(),
@@ -83,6 +138,19 @@ function Library() {
           <>
             <header>
               <h2>Your media</h2>
+              <button
+                aria-label="Add adjustment layer"
+                title="Add or drag an adjustment layer"
+                onPointerDown={(e) => libraryPointer(e, "adjustment-layer", "")}
+                onClick={() =>
+                  edit((d) => {
+                    const c = adjustment(d, s.frame);
+                    ui({ selected: c.id, panel: "Clip" });
+                  })
+                }
+              >
+                + Adjustment Layer
+              </button>
               <button
                 className="outline"
                 aria-label="Import media"
@@ -213,7 +281,9 @@ function Library() {
               >
                 <i className={"fx-icon " + k} />
                 {label}
-                <small>{k === "power" ? "Audio" : "Video"}</small>
+                <small>
+                  {["power", "exponential"].includes(k) ? "Audio" : "Video"}
+                </small>
               </div>
             ))}
           </>
@@ -483,25 +553,15 @@ export default function Studio() {
     };
   }, []);
   useEffect(() => {
-    const api = (window.__TAURI__ as any)?.window?.getCurrentWindow();
-    if (!api) return;
-    const stop = api.onCloseRequested(
-      async (e: { preventDefault: () => void }) => {
-        e.preventDefault();
-        if (useUI.getState().busy) {
-          error("Wait for the current media operation to finish");
-          return;
-        }
-        try {
-          if (useUI.getState().loaded) await flush();
-          await api.destroy();
-        } catch (err) {
-          error(err);
-        }
+    const off = window.__TAURI__.event.listen<string>(
+      "media-setup-progress",
+      (e) => {
+        if (useUI.getState().setup === "working")
+          ui({ setupMessage: e.payload });
       },
     );
     return () => {
-      void stop.then((f: () => void) => f());
+      void off.then((f) => f());
     };
   }, []);
   useEffect(() => {
@@ -568,10 +628,15 @@ export default function Studio() {
         case "arrowleft":
           e.preventDefault();
           ui({ playing: false });
-          seek(st.frame + (key === "arrowright" ? 1 : -1));
+          seek(
+            st.frame + (key === "arrowright" ? 1 : -1) * (e.shiftKey ? 10 : 1),
+          );
           break;
         case "escape":
           ui({ marker: "", join: "", selected: "", tool: "move" });
+          break;
+        case "r":
+          ui({ ripple: !st.ripple });
           break;
         case "n":
           ui({ snap: !st.snap });
@@ -598,6 +663,7 @@ export default function Studio() {
           <b>Mortar</b>
         </div>
         <i />
+        <UpdateBanner />
         <ProjectButton name={p.name} open={() => M("sequence")} />
         <div className="spacer" />
         <button
@@ -625,8 +691,26 @@ export default function Studio() {
         <Monitor />
         <Assistant settings={() => M("keys")} />
       </div>
+      <TimelineSplitter />
       <Timeline />
       <ClipMenu />
+      {s.setup && (
+        <div className="setup-notice" role="status">
+          <span>{s.setupMessage}</span>
+          {s.setup === "failed" && (
+            <button onClick={() => void loadExample()}>Retry</button>
+          )}
+          {s.setup === "relink" ? (
+            <button onClick={() => void reconnectMedia().catch(error)}>
+              Relink media
+            </button>
+          ) : (
+            <button onClick={() => void skipExample().catch(error)}>
+              Skip example / Open blank project
+            </button>
+          )}
+        </div>
+      )}
       {(s.busy || s.status) && (
         <div className="toast3" role="status">
           {s.status || s.busy}

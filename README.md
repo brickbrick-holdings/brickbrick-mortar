@@ -4,9 +4,9 @@ Mortar is a local-first video editor for Windows x64. It opens a native desktop 
 
 ## Run Mortar
 
-Download [Mortar 0.5.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.5.0/Mortar-0.5.0-windows-x64.exe) and double-click the portable executable. This release is unsigned. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.5.0/SHA256SUMS.txt).
+Download [Mortar 0.6.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.6.0/Mortar-0.6.0-windows-x64.exe) and double-click the portable executable. The portable executable has no Windows Authenticode signature. Mortar authenticates future updates with a signed release manifest. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.6.0/SHA256SUMS.txt).
 
-Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it, install the [Microsoft runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The first launch downloads and verifies the pinned Gyan FFmpeg essentials archive. For an offline first launch, place compatible Windows x64 `ffmpeg.exe` and `ffprobe.exe` in a `media-tools` folder beside Mortar. Once cached, editing and export run offline. External AI requests require a configured provider.
+Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it, install the [Microsoft runtime](https://developer.microsoft.com/microsoft-edge/webview2/). On first launch the editor opens while Mortar downloads and verifies the pinned Gyan FFmpeg essentials archive. The setup notice shows download progress and offers a blank project. You can retry a failed setup or close the window while it runs. For an offline first launch, place compatible Windows x64 `ffmpeg.exe` and `ffprobe.exe` in a `media-tools` folder beside Mortar. Once cached, editing and export run offline. External AI requests require a configured provider.
 
 ## Edit a sequence
 
@@ -57,6 +57,8 @@ pnpm test
 pnpm test:e2e
 ```
 
-`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.5.0/`. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --rhythm` to verify local beat detection, dialogue ducking, assistant review and on-beat preview frames. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
+`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.6.0/`. Run `node tests/startup-close.mjs` for native shutdown with a stalled download and a running FFmpeg child. Run `node scripts/smoke-desktop.mjs --studio6` for font, proxy, adjustment, transition and fade checks. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --rhythm` to verify local beat detection, dialogue ducking, assistant review and on-beat preview frames. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
 
 See [architecture](ARCHITECTURE.md), [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY.md). Mortar is MIT licensed.
+
+See [RELEASING.md](RELEASING.md) for Windows updater signing and verification.

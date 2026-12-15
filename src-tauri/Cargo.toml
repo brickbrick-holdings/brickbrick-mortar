@@ -1,6 +1,6 @@
 [package]
 name="mortar"
-version="0.5.0"
+version="0.6.0"
 edition="2021"
 license="MIT"
 [build-dependencies]
@@ -18,8 +18,12 @@ base64="0.22"
 zip={version="4",default-features=false,features=["deflate"]}
 uuid={version="1",features=["v4"]}
 tempfile="3"
-rfd="0.15"
-windows-sys={version="0.61",features=["Win32_Security_Cryptography","Win32_System_Memory","Win32_Foundation","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"]}
+rfd={version="0.15",features=["common-controls-v6"]}
+windows-sys={version="0.61",features=["Win32_Security_Cryptography","Win32_System_Memory","Win32_System_JobObjects","Win32_System_Threading","Win32_Security","Win32_Foundation","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"]}
+fontdb = "0.24"
+woff2-patched = "0.4"
+ring = "0.17"
+semver = "1"
 [features]
 default=["custom-protocol"]
 custom-protocol=["tauri/custom-protocol"]

@@ -57,11 +57,17 @@ export const useUI = create(() => ({
   panel: "Media",
   status: "",
   busy: "",
+  setup: "" as "" | "working" | "failed" | "relink",
+  setupMessage: "",
   loaded: false,
   zoom: 1,
   row: 42,
   snap: true,
-  paths: {} as Record<string, { proxy: string; thumb: string }>,
+  ripple: false,
+  paths: {} as Record<
+    string,
+    { proxy: string; original: string; thumb: string }
+  >,
 }));
 type UIState = ReturnType<typeof useUI.getState>;
 export const ui = (
@@ -109,6 +115,8 @@ export async function flush() {
       const p = useProject.getState().project;
       rev = await ipc<number>("save_project", { revision: rev, project: p });
       written = p;
+      if (useProject.getState().project === p)
+        await ipc("set_dirty", { dirty: false });
     }
   })().finally(() => {
     pending = undefined;
@@ -118,31 +126,64 @@ export async function flush() {
 export async function paths(assets: Asset[]) {
   const entries = await Promise.all(
     assets.map(async (a) => {
-      const p = await ipc<{ proxy: string; thumb: string | null }>(
-        "media_paths",
-        { id: a.id },
-      );
+      const p = await ipc<{
+        proxy: string;
+        original: string;
+        ready: boolean;
+        thumb: string | null;
+      }>("media_paths", { id: a.id });
       return [
         a.id,
         {
           proxy: window.__TAURI__.core.convertFileSrc(p.proxy),
+          original: window.__TAURI__.core.convertFileSrc(p.original),
           thumb: p.thumb ? window.__TAURI__.core.convertFileSrc(p.thumb) : "",
         },
       ];
     }),
   );
   ui((s) => ({ paths: { ...s.paths, ...Object.fromEntries(entries) } }));
+  for (const asset of assets.filter((a) => a.kind === "video"))
+    void ipc<string>("prepare_scrub", { id: asset.id })
+      .then((path) => {
+        const current = useUI.getState().paths[asset.id];
+        if (current)
+          ui((s) => ({
+            paths: {
+              ...s.paths,
+              [asset.id]: {
+                ...current,
+                proxy: window.__TAURI__.core.convertFileSrc(path),
+              },
+            },
+          }));
+      })
+      .catch(error);
 }
-export async function start() {
-  const data = await ipc<{ revision: number; project: Project | null }>(
-    "load_project",
-  );
-  rev = data.revision;
-  let p = data.project ? migrate(data.project) : null;
-  if (!p) {
-    p = blank("Lunar field study");
-    ui({ busy: "Preparing media tools and the example sequence…" });
+let generation = 0;
+let unsubscribe: (() => void) | undefined;
+function subscribeSave() {
+  unsubscribe?.();
+  unsubscribe = useProject.subscribe(() => {
+    void ipc("set_dirty", { dirty: true }).catch(error);
+    clearTimeout(timer);
+    timer = setTimeout(() => flush().catch(error), 200);
+  });
+}
+export async function skipExample() {
+  ++generation;
+  ui({ setup: "", setupMessage: "" });
+  await ipc("cancel_example");
+  await flush();
+}
+export async function loadExample() {
+  const initial = useProject.getState().project,
+    run = ++generation;
+  ui({ setup: "working", setupMessage: "Checking local media tools" });
+  try {
     const media = await ipc<Asset[]>("demo_media");
+    if (run !== generation) return;
+    const p = blank("Lunar field study");
     p.assets = media;
     let at = 0;
     for (const a of media) {
@@ -159,17 +200,50 @@ export async function start() {
       label: "Portrait",
       color: "#e2a74a",
     });
+    await paths(media);
+    if (run !== generation) return;
+    if (useProject.getState().project !== initial) {
+      ui({ setup: "", setupMessage: "" });
+      return;
+    }
+    useProject.setState({ project: p });
+    useProject.temporal.getState().clear();
+    await flush();
+    ui({ setup: "", setupMessage: "", status: "Example sequence ready" });
+  } catch (e) {
+    if (run === generation) ui({ setup: "failed", setupMessage: String(e) });
   }
-  p = await resolveMedia(p);
+}
+export async function reconnectMedia() {
+  const p = useProject.getState().project,
+    updated = await resolveMedia(p);
+  if (useProject.getState().project === p) {
+    useProject.setState({ project: updated });
+    await flush();
+    ui({ setup: "", setupMessage: "" });
+  }
+}
+export async function start() {
+  const data = await ipc<{ revision: number; project: Project | null }>(
+    "load_project",
+  );
+  rev = data.revision;
+  const p = data.project ? migrate(data.project) : blank();
   useProject.setState({ project: p });
-  written = data.project === p ? p : undefined;
   useProject.temporal.getState().clear();
-  await flush();
-  useProject.subscribe(() => {
-    clearTimeout(timer);
-    timer = setTimeout(() => flush().catch(error), 200);
-  });
+  written = data.project === p ? p : undefined;
+  subscribeSave();
   ui({ loaded: true, busy: "" });
+  if (!data.project) {
+    void loadExample();
+    return;
+  }
+  try {
+    await paths(p.assets);
+    await flush();
+  } catch (e) {
+    ui({ setup: "relink", setupMessage: String(e) });
+  }
 }
 export async function importFiles(
   files?: string[],

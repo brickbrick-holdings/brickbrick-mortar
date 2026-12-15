@@ -1,3 +1,4 @@
+use crate::lifecycle::MediaChild;
 use crate::model::{valid_id, Asset};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -28,7 +29,7 @@ pub fn cmd(file: &Path) -> Command {
     c
 }
 pub async fn output(file: &Path, args: &[String]) -> R<Vec<u8>> {
-    let o = cmd(file).args(args).output().await.map_err(msg)?;
+    let o = cmd(file).args(args).tracked_output().await.map_err(msg)?;
     if !o.status.success() {
         return Err(String::from_utf8_lossy(&o.stderr)
             .chars()
@@ -66,7 +67,10 @@ impl Studio {
         std::fs::create_dir_all(parent).map_err(msg)?;
         let tmp = tempfile::tempdir_in(parent).map_err(msg)?;
         let archive = tmp.path().join("tools.zip");
+        crate::lifecycle::progress("Connecting to the FFmpeg download");
         let mut stream = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(12))
+            .read_timeout(std::time::Duration::from_secs(25))
             .timeout(std::time::Duration::from_secs(600))
             .build()
             .map_err(msg)?
@@ -78,16 +82,30 @@ impl Studio {
             .map_err(msg)?;
         let mut hash = Sha256::new();
         let mut out = std::fs::File::create(&archive).map_err(msg)?;
+        let total = stream.content_length();
+        let mut downloaded = 0u64;
+        let mut reported = u64::MAX;
         while let Some(chunk) = stream.chunk().await.map_err(msg)? {
+            downloaded += chunk.len() as u64;
+            let mb = downloaded / 1_000_000;
+            if mb != reported {
+                reported = mb;
+                crate::lifecycle::progress(match total {
+                    Some(t) => format!("Downloading FFmpeg ({mb} / {} MB)", t.div_ceil(1_000_000)),
+                    None => format!("Downloading FFmpeg ({mb} MB)"),
+                });
+            }
             hash.update(&chunk);
             out.write_all(&chunk).map_err(msg)?
         }
         drop(out);
+        crate::lifecycle::progress("Verifying FFmpeg SHA-256");
         if hex::encode(hash.finalize()) != HASH {
             return Err("Media tool checksum mismatch".into());
         }
         let bin = tmp.path().join("bin");
         std::fs::create_dir(&bin).map_err(msg)?;
+        crate::lifecycle::progress("Extracting FFmpeg and FFprobe");
         let into = bin.clone();
         tokio::task::spawn_blocking(move || -> R<()> {
             let mut zip =
@@ -104,7 +122,19 @@ impl Studio {
         })
         .await
         .map_err(msg)??;
-        std::fs::rename(bin, &cache).map_err(msg)?;
+        if cache.is_dir() {
+            for name in ["ffmpeg.exe", "ffprobe.exe"] {
+                let mut file = tempfile::NamedTempFile::new_in(&cache).map_err(msg)?;
+                std::io::copy(
+                    &mut std::fs::File::open(bin.join(name)).map_err(msg)?,
+                    file.as_file_mut(),
+                )
+                .map_err(msg)?;
+                file.persist(cache.join(name)).map_err(msg)?;
+            }
+        } else {
+            std::fs::rename(bin, &cache).map_err(msg)?;
+        }
         Ok(pair(&cache))
     }
     pub fn dir(&self, id: &str) -> R<PathBuf> {
@@ -132,6 +162,14 @@ pub fn atomic(path: &Path, data: &[u8]) -> R<()> {
     Ok(())
 }
 pub async fn waveform(ff: &Path, file: &Path, seconds: f64) -> R<(Vec<f32>, Vec<f32>)> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1800),
+        decode_wave(ff, file, seconds),
+    )
+    .await
+    .map_err(|_| "Audio waveform timed out")?
+}
+async fn decode_wave(ff: &Path, file: &Path, seconds: f64) -> R<(Vec<f32>, Vec<f32>)> {
     let bin = (seconds * 8000.0 / 16384.0).ceil().max(80.0) as usize;
     let mut child = cmd(ff)
         .args(["-v", "error", "-nostdin", "-i"])
@@ -139,7 +177,7 @@ pub async fn waveform(ff: &Path, file: &Path, seconds: f64) -> R<(Vec<f32>, Vec<
         .args(["-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .tracked_spawn()
         .map_err(msg)?;
     let mut pipe = child.stdout.take().unwrap();
     let mut reader = tokio::io::BufReader::new(&mut pipe);
@@ -272,39 +310,25 @@ async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
         )
         .await?;
     }
-    let proxy = temp.path().join(if kind == "audio" {
-        "proxy.m4a"
-    } else {
-        "proxy.mp4"
-    });
-    if kind != "image" {
-        let mut a = args(&["-v", "error", "-nostdin", "-i", file_s]);
-        if kind == "video" {
-            a.extend(args(&[
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
-                "-vf",
-                "scale=960:540:force_original_aspect_ratio=decrease:force_divisible_by=2",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
-            ]))
-        } else {
-            a.push("-vn".into())
-        }
-        a.extend(args(&[
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+faststart",
-            proxy.to_str().unwrap(),
-        ]));
-        output(&ff, &a).await?;
+    if kind == "audio" {
+        let proxy = temp.path().join("proxy.m4a");
+        output(
+            &ff,
+            &args(&[
+                "-v",
+                "error",
+                "-nostdin",
+                "-i",
+                file_s,
+                "-vn",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                proxy.to_str().ok_or("Invalid proxy path")?,
+            ]),
+        )
+        .await?;
     }
     let (peaks, rms) = if audio {
         waveform(&ff, &file, dur).await?

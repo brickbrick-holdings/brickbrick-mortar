@@ -1,0 +1,280 @@
+use crate::lifecycle::MediaChild;
+use crate::media::{atomic, msg, Studio, R};
+use fontdb::{Database, Source};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+use tauri::{AppHandle, Manager, State};
+const PACK: &[(&str, &[u8], &[u8])] = include!(concat!(env!("OUT_DIR"), "/font_pack.rs"));
+const MAX: usize = 32 << 20;
+#[derive(Clone, Serialize)]
+pub struct Face {
+    pub id: String,
+    pub family: String,
+    pub style: String,
+    pub weight: u16,
+    pub group: &'static str,
+    pub path: PathBuf,
+    pub index: u32,
+}
+fn list(db: &Database, group: &'static str) -> Vec<Face> {
+    db.faces()
+        .filter_map(|f| {
+            let path = match &f.source {
+                Source::File(p) | Source::SharedFile(p, _) => p.clone(),
+                _ => return None,
+            };
+            let stem = path.file_stem()?.to_str()?;
+            let id = match group {
+                "Imported" => format!("import-{stem}"),
+                "Built-in" => format!("builtin-{stem}"),
+                _ => format!(
+                    "system-{}",
+                    hex::encode(Sha256::digest(format!(
+                        "{}:{}",
+                        f.post_script_name, f.index
+                    )))
+                ),
+            };
+            Some(Face {
+                id,
+                family: f.families.first()?.0.clone(),
+                style: format!("{:?}", f.style),
+                weight: f.weight.0,
+                group,
+                path,
+                index: f.index,
+            })
+        })
+        .collect()
+}
+pub fn catalog(root: &Path) -> R<Vec<Face>> {
+    static SYSTEM: OnceLock<Vec<Face>> = OnceLock::new();
+    let pack = root.join("font-pack-v1");
+    fs::create_dir_all(&pack).map_err(msg)?;
+    for (name, bytes, license) in PACK {
+        let path = pack.join(format!("{name}.ttf"));
+        if !path.exists() {
+            atomic(&path, bytes)?;
+        }
+        let terms = pack.join(format!("{name}-OFL.txt"));
+        if !terms.exists() {
+            atomic(&terms, license)?;
+        }
+    }
+    let mut db = Database::new();
+    db.load_fonts_dir(&pack);
+    let mut out = list(&db, "Built-in");
+    let mut db = Database::new();
+    db.load_fonts_dir(root.join("fonts"));
+    out.extend(list(&db, "Imported"));
+    out.extend(
+        SYSTEM
+            .get_or_init(|| {
+                let mut db = Database::new();
+                db.load_system_fonts();
+                list(&db, "System")
+            })
+            .iter()
+            .cloned(),
+    );
+    Ok(out)
+}
+pub fn import(root: &Path, mut bytes: Vec<u8>) -> R<String> {
+    if bytes.len() > MAX {
+        return Err("Font exceeds 32 MB".into());
+    }
+    if bytes.starts_with(b"wOF2") {
+        let len = bytes.get(16..20).ok_or("Incomplete WOFF2")?;
+        if u32::from_be_bytes(len.try_into().unwrap()) as usize > MAX {
+            return Err("Font exceeds 32 MB".into());
+        }
+        bytes = woff2_patched::convert_woff2_to_ttf(&mut bytes.as_slice()).map_err(msg)?;
+    }
+    if bytes.len() > MAX || !(bytes.starts_with(b"OTTO") || bytes.starts_with(&[0, 1, 0, 0])) {
+        return Err("Choose a valid single-face TTF, OTF or WOFF2".into());
+    }
+    let id = hex::encode(Sha256::digest(&bytes));
+    let mut db = Database::new();
+    db.load_font_data(bytes.clone());
+    if db.faces().count() != 1 {
+        return Err("Unreadable font".into());
+    }
+    let dir = root.join("fonts");
+    fs::create_dir_all(&dir).map_err(msg)?;
+    atomic(&dir.join(format!("{id}.ttf")), &bytes)?;
+    Ok(format!("import-{id}"))
+}
+fn standalone(bytes: &[u8], index: u32) -> R<Vec<u8>> {
+    // A collection uses absolute table offsets. Rebuild one sfnt and its head checksum.
+    let word = |o: usize| -> R<usize> {
+        Ok(u32::from_be_bytes(
+            bytes
+                .get(o..o + 4)
+                .ok_or("Invalid collection")?
+                .try_into()
+                .unwrap(),
+        ) as usize)
+    };
+    let base = word(12 + 4 * index as usize)?;
+    let n = u16::from_be_bytes(
+        bytes
+            .get(base + 4..base + 6)
+            .ok_or("Invalid face")?
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let mut out = bytes
+        .get(base..base + 12 + n * 16)
+        .ok_or("Invalid table directory")?
+        .to_vec();
+    let mut head = None;
+    for i in 0..n {
+        let d = 12 + 16 * i;
+        let offs = word(base + d + 8)?;
+        let len = word(base + d + 12)?;
+        let start = out.len();
+        let data = bytes
+            .get(offs..offs.checked_add(len).ok_or("Invalid table")?)
+            .ok_or("Invalid table")?;
+        out[d + 8..d + 12].copy_from_slice(&(start as u32).to_be_bytes());
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        if &out[d..d + 4] == b"head" && len >= 12 {
+            head = Some(start + 8);
+            out[start + 8..start + 12].fill(0);
+        }
+    }
+    let h = head.ok_or("Missing head table")?;
+    let sum = out.chunks_exact(4).fold(0u32, |s, c| {
+        s.wrapping_add(u32::from_be_bytes(c.try_into().unwrap()))
+    });
+    out[h..h + 4].copy_from_slice(&0xB1B0AFBAu32.wrapping_sub(sum).to_be_bytes());
+    Ok(out)
+}
+pub fn resolve(root: &Path, id: &str) -> R<PathBuf> {
+    let faces = catalog(root)?;
+    let face = if id.is_empty() {
+        faces
+            .iter()
+            .find(|f| f.family == "Arial" && f.style == "Normal" && f.weight == 400)
+            .or_else(|| faces.iter().find(|f| f.id == "builtin-inter"))
+    } else {
+        faces.iter().find(|f| f.id == id)
+    }
+    .ok_or("Selected font is unavailable on this device")?;
+    if matches!(
+        face.path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "ttc" | "otc"
+    ) {
+        let dir = root.join("font-faces");
+        fs::create_dir_all(&dir).map_err(msg)?;
+        let path = dir.join(format!("{}.ttf", face.id));
+        if !path.exists() {
+            atomic(
+                &path,
+                &standalone(&fs::read(&face.path).map_err(msg)?, face.index)?,
+            )?
+        }
+        return Ok(path);
+    }
+    Ok(face.path.clone())
+}
+#[tauri::command]
+pub async fn title_image(
+    st: State<'_, Studio>,
+    app: AppHandle,
+    id: String,
+    text: String,
+    color: String,
+    size: f64,
+    width: u32,
+    height: u32,
+) -> R<PathBuf> {
+    if text.chars().count() > 2000
+        || !crate::model::color(&color)
+        || !(1.0..=1200.0).contains(&size)
+        || width > 4096
+        || height > 4096
+        || width < 2
+        || height < 2
+    {
+        return Err("Invalid title preview".into());
+    }
+    let key = hex::encode(Sha256::digest(
+        serde_json::to_vec(&(&id, &text, &color, size, width, height)).map_err(msg)?,
+    ));
+    let dir = st.root.join("title-cache");
+    fs::create_dir_all(&dir).map_err(msg)?;
+    let dest = dir.join(format!("{key}.png"));
+    if !dest.is_file() {
+        let wd = tempfile::tempdir_in(&dir).map_err(msg)?;
+        fs::copy(resolve(&st.root, &id)?, wd.path().join("font.ttf")).map_err(msg)?;
+        fs::write(wd.path().join("title.txt"), text).map_err(msg)?;
+        let filter=format!("color=black@0:s={width}x{height}:d=1,format=rgba,drawtext=fontfile=font.ttf:textfile=title.txt:expansion=none:fontsize={size}:fontcolor=0x{}:x=(w-tw)/2:y=(h-th)/2",&color[1..]);
+        let status = crate::media::cmd(&st.tools().await?.0)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &filter,
+                "-frames:v",
+                "1",
+                "out.png",
+            ])
+            .current_dir(wd.path())
+            .tracked_output()
+            .await
+            .map_err(msg)?;
+        if !status.status.success() {
+            return Err("Could not draw the selected font".into());
+        }
+        atomic(&dest, &fs::read(wd.path().join("out.png")).map_err(msg)?)?;
+    }
+    app.asset_protocol_scope().allow_file(&dest).map_err(msg)?;
+    Ok(dest)
+}
+#[tauri::command]
+pub async fn font_catalog(st: State<'_, Studio>) -> R<Vec<Face>> {
+    let root = st.root.clone();
+    tokio::task::spawn_blocking(move || catalog(&root))
+        .await
+        .map_err(msg)?
+}
+#[tauri::command]
+pub async fn import_font(st: State<'_, Studio>) -> R<Option<String>> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Font", &["ttf", "otf", "woff2"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    if file.path().metadata().map_err(msg)?.len() > MAX as u64 {
+        return Err("Font exceeds 32 MB".into());
+    }
+    import(&st.root, file.read().await).map(Some)
+}
+#[tauri::command]
+pub async fn font_file(st: State<'_, Studio>, app: AppHandle, id: String) -> R<PathBuf> {
+    let root = st.root.clone();
+    let path = tokio::task::spawn_blocking(move || resolve(&root, &id))
+        .await
+        .map_err(msg)??;
+    app.asset_protocol_scope().allow_file(&path).map_err(msg)?;
+    Ok(path)
+}

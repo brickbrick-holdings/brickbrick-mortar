@@ -1,3 +1,4 @@
+use crate::lifecycle::MediaChild;
 use crate::{
     media::{self, atomic, msg, Studio, R},
     model::{valid_id, Asset, Clip, Project},
@@ -96,6 +97,33 @@ pub async fn portable_project(st: State<'_, Studio>, save: Option<Project>) -> R
     };
     unpack(&st, path.path()).await.map(Some)
 }
+fn resources(p: &Project) -> std::collections::BTreeSet<(String, String)> {
+    fn visit(
+        tracks: &[crate::model::Track],
+        out: &mut std::collections::BTreeSet<(String, String)>,
+    ) {
+        for t in tracks {
+            for c in &t.clips {
+                if let Some(id) = c
+                    .font_id
+                    .strip_prefix("import-")
+                    .filter(|s| crate::looks::is_hash(s))
+                {
+                    out.insert(("fonts".into(), format!("{id}.ttf")));
+                }
+                if crate::looks::is_hash(&c.look) {
+                    out.insert(("looks".into(), format!("{}.cube", c.look)));
+                }
+                if let Some(group) = &c.compound {
+                    visit(&group.tracks, out)
+                }
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    visit(&p.tracks, &mut out);
+    out
+}
 pub fn pack(st: &Studio, p: &Project, path: &Path) -> R<()> {
     p.validate()?;
     let mut file =
@@ -120,6 +148,12 @@ pub fn pack(st: &Studio, p: &Project, path: &Path) -> R<()> {
             zip.start_file(name, options).map_err(msg)?;
             std::io::copy(&mut std::fs::File::open(src).map_err(msg)?, &mut zip).map_err(msg)?;
         }
+        for (dir, name) in resources(p) {
+            zip.start_file(format!("{dir}/{name}"), options)
+                .map_err(msg)?;
+            let mut f = std::fs::File::open(st.root.join(dir).join(name)).map_err(msg)?;
+            std::io::copy(&mut f, &mut zip).map_err(msg)?;
+        }
         zip.start_file("media.json", options).map_err(msg)?;
         zip.write_all(&serde_json::to_vec(&media).map_err(msg)?)
             .map_err(msg)?;
@@ -136,6 +170,26 @@ pub async fn unpack(st: &Studio, path: &Path) -> R<Project> {
         serde_json::from_reader(e.take(64 << 20)).map_err(msg)?
     };
     p.validate()?;
+    for (dir, name) in resources(&p) {
+        use sha2::{Digest, Sha256};
+        let entry = zip.by_name(&format!("{dir}/{name}")).map_err(msg)?;
+        if entry.size() > 32 << 20 {
+            return Err("Project resource exceeds 32 MB".into());
+        }
+        let mut bytes = Vec::new();
+        entry
+            .take((32 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(msg)?;
+        if !name.starts_with(&hex::encode(Sha256::digest(&bytes))) {
+            return Err("Project resource checksum mismatch".into());
+        }
+        if dir == "looks" {
+            crate::looks::install(&st.root, &bytes)?;
+        } else {
+            crate::fonts::import(&st.root, bytes)?;
+        }
+    }
     let files: Value =
         serde_json::from_reader(zip.by_name("media.json").map_err(msg)?.take(8 << 20))
             .map_err(msg)?;
@@ -308,7 +362,7 @@ pub async fn normal_gain(
         _ => return Err("Invalid channel fill".into()),
     };
     let ff = st.tools().await?.0;
-    let out=media::cmd(&ff).args(["-hide_banner","-nostdin","-ss",&start.to_string(),"-t",&duration.to_string(),"-i"]).arg(st.source(&id)?).args(["-vn","-af",&format!("aformat=channel_layouts=stereo,pan=stereo|c0={l}|c1={r},pan=stereo|c0={}*c0|c1={}*c1,volumedetect",1.-pan.max(0.),1.+pan.min(0.)),"-f","null","-"]).output().await.map_err(msg)?;
+    let out=media::cmd(&ff).args(["-hide_banner","-nostdin","-ss",&start.to_string(),"-t",&duration.to_string(),"-i"]).arg(st.source(&id)?).args(["-vn","-af",&format!("aformat=channel_layouts=stereo,pan=stereo|c0={l}|c1={r},pan=stereo|c0={}*c0|c1={}*c1,volumedetect",1.-pan.max(0.),1.+pan.min(0.)),"-f","null","-"]).tracked_output().await.map_err(msg)?;
     if !out.status.success() {
         return Err("Cannot measure selected audio".into());
     }

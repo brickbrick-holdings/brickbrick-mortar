@@ -1,3 +1,4 @@
+use crate::lifecycle::MediaChild;
 use crate::{
     media::{args, cmd, msg, Studio, R},
     model::{Clip, Project},
@@ -76,6 +77,40 @@ impl Graph {
         self.lines.push(format!("{expr}[{id}]"));
         format!("[{id}]")
     }
+}
+fn apply_look(g: &mut Graph, input: String, c: &Clip, st: &Studio, wd: &Path) -> R<String> {
+    if c.look.is_empty() || c.intensity == 0. {
+        return Ok(input);
+    }
+    let name = format!("look{}.cube", g.serial);
+    crate::looks::write_cube(&st.root, &c.look, wd.join(&name))?;
+    if c.intensity == 1. {
+        return Ok(g.line(format!("{input}lut3d=file={name}:interp=trilinear")));
+    }
+    let n = g.serial;
+    g.lines.push(format!("{input}split[orig{n}][lut{n}]"));
+    let lut = g.line(format!("[lut{n}]lut3d=file={name}:interp=trilinear"));
+    Ok(g.line(format!(
+        "[orig{n}]{lut}blend=all_mode=normal:all_opacity={}",
+        1. - c.intensity
+    )))
+}
+fn transition_filter(kind: &str) -> String {
+    let expr=match kind{
+      "fadeblack"=>"if(eq(PLANE,3),if(gt(P,0.5),A,B),if(gt(P,0.5),A*(2*P-1),B*(1-2*P)))".into(),
+      "fadewhite"=>"if(eq(PLANE,3),if(gt(P,0.5),A,B),if(gt(P,0.5),255+(A-255)*(2*P-1),255+(B-255)*(1-2*P)))".into(),
+      "flash"=>"if(eq(PLANE,3),A*P+B*(1-P),min(255,A*P+B*(1-P)+255*pow(1-abs(2*P-1),4)))".into(),
+      "diagonal"=>"if(lt((X/W+Y/H)/2,1-P),B,A)".into(),
+      "circleopen"|"circleclose"=>{let dist="hypot(X-W/2,Y-H/2)/hypot(W/2,H/2)";if kind=="circleopen"{format!("if(lte({dist},1-P),B,A)")}else{format!("if(gte({dist},P),B,A)")}},
+      "zoomin"|"zoomout"|"slideleft"|"slideright"|"slideup"=>{
+         let sample=|prefix:&str,x:&str,y:&str|{let f=|i|format!("{prefix}{i}({x},{y})");format!("if(eq(PLANE,0),{},if(eq(PLANE,1),{},if(eq(PLANE,2),{},{})))",f(0),f(1),f(2),f(3))};
+         match kind{"slideleft"=>format!("if(gte(X,W*P),{},A)",sample("b","X-W*P","Y")),"slideright"=>format!("if(lt(X,W*(1-P)),{},A)",sample("b","X+W*P","Y")),"slideup"=>format!("if(gte(Y,H*P),{},A)",sample("b","X","Y-H*P")),
+         "zoomin"=>format!("{}*P+B*(1-P)",sample("a","(X-W/2)/(2-P)+W/2","(Y-H/2)/(2-P)+H/2")),
+         _=>format!("A*P+{}*(1-P)",sample("b","(X-W/2)/(1+P)+W/2","(Y-H/2)/(1+P)+H/2"))}
+      },
+      "pushleft"=>return "slideleft".into(),"whip"=>return "smoothleft".into(),_=>return kind.into()
+    };
+    format!("custom:expr='{expr}'")
 }
 fn samples(fr: i64, fps: f64) -> i64 {
     (fr as f64 * 48000. / fps).round() as i64
@@ -183,6 +218,7 @@ pub async fn render(
     let mut mix = vec![];
     let mut index = 0;
     let mut texts = 0;
+    let mut fonts = std::collections::HashMap::new();
     let solo = p.tracks.iter().any(|t| t.kind == "audio" && t.solo);
     for track in &p.tracks {
         let audio = track.kind == "audio";
@@ -211,6 +247,33 @@ pub async fn render(
             } else {
                 (c.x, c.y, c.scale)
             };
+            if c.adjustment {
+                let n = g.serial;
+                g.lines.push(format!("{base}split[lower{n}][effect{n}]"));
+                let grade = color_filters(c);
+                let cut=g.line(format!("[effect{n}]trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS,format=gbrap,{grade}null",c.start,c.start+c.duration));
+                let mut effect = apply_look(&mut g, cut, c, st, wd)?;
+                if !c.motion.is_empty() {
+                    effect = g.line(format!("{effect}{}", motion_filter(c, w, h)))
+                } else if c.x != 0.5 || c.y != 0.5 || c.scale != 1. {
+                    let mut layer = (*c).clone();
+                    layer.motion = vec![crate::model::TransformKey {
+                        frame: 0,
+                        x: c.x,
+                        y: c.y,
+                        scale: c.scale,
+                        rotation: 0.,
+                    }];
+                    effect = g.line(format!("{effect}{}", motion_filter(&layer, w, h)));
+                }
+                let start = seconds(c.start, fps);
+                let timed = g.line(format!(
+                    "{effect}format=rgba,colorchannelmixer=aa={},setpts=PTS+{start}/TB",
+                    c.opacity
+                ));
+                base=g.line(format!("[lower{n}]{timed}overlay=eof_action=pass:repeatlast=0:format=auto:enable='gte(t,{start})*lt(t,{})'",seconds(c.start+c.duration,fps)));
+                continue;
+            }
             let content = if let Some(id) = &c.asset_id {
                 let a = p
                     .assets
@@ -245,12 +308,20 @@ pub async fn render(
                     };
                     let rev = if c.reverse { "areverse," } else { "" };
                     let mut f=format!("[{n}:a:0]atrim=duration={},aresample=48000,aformat=channel_layouts=stereo,{rev}{rate},pan=stereo|c0={l}|c1={r},pan=stereo|c0={}*c0|c1={}*c1,asetpts=PTS-STARTPTS,asetnsamples=n=32:p=0,volume='{}':eval=frame",dur*c.speed,1.-c.pan.max(0.),1.+c.pan.min(0.),gain_expression(c,fps));
+                    let shape = match c.fade_curve.as_deref() {
+                        Some("exponential") => "qua",
+                        Some("logarithmic") => "squ",
+                        _ => "tri",
+                    };
                     if c.fade_in > 0 {
-                        f.push_str(&format!(",afade=t=in:st=0:d={}", seconds(c.fade_in, fps)))
+                        f.push_str(&format!(
+                            ",afade=t=in:st=0:curve={shape}:d={}",
+                            seconds(c.fade_in, fps)
+                        ))
                     }
                     if c.fade_out > 0 {
                         f.push_str(&format!(
-                            ",afade=t=out:st={}:d={}",
+                            ",afade=t=out:curve={shape}:st={}:d={}",
                             seconds(c.duration - c.fade_out, fps),
                             seconds(c.fade_out, fps)
                         ))
@@ -263,6 +334,7 @@ pub async fn render(
                     let rev = if c.reverse && !still { "reverse," } else { "" };
                     let grade = color_filters(c);
                     let raw=g.line(format!("[{n}:v:0]trim=duration={span},{rev}setpts=(PTS-STARTPTS)/{},fps={fps},scale={}:{}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=rgba,{grade}colorchannelmixer=aa={},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={}",c.speed,((w as f64*scale/2.).round() as u32).max(1)*2,((h as f64*scale/2.).round() as u32).max(1)*2,c.opacity,c.duration,span=dur*c.speed));
+                    let raw = apply_look(&mut g, raw, c, st, wd)?;
                     let bg = g.line(format!(
                         "color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba"
                     ));
@@ -275,8 +347,15 @@ pub async fn render(
                 texts += 1;
                 let name = format!("title{texts}.txt");
                 std::fs::write(wd.join(&name), c.text.as_deref().unwrap_or("")).map_err(msg)?;
+                if !fonts.contains_key(&c.font_id) {
+                    let name = format!("font{}.ttf", fonts.len());
+                    std::fs::copy(crate::fonts::resolve(&st.root, &c.font_id)?, wd.join(&name))
+                        .map_err(msg)?;
+                    fonts.insert(c.font_id.clone(), name);
+                }
+                let font = &fonts[&c.font_id];
                 let size = (c.font_size * h as f64 / 1080. * scale).max(1.);
-                g.line(format!("color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba,drawtext=fontfile=font.ttf:textfile={name}:expansion=none:fontsize={size}:fontcolor=0x{}@{}:x=w*{}-tw/2:y=h*{}-th/2,format=gbrap",&c.color[1..],c.opacity,x,y))
+                g.line(format!("color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba,drawtext=fontfile={font}:textfile={name}:expansion=none:fontsize={size}:fontcolor=0x{}@{}:x=w*{}-tw/2:y=h*{}-th/2,format=gbrap",&c.color[1..],c.opacity,x,y))
             };
             let content = if !audio && !c.motion.is_empty() {
                 g.line(format!("{content}{}", motion_filter(c, w, h)))
@@ -296,16 +375,17 @@ pub async fn render(
                 let d = seconds(t.duration, fps);
                 group = if audio {
                     g.line(format!(
-                        "{group}{prepared}acrossfade=ns={}:c1=qsin:c2=qsin",
-                        samples(t.duration, fps)
+                        "{group}{prepared}acrossfade=ns={}:c1={1}:c2={1}",
+                        samples(t.duration, fps),
+                        if t.kind == "exponential" {
+                            "qua"
+                        } else {
+                            "qsin"
+                        }
                     ))
                 } else {
                     {
-                        let effect = if t.kind == "fadeblack" {
-                            "custom:expr=\'if(eq(PLANE,3),if(gt(P,0.5),A,B),if(gt(P,0.5),A*(2*P-1),B*(1-2*P)))\'"
-                        } else {
-                            t.kind.as_str()
-                        };
+                        let effect = transition_filter(&t.kind);
                         g.line(format!(
                             "{group}{prepared}xfade=transition={effect}:duration={d}:offset={}",
                             seconds(c.start - group_start - t.duration / 2, fps)
@@ -329,13 +409,6 @@ pub async fn render(
                 }
             }
         }
-    }
-    if texts > 0 {
-        let font = std::env::var_os("WINDIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "C:/Windows".into())
-            .join("Fonts/arial.ttf");
-        std::fs::copy(font, wd.join("font.ttf")).map_err(msg)?;
     }
     let sound = if mix.is_empty() {
         g.line(format!("anullsrc=r=48000:cl=stereo:d={full}"))
@@ -420,7 +493,7 @@ pub async fn render(
         .current_dir(wd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .tracked_spawn()
         .map_err(msg)?;
     let stderr = child.stderr.take().unwrap();
     let errors = tokio::spawn(async move {
@@ -432,7 +505,12 @@ pub async fn render(
         s
     });
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    while let Some(line) = lines.next_line().await.map_err(msg)? {
+    while let Some(line) =
+        tokio::time::timeout(std::time::Duration::from_secs(180), lines.next_line())
+            .await
+            .map_err(|_| "Export stopped reporting progress")?
+            .map_err(msg)?
+    {
         if let Some(v) = line
             .strip_prefix("out_time_us=")
             .and_then(|s| s.parse::<f64>().ok())

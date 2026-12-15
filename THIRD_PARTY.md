@@ -23,3 +23,5 @@ Mortar invokes FFmpeg and FFprobe as separate native programs. The portable rele
 ## Local speech
 
 Mortar downloads the unmodified [whisper.cpp v1.9.2 Windows x64 runtime](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.2) and the selected [GGML English Whisper model](https://huggingface.co/ggerganov/whisper.cpp) on first use. Both the [whisper.cpp engine](https://github.com/ggml-org/whisper.cpp/blob/v1.9.2/LICENSE) and the [original Whisper model](https://github.com/openai/whisper/blob/main/LICENSE) use the MIT license.
+
+Mortar includes 16 families from Google Fonts at revision `99c71a05dd6b9e1224bd42d3ecef52ad91f72f65`. Each original font and its SIL Open Font License are under `src-tauri/fonts/`. The executable extracts the licenses alongside the fonts on first use.

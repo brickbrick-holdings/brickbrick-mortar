@@ -37,9 +37,15 @@ export type Clip = {
   y: number;
   scale: number;
   opacity: number;
+  fontId?: string;
+  look?: string;
+  lookName?: string;
+  intensity?: number;
+  adjustment?: boolean;
   fontSize: number;
   color: string;
   gainDb: number;
+  fadeCurve?: "linear" | "exponential" | "logarithmic";
   fadeIn: number;
   fadeOut: number;
   keys: Point[];
@@ -72,7 +78,21 @@ export const transitions = {
   fadeblack: "Dip to black",
   wipeleft: "Wipe left",
   slideleft: "Slide left",
+  fadewhite: "Dip to white",
+  hblur: "Smooth blur dissolve",
+  flash: "Film flash",
+  slideright: "Slide right",
+  slideup: "Slide up",
+  pushleft: "Push left",
+  whip: "Whip pan",
+  wiperight: "Wipe right",
+  diagonal: "Diagonal wipe",
+  circleopen: "Circle open",
+  circleclose: "Circle close",
+  zoomin: "Zoom in",
+  zoomout: "Zoom out",
   power: "Constant power",
+  exponential: "Exponential fade",
 };
 export type Effect = keyof typeof transitions;
 export type Join = {
@@ -92,6 +112,7 @@ export type Project = {
   name: string;
   fps: number;
   aspect: "16:9" | "9:16" | "1:1" | "4:3" | "custom";
+  proxyMode?: "auto" | "off";
   assets: Asset[];
   tracks: Track[];
   markers: Marker[];
@@ -229,6 +250,27 @@ export function insert(p: Project, a: Asset, at: number, tid?: string) {
   }
   return c;
 }
+export function adjustment(p: Project, at: number, tid?: string) {
+  const c = clip("Adjustment layer", at, Math.round(3 * p.fps));
+  c.adjustment = true;
+  let t = tid
+    ? p.tracks.find((t) => t.id === tid)
+    : p.tracks.filter((t) => t.kind === "visual").at(-1);
+  if (
+    !tid &&
+    (!t ||
+      t.locked ||
+      t.clips.some(
+        (k) => k.start < at + c.duration && k.start + k.duration > at,
+      ))
+  ) {
+    t = track("visual");
+    p.tracks.push(t);
+  }
+  if (!t || t.kind !== "visual") throw Error("Choose a visual track");
+  place(t, c);
+  return c;
+}
 export function title(
   p: Project,
   at: number,
@@ -320,11 +362,19 @@ export function dbAt(c: Clip, frame: number) {
     b = c.keys[next];
   return a.db + ((b.db - a.db) * (frame - a.frame)) / (b.frame - a.frame);
 }
+export function fadeLevel(t: number, shape: Clip["fadeCurve"]) {
+  t = Math.min(1, Math.max(0, t));
+  return shape === "exponential"
+    ? t * t
+    : shape === "logarithmic"
+      ? Math.sqrt(t)
+      : t;
+}
 export function amplitude(c: Clip, n: number) {
   return (
     10 ** ((c.gainDb + dbAt(c, n)) / 20) *
-    Math.min(1, c.fadeIn ? n / c.fadeIn : 1) *
-    Math.min(1, c.fadeOut ? (c.duration - n) / c.fadeOut : 1)
+    fadeLevel(c.fadeIn ? n / c.fadeIn : 1, c.fadeCurve) *
+    fadeLevel(c.fadeOut ? (c.duration - n) / c.fadeOut : 1, c.fadeCurve)
   );
 }
 export function trim(
@@ -332,12 +382,17 @@ export function trim(
   id: string,
   edge: "in" | "out",
   frame: number,
+  ripple = false,
 ) {
   for (const { t, c } of linked(p, id)) {
     const before = c.start,
       delta = frame - before,
       old = c.duration;
     const n = edge === "in" ? old - delta : delta;
+    if (ripple)
+      for (const other of t.clips)
+        if (other.id !== c.id && other.start >= before + old)
+          other.start += n - old;
     if (n < 1 || frame < 0) throw Error("Keep at least one frame");
     const a = p.assets.find((a) => a.id === c.assetId);
     const src =
@@ -373,8 +428,10 @@ export function trim(
         (v) =>
           v.id !== id &&
           v.id !== c.id &&
-          v.start < (edge === "out" ? frame : before + old) &&
-          v.start + v.duration > (edge === "in" ? frame : before),
+          v.start <
+            (ripple ? before + n : edge === "out" ? frame : before + old) &&
+          v.start + v.duration >
+            (ripple ? before : edge === "in" ? frame : before),
       )
     )
       throw Error("Adjacent clip blocks trim");
@@ -392,7 +449,7 @@ export function trim(
     c.markers = c.markers
       .map((m) => ({ ...m, frame: m.frame - at }))
       .filter((m) => m.frame >= 0 && m.frame < n);
-    c.start = edge === "in" ? frame : before;
+    c.start = !ripple && edge === "in" ? frame : before;
     c.duration = n;
     c.sourceIn = Math.max(0, src);
     c.fadeIn = Math.min(c.fadeIn, n);
@@ -478,7 +535,9 @@ export function seam(
     a.t.id !== b.t.id ||
     a.c.start + a.c.duration !== b.c.start ||
     a.t.locked ||
-    (kind === "power") !== (a.t.kind === "audio")
+    a.c.adjustment ||
+    b.c.adjustment ||
+    ["power", "exponential"].includes(kind) !== (a.t.kind === "audio")
   )
     throw Error("Drop this transition on a compatible cut");
   const max = Math.min(a.c.duration, b.c.duration, p.fps * 2);

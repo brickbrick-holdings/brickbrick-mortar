@@ -1,3 +1,4 @@
+import { lookPreview } from "./LookPreview";
 import { useEffect, useRef } from "react";
 import { Play, Pause, SkipBack, SkipForward } from "lucide-react";
 import {
@@ -64,11 +65,18 @@ export function Monitor() {
     let previous: unknown,
       idleFrame = -1,
       idleSelection = "",
+      previousPaths: unknown,
       waiting = true;
     const cache = new Map<string, Source>();
     let last = performance.now(),
       carry = 0,
       raf = 0;
+    const looks = lookPreview(() => {
+      previous = null;
+    });
+    const graded = document.createElement("canvas"),
+      gradeCtx = graded.getContext("2d")!;
+    const titleImages = new Map<string, HTMLImageElement | null>();
     const reversed = new Map<string, string>();
     const source = (
       id: string,
@@ -77,7 +85,11 @@ export function Monitor() {
       c: import("./model").Clip,
       fps: number,
     ) => {
-      let url = useUI.getState().paths[a.id]?.proxy;
+      const file = useUI.getState().paths[a.id];
+      let url =
+        useProject.getState().project.proxyMode === "off"
+          ? file?.original
+          : file?.proxy;
       if (c.reverse && a.kind !== "image") {
         const k = [a.id, c.sourceIn, c.duration, c.speed, fps, audioOnly].join(
           "/",
@@ -146,6 +158,7 @@ export function Monitor() {
         !playing &&
         !waiting &&
         !drag.current &&
+        previousPaths === st.paths &&
         previous === p &&
         idleFrame === frame &&
         idleSelection === st.selected
@@ -154,6 +167,7 @@ export function Monitor() {
         return;
       }
       previous = p;
+      previousPaths = st.paths;
       idleFrame = playing ? -1 : frame;
       idleSelection = st.selected;
       waiting = false;
@@ -193,7 +207,7 @@ export function Monitor() {
                 el.readyState >= 1 &&
                 !el.seeking &&
                 Math.abs(el.currentTime - offset) >
-                  (playing && shuttle > 0 ? 0.12 : 0.014)
+                  (playing && shuttle > 0 ? 0.12 : 0.001 / p.fps)
               )
                 el.currentTime = Math.max(
                   0,
@@ -218,7 +232,9 @@ export function Monitor() {
                       ? x.incoming
                         ? Math.sin((x.mix * Math.PI) / 2)
                         : Math.cos((x.mix * Math.PI) / 2)
-                      : 1)
+                      : x.effect === "exponential"
+                        ? (x.incoming ? x.mix : 1 - x.mix) ** 2
+                        : 1)
                   );
                 };
                 const gain = src.gain!.gain;
@@ -236,27 +252,82 @@ export function Monitor() {
             } else if (el.complete && el.naturalWidth) drawable = el;
             else waiting = true;
           }
+          if (c.adjustment) drawable = surface;
           if (sound || (!drawable && !c.text)) continue;
           ctx.save();
           const pose = transformAt(c, s.local);
           let alpha = c.opacity,
             x = (drag.current?.id === c.id ? drag.current.x : pose.x) * w,
             y = (drag.current?.id === c.id ? drag.current.y : pose.y) * h;
-          if (s.effect === "fade") {
-            alpha *= s.incoming ? s.mix : 1 - s.mix;
-            if (s.incoming) ctx.globalCompositeOperation = "lighter";
-          } else if (s.effect === "fadeblack") {
-            if (s.incoming !== s.mix >= 0.5) {
+          const u = s.mix,
+            fx = s.effect,
+            incoming = s.incoming;
+          let zoom = 1;
+          if (
+            fx === "fade" ||
+            fx === "hblur" ||
+            fx === "flash" ||
+            fx === "zoomin" ||
+            fx === "zoomout"
+          ) {
+            alpha *= incoming ? u : 1 - u;
+            if (incoming) ctx.globalCompositeOperation = "lighter";
+            if (fx === "hblur")
+              ctx.filter = "blur(" + Math.sin(u * Math.PI) * w * 0.012 + "px)";
+            if (fx === "zoomin" && !incoming) zoom = 1 + u;
+            if (fx === "zoomout" && incoming) zoom = 2 - u;
+          } else if (fx === "fadeblack" || fx === "fadewhite") {
+            if (incoming !== u >= 0.5) {
               ctx.restore();
               continue;
             }
-            ctx.filter = "brightness(" + Math.abs(2 * s.mix - 1) + ")";
-          } else if (s.effect === "wipeleft" && s.incoming) {
+            const k = Math.abs(2 * u - 1);
+            ctx.filter =
+              fx === "fadeblack"
+                ? "brightness(" + k + ")"
+                : "contrast(" + k + ") brightness(1)";
+            if (fx === "fadewhite")
+              ctx.filter = "invert(1) brightness(" + k + ") invert(1)";
+          } else if (
+            incoming &&
+            fx &&
+            [
+              "wipeleft",
+              "wiperight",
+              "diagonal",
+              "circleopen",
+              "circleclose",
+            ].includes(fx)
+          ) {
             ctx.beginPath();
-            ctx.rect(w * (1 - s.mix), 0, w * s.mix, h);
-            ctx.clip();
-          } else if (s.effect === "slideleft")
-            x += (s.incoming ? 1 - s.mix : -s.mix) * w;
+            if (fx === "diagonal") {
+              ctx.moveTo(0, 0);
+              ctx.lineTo(w * u * 2, 0);
+              ctx.lineTo(0, h * u * 2);
+              ctx.closePath();
+            } else if (fx.startsWith("circle")) {
+              if (fx === "circleclose") ctx.rect(0, 0, w, h);
+              ctx.arc(
+                w / 2,
+                h / 2,
+                Math.hypot(w, h) * 0.5 * (fx === "circleopen" ? u : 1 - u),
+                0,
+                2 * Math.PI,
+              );
+            } else ctx.rect(fx === "wipeleft" ? w * (1 - u) : 0, 0, w * u, h);
+            ctx.clip("evenodd");
+          } else if (fx === "slideleft" && incoming) x += w * (1 - u);
+          else if (fx === "slideright" && incoming) x -= w * (1 - u);
+          else if (fx === "slideup" && incoming) y += h * (1 - u);
+          else if (fx === "pushleft" || fx === "whip") {
+            const t = fx === "whip" ? u * u * (3 - 2 * u) : u;
+            x += w * (incoming ? 1 - t : -t);
+          }
+          if (zoom !== 1) {
+            ctx.translate(w / 2, h / 2);
+            ctx.scale(zoom, zoom);
+            ctx.translate(-w / 2, -h / 2);
+          }
           if (
             drawable &&
             (c.exposure ||
@@ -276,29 +347,83 @@ export function Monitor() {
           ctx.globalAlpha = alpha;
           let ww = 0,
             hh = 0;
-          if (drawable && a) {
-            const scale = Math.min(w / a.width, h / a.height) * pose.scale;
-            ww = a.width * scale;
-            hh = a.height * scale;
+          if (drawable && (a || c.adjustment)) {
+            const iw = a?.width || w,
+              ih = a?.height || h;
+            const scale = Math.min(w / iw, h / ih) * pose.scale;
+            ww = iw * scale;
+            hh = ih * scale;
+            if (c.look && c.intensity !== 0) {
+              const gw = Math.max(
+                  1,
+                  Math.round(iw * Math.min(1, w / iw, h / ih)),
+                ),
+                gh = Math.max(1, Math.round(ih * Math.min(1, w / iw, h / ih)));
+              if (graded.width !== gw || graded.height !== gh) {
+                graded.width = gw;
+                graded.height = gh;
+              }
+              gradeCtx.clearRect(0, 0, gw, gh);
+              gradeCtx.filter = ctx.filter;
+              ctx.filter = "none";
+              gradeCtx.drawImage(drawable, 0, 0, gw, gh);
+              drawable = looks.draw(graded, c.look, c.intensity ?? 1);
+            }
             ctx.drawImage(drawable, x - ww / 2, y - hh / 2, ww, hh);
           } else {
-            const size = (c.fontSize * pose.scale * h) / 1080;
-            ctx.fillStyle = c.color;
-            ctx.font = size + "px Arial";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
+            const rasterScale = c.motion?.length ? c.scale : pose.scale;
+            const size = (c.fontSize * rasterScale * h) / 1080;
+            const displayScale = pose.scale / Math.max(0.001, rasterScale);
+            const key = JSON.stringify([c.fontId, c.text, c.color, size, w, h]);
+            if (!titleImages.has(key)) {
+              titleImages.set(key, null);
+              ipc<string>("title_image", {
+                id: c.fontId || "",
+                text: c.text || "",
+                color: c.color,
+                size: Math.max(1, size),
+                width: w,
+                height: h,
+              })
+                .then((path) => {
+                  const im = new Image();
+                  im.crossOrigin = "anonymous";
+                  im.onload = () => {
+                    titleImages.set(key, im);
+                    previous = null;
+                  };
+                  im.src = window.__TAURI__.core.convertFileSrc(path);
+                })
+                .catch(error);
+            }
+            const image = titleImages.get(key);
+            if (image)
+              ctx.drawImage(
+                image,
+                x - (w * displayScale) / 2,
+                y - (h * displayScale) / 2,
+                w * displayScale,
+                h * displayScale,
+              );
             const lines = (c.text || "").split("\n");
-            hh = size * 1.2 * lines.length;
-            ww = Math.max(...lines.map((line) => ctx.measureText(line).width));
-            lines.forEach((line, i) =>
-              ctx.fillText(
-                line,
-                x,
-                y + (i - (lines.length - 1) / 2) * size * 1.2,
-              ),
+            ww = Math.min(
+              w,
+              Math.max(...lines.map((l) => l.length)) *
+                size *
+                displayScale *
+                0.6,
             );
+            hh = size * displayScale * 1.2 * lines.length;
           }
           ctx.restore();
+          if (fx === "flash" && incoming) {
+            ctx.save();
+            ctx.globalCompositeOperation = "lighter";
+            ctx.fillStyle =
+              "rgba(255,255,255," + (1 - Math.abs(2 * u - 1)) ** 4 + ")";
+            ctx.fillRect(0, 0, w, h);
+            ctx.restore();
+          }
           if (!t.locked) hit.current.push({ id: c.id, x, y, w: ww, h: hh });
           if (c.id === st.selected && !playing) {
             ctx.strokeStyle = "#c8452d";
@@ -327,6 +452,7 @@ export function Monitor() {
     raf = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(raf);
+      looks.close();
       for (const src of cache.values()) {
         if (src.el instanceof HTMLMediaElement) src.el.pause();
         src.gain?.disconnect();

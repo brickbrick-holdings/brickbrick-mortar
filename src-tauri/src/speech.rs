@@ -1,3 +1,4 @@
+use crate::lifecycle::MediaChild;
 use crate::media::{cmd, msg, Studio, R};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -267,7 +268,7 @@ pub async fn words(st: &Studio, app: &AppHandle, model: &str, mut wav: Vec<u8>) 
         .arg(input)
         .arg("-of")
         .arg(&prefix)
-        .output()
+        .tracked_output()
         .await
         .map_err(msg)?;
     if !out.status.success() {

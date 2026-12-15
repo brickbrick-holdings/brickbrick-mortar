@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 const root = await mkdtemp(join(tmpdir(), "mortar-qa-"));
-const exe = resolve("release/v0.5.0/Mortar-0.5.0-windows-x64.exe");
+const exe = resolve("release/v0.6.0/Mortar-0.6.0-windows-x64.exe");
 const cache = join(root, "tools", "ffmpeg-9.1");
 const ff = join(cache, "ffmpeg.exe"),
   probe = join(cache, "ffprobe.exe");
@@ -104,9 +104,16 @@ try {
   console.log("Ready (ms)", Date.now() - start);
   await expect(page.getByLabel("Project title")).toHaveText(
     "Lunar field study",
+    { timeout: 180000 },
   );
   await expect(page.locator(".asset3")).toHaveCount(4);
-  if (rhythm) {
+  if (process.argv.includes("--studio6")) {
+    await import("../tests/studio6-native.mjs").then((m) =>
+      m.check({ root, ff, probe, invoke, page, pid: child.pid }),
+    );
+  } else if (process.argv.includes("--startup")) {
+    console.log("PASS fresh profile shell and finished example");
+  } else if (rhythm) {
     await import("../tests/rhythm-ui.mjs").then((m) =>
       m.check({ invoke, page, root, sample, ff }),
     );

@@ -1,4 +1,4 @@
-import { expand, removeClips } from "./edits";
+import { items, moveSelection, expand, removeClips } from "./edits";
 import { selectedIds } from "./session";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -16,7 +16,9 @@ import {
 import { useStore } from "zustand";
 import {
   addMarker,
+  adjustment,
   dbAt,
+  fadeLevel,
   end,
   erase,
   insert,
@@ -167,7 +169,7 @@ export function removeSelected() {
     edit((p) => {
       p.transitions = p.transitions.filter((j) => j.id !== s.join);
     });
-  else if (s.selected) edit((p) => removeClips(p, selectedIds()));
+  else if (s.selected) edit((p) => removeClips(p, selectedIds(), s.ripple));
   ui({ selected: "", marker: "", join: "" });
 }
 function freshMarker(onClip: boolean) {
@@ -213,6 +215,55 @@ export function Timeline() {
     [ghost, G] = useState<Drag | null>(null),
     drag = useRef<Drag | null>(null),
     [hover, H] = useState<{ id: string; f: number } | null>(null);
+  const [box, setBox] = useState<{
+    x: number;
+    y: number;
+    right: number;
+    bottom: number;
+  } | null>(null);
+  const origin = useRef<{ x: number; y: number; ids: string[] } | null>(null);
+  const seekFrame = useRef(0),
+    seekAnimation = useRef(0);
+  function scrub(frame: number) {
+    seekFrame.current = frame;
+    if (!seekAnimation.current)
+      seekAnimation.current = requestAnimationFrame(() => {
+        seekAnimation.current = 0;
+        seek(seekFrame.current);
+      });
+  }
+  useEffect(() => () => cancelAnimationFrame(seekAnimation.current), []);
+  function marquee(e: React.PointerEvent) {
+    const o = origin.current;
+    if (!o) return;
+    if (Math.abs(o.x - e.clientX) + Math.abs(o.y - e.clientY) < 4) return;
+    const b = {
+      x: Math.min(o.x, e.clientX),
+      y: Math.min(o.y, e.clientY),
+      right: Math.max(o.x, e.clientX),
+      bottom: Math.max(o.y, e.clientY),
+    };
+    setBox(b);
+    const ids = new Set(o.ids);
+    for (const el of scroller.current!.querySelectorAll<HTMLElement>(
+      "[data-clip-id]",
+    )) {
+      const r = el.getBoundingClientRect();
+      if (
+        r.right > b.x &&
+        r.left < b.right &&
+        r.bottom > b.y &&
+        r.top < b.bottom
+      )
+        ids.add(el.dataset.clipId!);
+    }
+    ui({
+      selected: [...ids].at(-1) || "",
+      multi: [...ids],
+      marker: "",
+      join: "",
+    });
+  }
   const gutter = 144,
     total = Math.max(p.fps * 12, end(p) + p.fps * 2),
     ppf = Math.max(0.04, ((view - gutter - 5) / total) * s.zoom),
@@ -268,6 +319,7 @@ export function Timeline() {
         t.clips
           .filter(
             (c) =>
+              (!id || !selectedIds().includes(c.id)) &&
               c.id !== id &&
               (!id || !c.link || c.link !== locate(p, id)?.c.link),
           )
@@ -326,6 +378,8 @@ export function Timeline() {
     }
     ui({
       selected: c.id,
+      multi:
+        mode === "move" && selectedIds().includes(c.id) ? selectedIds() : [],
       marker: "",
       join: joinId,
       playing: false,
@@ -372,7 +426,21 @@ export function Timeline() {
       )!.c;
     const val = { ...d };
     if (d.mode === "move") {
-      val.start = snap(d.base + delta, c.id);
+      const group = items(p, selectedIds(), true),
+        lo = Math.min(...group.map((g) => g.c.start)),
+        hi = Math.max(...group.map((g) => g.c.start + g.c.duration));
+      const raw = Math.max(-lo, delta),
+        left = snap(lo + raw, c.id) - lo,
+        right = snap(hi + raw, c.id) - hi;
+      val.start =
+        d.base +
+        Math.max(
+          -lo,
+          left !== raw &&
+            (right === raw || Math.abs(left - raw) <= Math.abs(right - raw))
+            ? left
+            : right,
+        );
       val.dest = hit?.id || d.owner;
       val.label = time(val.start, p.fps);
     } else if (d.mode === "in" || d.mode === "out") {
@@ -411,7 +479,14 @@ export function Timeline() {
                 : delta),
         ),
       );
-      val.label = (val.duration / p.fps).toFixed(2) + " s";
+      val.label =
+        (d.mode === "fadeIn"
+          ? "Fade in: "
+          : d.mode === "fadeOut"
+            ? "Fade out: "
+            : "") +
+        (val.duration / p.fps).toFixed(2) +
+        " s";
     }
     G(val);
     return val;
@@ -445,7 +520,7 @@ export function Timeline() {
             p.tracks.push(t);
             dest = t.id;
           }
-          move(p, c.id, dest, v.start);
+          moveSelection(p, selectedIds(), c.id, dest, v.start);
           break;
         }
         case "in":
@@ -455,6 +530,7 @@ export function Timeline() {
             c.id,
             d.mode,
             d.mode === "in" ? v.start : v.start + v.duration,
+            s.ripple,
           );
           break;
         case "gain":
@@ -509,6 +585,11 @@ export function Timeline() {
           t = track("visual");
           p.tracks.push(t);
         }
+        if (asset === "adjustment-layer" && t) {
+          const c = adjustment(p, snap(pos.frame), t.id);
+          ui({ selected: c.id, panel: "Clip" });
+          return;
+        }
         const a = p.assets.find((a) => a.id === asset);
         if (t && a) insert(p, a, snap(pos.frame), t.id);
       } else if (fx && t) {
@@ -547,11 +628,24 @@ export function Timeline() {
       }}
     />
   );
+  const movingIds = new Set(
+    ghost?.mode === "move"
+      ? items(p, selectedIds(), true).map((h) => h.c.id)
+      : [],
+  );
+  function trackMenu(e: React.MouseEvent, id: string) {
+    e.preventDefault();
+    window.dispatchEvent(
+      new CustomEvent("clip-menu", {
+        detail: { x: e.clientX, y: e.clientY, track: id },
+      }),
+    );
+  }
   function row(t: Track, n: number) {
     const sound = t.kind === "audio";
     return (
       <div className="nle-row" style={{ height: s.row }} key={t.id}>
-        <div className="track-head">
+        <div className="track-head" onContextMenu={(e) => trackMenu(e, t.id)}>
           <b>
             {sound ? "A" : "V"}
             {n}
@@ -622,6 +716,9 @@ export function Timeline() {
         <div
           className="nle-lane"
           data-lane={t.id}
+          onContextMenu={(e) => {
+            if (e.target === e.currentTarget) trackMenu(e, t.id);
+          }}
           data-ppf={ppf}
           onDragOver={(e) => {
             e.preventDefault();
@@ -630,7 +727,19 @@ export function Timeline() {
           }}
           onDragLeave={() => H(null)}
           onDrop={(e) => drop(e, t.id)}
+          onPointerUp={() => {
+            origin.current = null;
+            setBox(null);
+          }}
+          onPointerCancel={() => {
+            origin.current = null;
+            setBox(null);
+          }}
           onPointerMove={(e) => {
+            if (origin.current) {
+              marquee(e);
+              return;
+            }
             if (s.tool === "razor" && !drag.current) {
               const el = e.currentTarget;
               H({
@@ -642,19 +751,33 @@ export function Timeline() {
             }
           }}
           onPointerDown={(e) => {
-            if (e.target === e.currentTarget) {
-              seek(
+            if (e.button === 0 && e.target === e.currentTarget) {
+              const ids = e.shiftKey || e.ctrlKey ? selectedIds() : [];
+              origin.current = { x: e.clientX, y: e.clientY, ids };
+              e.currentTarget.setPointerCapture(e.pointerId);
+              scrub(
                 (e.clientX - e.currentTarget.getBoundingClientRect().left) /
                   ppf,
               );
-              ui({ selected: "", marker: "", join: "", playing: false });
+              ui({
+                selected: ids.at(-1) || "",
+                multi: ids,
+                marker: "",
+                join: "",
+                playing: false,
+              });
             }
           }}
         >
           {t.clips.map((c) => {
             const a = p.assets.find((a) => a.id === c.assetId),
               own = ghost?.id === c.id ? ghost : null,
-              show = own && ["move", "in", "out"].includes(own.mode) ? own : c,
+              show =
+                own && ["move", "in", "out"].includes(own.mode)
+                  ? own
+                  : ghost && movingIds.has(c.id)
+                    ? { ...c, start: c.start + ghost.start - ghost.base }
+                    : c,
               w = Math.max(3, show.duration * ppf);
             const displayGain = own?.mode === "gain" ? own.db : c.gainDb;
             const fadeIn = own?.mode === "fadeIn" ? own.duration : c.fadeIn,
@@ -668,6 +791,7 @@ export function Timeline() {
               <div
                 role="button"
                 tabIndex={0}
+                data-clip-id={c.id}
                 aria-label={"Select clip " + (c.text ?? c.name)}
                 key={c.id}
                 className={
@@ -724,13 +848,31 @@ export function Timeline() {
                       preserveAspectRatio="none"
                     >
                       <path
-                        d={
-                          "M0 100 V0 H" +
-                          (100 * fadeIn) / c.duration +
-                          " Z M100 100 V0 H" +
-                          (100 - (100 * fadeOut) / c.duration) +
-                          " Z"
-                        }
+                        d={[false, true]
+                          .map((out) => {
+                            const points = Array.from(
+                              { length: 25 },
+                              (_, i) => {
+                                const t = i / 24,
+                                  x =
+                                    (t * 100 * (out ? fadeOut : fadeIn)) /
+                                    c.duration;
+                                return (
+                                  (out ? 100 - x : x) +
+                                  " " +
+                                  (100 - 100 * fadeLevel(t, c.fadeCurve))
+                                );
+                              },
+                            );
+                            return (
+                              "M" +
+                              (out ? 100 : 0) +
+                              " 0 L" +
+                              points.join(" L") +
+                              " Z"
+                            );
+                          })
+                          .join(" ")}
                         fill="#101d18"
                         fillOpacity=".5"
                         stroke="#cfdfcf"
@@ -920,6 +1062,17 @@ export function Timeline() {
   return (
     <section className="nle">
       <header className="nle-toolbar">
+        {box && (
+          <div
+            className="selection-marquee"
+            style={{
+              left: box.x,
+              top: box.y,
+              width: box.right - box.x,
+              height: box.bottom - box.y,
+            }}
+          />
+        )}
         <strong>Timeline</strong>
         <div className="toolset">
           <button
@@ -944,6 +1097,14 @@ export function Timeline() {
             onClick={() => freshMarker(false)}
           >
             <Flag />
+          </button>
+          <button
+            title="Ripple mode (R)"
+            aria-label="Ripple mode"
+            aria-pressed={s.ripple}
+            onClick={() => ui({ ripple: !s.ripple })}
+          >
+            Ripple
           </button>
           <button
             title="Snap"
@@ -1015,14 +1176,14 @@ export function Timeline() {
                 if (e.target instanceof HTMLButtonElement) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
                 ui({ playing: false, selected: "", join: "", marker: "" });
-                seek(
+                scrub(
                   (e.clientX - e.currentTarget.getBoundingClientRect().left) /
                     ppf,
                 );
               }}
               onPointerMove={(e) => {
                 if (e.buttons === 1)
-                  seek(
+                  scrub(
                     (e.clientX - e.currentTarget.getBoundingClientRect().left) /
                       ppf,
                   );

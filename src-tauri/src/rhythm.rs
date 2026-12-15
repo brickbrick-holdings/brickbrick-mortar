@@ -1,3 +1,4 @@
+use crate::lifecycle::MediaChild;
 use crate::media::{cmd, msg, Studio, R};
 use std::{collections::VecDeque, process::Stdio};
 use tokio::io::AsyncReadExt;
@@ -72,7 +73,7 @@ pub async fn beats(st: &Studio, id: &str, start: f64, duration: f64) -> R<Vec<f6
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .tracked_spawn()
         .map_err(msg)?;
     let mut pipe = child.stdout.take().ok_or("Audio decoder unavailable")?;
     let mut detector = Onsets::default();

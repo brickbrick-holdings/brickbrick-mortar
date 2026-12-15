@@ -87,5 +87,11 @@ export async function writeNotices(destination) {
     }
   }
   await visit(resolve("apps/web"));
+  for (const family of (await readdir("src-tauri/fonts")).sort())
+    sections.push(
+      family +
+        "\n" +
+        (await readFile(join("src-tauri/fonts", family, "OFL.txt"), "utf8")),
+    );
   await writeFile(destination, sections.join("\n\n" + "=".repeat(72) + "\n\n"));
 }

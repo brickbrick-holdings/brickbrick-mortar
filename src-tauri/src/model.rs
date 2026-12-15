@@ -48,9 +48,21 @@ pub struct Clip {
     pub y: f64,
     pub scale: f64,
     pub opacity: f64,
+    #[serde(default)]
+    pub font_id: String,
+    #[serde(default)]
+    pub adjustment: bool,
+    #[serde(default)]
+    pub look: String,
+    #[serde(default)]
+    pub look_name: String,
+    #[serde(default = "one")]
+    pub intensity: f64,
     pub font_size: f64,
     pub color: String,
     pub gain_db: f64,
+    #[serde(default)]
+    pub fade_curve: Option<String>,
     pub fade_in: i64,
     pub fade_out: i64,
     pub keys: Vec<Point>,
@@ -127,6 +139,8 @@ pub struct Project {
     pub height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy: Option<serde_json::Value>,
+    #[serde(default, rename = "proxyMode", skip_serializing_if = "Option::is_none")]
+    pub proxy_mode: Option<String>,
     pub aspect: String,
     pub assets: Vec<Asset>,
     pub tracks: Vec<Track>,
@@ -209,6 +223,12 @@ impl Project {
                     || c.start > 648000 - c.duration
                     || !(0.25..=4.0).contains(&c.speed)
                     || !(0.05..=4.0).contains(&c.scale)
+                    || !(0.0..=1.0).contains(&c.intensity)
+                    || c.adjustment
+                        && (t.kind != "visual"
+                            || c.text.is_some()
+                            || c.asset_id.is_some()
+                            || c.compound.is_some())
                     || !(0.0..=1.0).contains(&c.opacity)
                     || !(0.0..=1.0).contains(&c.x)
                     || !(0.0..=1.0).contains(&c.y)
@@ -261,7 +281,7 @@ impl Project {
                         return Err("Compound exceeds its content".into());
                     }
                 } else if t.kind != "visual"
-                    || c.text.as_ref().is_none_or(|s| s.chars().count() > 2000)
+                    || !c.adjustment && c.text.as_ref().is_none_or(|s| s.chars().count() > 2000)
                 {
                     return Err("Missing visual content".into());
                 }
@@ -316,9 +336,30 @@ impl Project {
                 || tr.duration > 2 * self.fps as i64
                 || tr.duration > left.duration.min(right.duration)
                 || if track.kind == "audio" {
-                    tr.kind != "power"
+                    !["power", "exponential"].contains(&tr.kind.as_str())
                 } else {
-                    !["fade", "fadeblack", "wipeleft", "slideleft"].contains(&tr.kind.as_str())
+                    left.adjustment
+                        || right.adjustment
+                        || ![
+                            "fade",
+                            "fadeblack",
+                            "fadewhite",
+                            "hblur",
+                            "flash",
+                            "slideleft",
+                            "slideright",
+                            "slideup",
+                            "pushleft",
+                            "whip",
+                            "wipeleft",
+                            "wiperight",
+                            "diagonal",
+                            "circleopen",
+                            "circleclose",
+                            "zoomin",
+                            "zoomout",
+                        ]
+                        .contains(&tr.kind.as_str())
                 }
             {
                 return Err("Invalid transition seam".into());

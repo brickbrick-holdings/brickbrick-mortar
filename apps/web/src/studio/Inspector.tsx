@@ -1,3 +1,4 @@
+import { FontPicker } from "./FontPicker";
 import { useState } from "react";
 import { locate, transformAt, setTransform, type Clip } from "./model";
 import { retime, expand, linkClips } from "./edits";
@@ -39,7 +40,7 @@ export function Inspector() {
     ...(t.kind === "visual" ? ["Video"] : []),
     ...(audio ? ["Audio"] : []),
     ...(c.assetId ? ["Speed"] : []),
-    ...(t.kind === "visual" && c.assetId ? ["Color"] : []),
+    ...(t.kind === "visual" && (c.assetId || c.adjustment) ? ["Color"] : []),
   ];
   const active = tabs.includes(tab) ? tab : tabs[0];
   const target = active === "Audio" && audio ? audio : c;
@@ -136,6 +137,17 @@ export function Inspector() {
             </label>
             {range("Gain (dB)", "gainDb", -24, 24, 0.1)}
             {range("Pan", "pan", -1, 1, 0.01)}
+            <label>
+              Fade curve
+              <select
+                value={target.fadeCurve || "linear"}
+                onChange={(e) => field("fadeCurve", e.target.value)}
+              >
+                <option value="linear">Linear</option>
+                <option value="exponential">Exponential</option>
+                <option value="logarithmic">Logarithmic</option>
+              </select>
+            </label>
             {(["fadeIn", "fadeOut"] as const).map((k) => (
               <label key={k}>
                 {k === "fadeIn" ? "Fade in (s)" : "Fade out (s)"}
@@ -216,6 +228,89 @@ export function Inspector() {
           </>
         ) : active === "Color" ? (
           <>
+            <label>
+              Film look
+              <select
+                value={c.look || ""}
+                onChange={(e) => field("look", e.target.value)}
+              >
+                <option value="">None</option>
+                {Object.entries({
+                  clean: "Clean Rec.709",
+                  warm: "Warm Film",
+                  cool: "Cool Matte",
+                  mono: "High Contrast B&W",
+                  ...(c.lookName && c.look?.length === 64
+                    ? { [c.look]: c.lookName }
+                    : {}),
+                }).map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              onClick={async () => {
+                try {
+                  const v = await ipc<[string, string] | null>("import_look");
+                  if (v)
+                    edit((p) => {
+                      const h = locate(p, c.id);
+                      if (!h || h.t.locked) throw Error("Unlock the track");
+                      h.c.look = v[0];
+                      h.c.lookName = v[1];
+                    });
+                } catch (e) {
+                  error(e);
+                }
+              }}
+            >
+              Import .cube LUT
+            </button>
+            {c.look && (
+              <label>
+                Intensity {Math.round((c.intensity ?? 1) * 100)}%
+                <input
+                  aria-label="LUT intensity"
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={(c.intensity ?? 1) * 100}
+                  onChange={(e) =>
+                    field("intensity", Number(e.target.value) / 100)
+                  }
+                />
+              </label>
+            )}
+            {c.adjustment && (
+              <button
+                onClick={() =>
+                  edit((p) => {
+                    const h = locate(p, c.id)!;
+                    if (h.t.locked) throw Error("Unlock the track");
+                    const span = Math.min(h.c.duration, Math.round(p.fps));
+                    for (let i = 0; i < span; i += 2)
+                      setTransform(h.c, {
+                        frame: i,
+                        x: 0.5 + Math.sin(i * 7) * 0.019 * (1 - i / span),
+                        y: 0.5 + Math.cos(i * 11) * 0.013 * (1 - i / span),
+                        rotation: Math.sin(i) * 1.2 * (1 - i / span),
+                        scale: 1.06,
+                      });
+                    setTransform(h.c, {
+                      frame: span - 1,
+                      x: 0.5,
+                      y: 0.5,
+                      scale: 1,
+                      rotation: 0,
+                    });
+                  })
+                }
+              >
+                Apply camera shake
+              </button>
+            )}
             {range("Exposure (EV)", "exposure", -3, 3, 0.05)}
             {range("Contrast", "contrast", 0, 3, 0.01)}
             {range("Saturation", "saturation", 0, 3, 0.01)}
@@ -235,6 +330,10 @@ export function Inspector() {
                     }
                   />
                 </label>
+                <FontPicker
+                  id={c.fontId || ""}
+                  choose={(id) => field("fontId", id)}
+                />
                 {range("Size", "fontSize", 8, 300, 1)}
                 <input
                   type="color"
