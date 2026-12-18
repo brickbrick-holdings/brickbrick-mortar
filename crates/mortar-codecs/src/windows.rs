@@ -14,7 +14,9 @@ const CLOCK: f64 = 10_000_000.;
 fn msg(e: windows::core::Error) -> String {
     format!("Windows media: {e}")
 }
-struct Apartment(bool);
+// Each guard must be released on its originating thread, after the COM
+// interfaces it protects. Never uninitialize COM from a TLS destructor.
+struct Apartment(bool, std::marker::PhantomData<*mut ()>);
 impl Drop for Apartment {
     fn drop(&mut self) {
         if self.0 {
@@ -22,12 +24,16 @@ impl Drop for Apartment {
         }
     }
 }
-thread_local! {static COM:Apartment=Apartment(unsafe{CoInitializeEx(None,COINIT_MULTITHREADED).is_ok()});}
-fn start() -> Result<()> {
-    COM.with(|_| {});
+fn apartment() -> Result<Apartment> {
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if hr != windows::Win32::Foundation::RPC_E_CHANGED_MODE {
+        hr.ok().map_err(msg)?;
+    }
+    let guard = Apartment(hr.is_ok(), std::marker::PhantomData);
     static INIT: OnceLock<Result<()>> = OnceLock::new();
     INIT.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(msg) })
-        .clone()
+        .clone()?;
+    Ok(guard)
 }
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain([0]).collect()
@@ -40,7 +46,6 @@ unsafe fn attributes(hardware: bool) -> Win<IMFAttributes> {
     Ok(a)
 }
 fn source(p: &Path) -> Result<IMFSourceReader> {
-    start()?;
     let path = wide(p);
     unsafe {
         let a = attributes(true).map_err(msg)?;
@@ -50,6 +55,7 @@ fn source(p: &Path) -> Result<IMFSourceReader> {
     }
 }
 pub fn inspect(p: &Path) -> Result<Info> {
+    let _apartment = apartment()?;
     let reader = source(p)?;
     unsafe {
         let t = reader
@@ -170,6 +176,7 @@ pub fn decode_pcm(
     seconds: f64,
     mut visit: impl FnMut(usize, &[f32]) -> Result<()>,
 ) -> Result<()> {
+    let _apartment = apartment()?;
     let r = source(path)?;
     unsafe {
         select(&r, A, audio(false).map_err(msg)?).map_err(msg)?;
@@ -204,12 +211,14 @@ pub struct Reader {
     period: i64,
     stride: i32,
     pub yuv: bool,
+    _apartment: Apartment,
 }
 impl Reader {
     pub fn open(path: &Path) -> Result<Self> {
         Self::format(path, false)
     }
     pub fn format(path: &Path, yuv: bool) -> Result<Self> {
+        let _apartment = apartment()?;
         let r = source(path)?;
         unsafe {
             select(
@@ -246,6 +255,7 @@ impl Reader {
                 period,
                 stride,
                 yuv,
+                _apartment,
             })
         }
     }
@@ -365,6 +375,7 @@ pub struct Writer {
     fps: f64,
     n: u64,
     pcm: u64,
+    _apartment: Apartment,
 }
 impl Writer {
     pub fn new(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
@@ -375,7 +386,7 @@ impl Writer {
         {
             return Err("Invalid AVC dimensions or frame rate".into());
         }
-        start()?;
+        let _apartment = apartment()?;
         let p = wide(path);
         let open = |hardware| unsafe {
             let attr = attributes(hardware)?;
@@ -385,18 +396,20 @@ impl Writer {
             sink.SetInputMediaType(v, &video(w, h, fps, false)?, None)?;
             sink.SetInputMediaType(a, &audio(false)?, None)?;
             sink.BeginWriting()?;
-            Win::Ok(Self {
-                sink,
-                v,
-                a,
-                w,
-                h,
-                fps,
-                n: 0,
-                pcm: 0,
-            })
+            Win::Ok((sink, v, a))
         };
-        open(true).or_else(|_| open(false)).map_err(msg)
+        let (sink, v, a) = open(true).or_else(|_| open(false)).map_err(msg)?;
+        Ok(Self {
+            sink,
+            v,
+            a,
+            w,
+            h,
+            fps,
+            n: 0,
+            pcm: 0,
+            _apartment,
+        })
     }
     pub fn frame(&mut self, rgb: &[u8], audio: &[f32]) -> Result<()> {
         let yuv = crate::nv12(rgb, self.w as usize, self.h as usize)?;

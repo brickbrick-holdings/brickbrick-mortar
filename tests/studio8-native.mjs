@@ -2,10 +2,124 @@ import { expect } from "@playwright/test";
 import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function check({ root, invoke, page }) {
   assert.equal(await invoke("legacy_media"), false);
+  if (process.argv.includes("--uhd")) {
+    // Let pool threads retire after preview, then require a fresh export
+    // immediately after WebM. A completed file alone can hide a stuck lock.
+    for (const height of [1080, 2160]) {
+      const width = (height * 16) / 9,
+        path = join(root, "test-" + height + ".mp4");
+      execFileSync(
+        resolve(".tools/ffmpeg.exe"),
+        [
+          "-v",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "testsrc2=size=" + width + "x" + height + ":rate=30:duration=0.6",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=duration=0.6:sample_rate=48000",
+          "-ac",
+          "2",
+          "-c:v",
+          "libx264",
+          "-preset",
+          "ultrafast",
+          "-pix_fmt",
+          "yuv420p",
+          "-c:a",
+          "aac",
+          path,
+        ],
+        { windowsHide: true },
+      );
+      const asset = await invoke("import_media", { path });
+      const { project, revision } = await invoke("load_project");
+      for (const track of project.tracks) track.clips = [];
+      project.assets = [asset];
+      await invoke("save_project", { project, revision });
+      await page.reload();
+      await page.locator(".asset3").first().click();
+      await pause(1500);
+      const current = (await invoke("load_project")).project;
+      assert.equal(current.tracks[0].clips.length, 1);
+      await pause(11000);
+      for (const mode of ["mp4", "portable", "webm", "mp4"]) {
+        const dest = join(
+          root,
+          mode +
+            height +
+            "-" +
+            Date.now() +
+            (mode === "webm" ? ".webm" : ".mp4"),
+        );
+        const before = Date.now();
+        let timeout;
+        try {
+          await Promise.race([
+            invoke("export_project", {
+              project: current,
+              height,
+              normalize: false,
+              captions: true,
+              path: dest,
+              portable: mode === "portable",
+            }),
+            new Promise((_, reject) => {
+              timeout = setTimeout(
+                () =>
+                  reject(
+                    Error("Export failed to release: " + mode + " " + height),
+                  ),
+                60000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timeout);
+        }
+        const elapsed = Date.now() - before;
+        const info = JSON.parse(
+          execFileSync(
+            resolve(".tools/ffprobe.exe"),
+            ["-v", "error", "-show_streams", "-of", "json", dest],
+            { windowsHide: true },
+          ),
+        ).streams;
+        console.log(
+          mode,
+          info[0].width,
+          info[0].height,
+          info.map((s) => s.codec_name),
+          elapsed,
+          "ms",
+          (await stat(dest)).size,
+          "bytes",
+        );
+        assert.equal(info[0].height, height);
+        assert.equal(info[0].width, width);
+        assert.deepEqual(
+          info.map((x) => x.codec_name),
+          mode === "webm" ? ["vp8", "opus"] : ["h264", "aac"],
+        );
+        execFileSync(
+          resolve(".tools/ffmpeg.exe"),
+          ["-v", "warning", "-xerror", "-i", dest, "-f", "null", "-"],
+          { windowsHide: true },
+        );
+        console.log("PASS", height, mode, "strict decode");
+      }
+    }
+
+    return;
+  }
   const path = join(root, "fixture-eight.mp4");
   execFileSync(
     resolve(".tools/ffmpeg.exe"),

@@ -383,7 +383,38 @@ impl Scene {
         Ok(mix)
     }
 }
-thread_local! {static SCENE:std::cell::RefCell<Scene>=Default::default();}
+// Dropping a decoder in a Windows thread-local destructor can wait for
+// Media Foundation workers while the OS holds the loader lock. Keep all
+// preview resources on a single ordinary stack, outside pool teardown.
+type PreviewJob = Box<dyn FnOnce(&mut Scene) + Send>;
+fn preview_queue() -> R<&'static std::sync::mpsc::SyncSender<PreviewJob>> {
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    static QUEUE: OnceLock<R<std::sync::mpsc::SyncSender<PreviewJob>>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let (send, jobs) = sync_channel::<PreviewJob>(2);
+            std::thread::Builder::new()
+                .name("mortar-preview".into())
+                .spawn(move || {
+                    while let Ok(first) = jobs.recv() {
+                        let mut scene = Scene::default();
+                        first(&mut scene);
+                        loop {
+                            match jobs.recv_timeout(std::time::Duration::from_secs(5)) {
+                                Ok(job) => job(&mut scene),
+                                Err(RecvTimeoutError::Timeout) => break,
+                                Err(RecvTimeoutError::Disconnected) => return,
+                            }
+                        }
+                        // Release inactive readers, files and decoder surfaces on this thread.
+                    }
+                })
+                .map_err(msg)?;
+            Ok(send)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 #[tauri::command]
 pub async fn preview_frame(
     app: AppHandle,
@@ -404,17 +435,17 @@ pub async fn preview_frame(
     if width == 0 || height == 0 || width.max(height) > 1920 {
         return Err("Invalid preview dimensions".into());
     }
-    tokio::task::spawn_blocking(move || {
-        use tauri::Manager;
-        let st = app.state::<Studio>();
-        let data = SCENE.with(|s| {
-            s.borrow_mut()
-                .image(&st, &project, frame, width, height, true)
-        })?;
-        R::Ok(tauri::ipc::Response::new(data))
-    })
-    .await
-    .map_err(msg)?
+    let (send, response) = tokio::sync::oneshot::channel();
+    preview_queue()?
+        .try_send(Box::new(move |scene| {
+            use tauri::Manager;
+            if !send.is_closed() {
+                let st = app.state::<Studio>();
+                let _ = send.send(scene.image(&st, &project, frame, width, height, true));
+            }
+        }))
+        .map_err(|_| "Preview worker is busy".to_string())?;
+    Ok(tauri::ipc::Response::new(response.await.map_err(msg)??))
 }
 #[tauri::command]
 pub async fn graphics_driver() -> R<String> {
