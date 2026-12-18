@@ -22,6 +22,11 @@ pub struct Manifest {
     size: u64,
     signature: String,
 }
+const ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "x64"
+};
 fn verify(m: &Manifest, key: &[u8]) -> R<semver::Version> {
     let version = semver::Version::parse(&m.version).map_err(msg)?;
     if !version.pre.is_empty()
@@ -33,7 +38,7 @@ fn verify(m: &Manifest, key: &[u8]) -> R<semver::Version> {
         return Err("Invalid Windows update manifest".into());
     }
     let signed = format!(
-        "mortar-windows-x64\n{}\n{}\n{}\n",
+        "mortar-windows-{ARCH}\n{}\n{}\n{}\n",
         m.version, m.size, m.sha256
     );
     let signature = STANDARD.decode(&m.signature).map_err(msg)?;
@@ -51,8 +56,16 @@ fn client() -> R<reqwest::Client> {
         .map_err(msg)
 }
 async fn available() -> R<Option<Manifest>> {
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    let manifest = if ARCH == "arm64" {
+        "latest-arm64.json"
+    } else {
+        "latest.json"
+    };
     let res = client()?
-        .get(format!("{RELEASES}/latest/download/latest.json"))
+        .get(format!("{RELEASES}/latest/download/{manifest}"))
         .send()
         .await
         .map_err(msg)?;
@@ -99,7 +112,7 @@ pub async fn install_update(app: AppHandle, version: String) -> R<()> {
         .map_err(|_| "The folder containing Mortar must be writable")?;
     let mut stream = client()?
         .get(format!(
-            "{RELEASES}/download/v{0}/Mortar-{0}-windows-x64.exe",
+            "{RELEASES}/download/v{0}/Mortar-{0}-windows-{ARCH}.exe",
             m.version
         ))
         .send()

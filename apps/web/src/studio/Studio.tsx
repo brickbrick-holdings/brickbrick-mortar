@@ -1,3 +1,5 @@
+import { proTrim } from "./session";
+import { locate as trimTarget } from "./model";
 import { Projects, ProjectButton, rateList } from "./Projects";
 import { ClipMenu, clipShortcut } from "./ClipMenu";
 import { clone, conform, dimensions, playable } from "./edits";
@@ -577,6 +579,34 @@ export default function Studio() {
         return;
       const key = e.key.toLowerCase(),
         st = useUI.getState();
+      if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        (key === "q" || key === "w")
+      ) {
+        const project = useProject.getState().project;
+        const hit =
+          trimTarget(project, st.selected)?.c ??
+          project.tracks
+            .filter((t) => !t.locked && t.kind === "visual")
+            .flatMap((t) => t.clips)
+            .find((c) => st.frame > c.start && st.frame < c.start + c.duration);
+        if (
+          hit &&
+          st.frame > hit.start &&
+          st.frame < hit.start + hit.duration
+        ) {
+          e.preventDefault();
+          void proTrim(
+            "ripple",
+            hit.id,
+            key === "q" ? "in" : "out",
+            st.frame - hit.start - (key === "q" ? 0 : hit.duration),
+          );
+        }
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && key === "z") {
         e.preventDefault();
         const h = useProject.temporal.getState();

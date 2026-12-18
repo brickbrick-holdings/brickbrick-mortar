@@ -1,5 +1,58 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod assistant;
+#[tauri::command]
+fn engine_commands() -> Value {
+    mortar_engine::registry()
+}
+#[tauri::command]
+fn execute_edit(project: Project, id: String, args: Value) -> R<Value> {
+    let mut session = mortar_engine::Session::new(project)?;
+    Ok(json!(session.execute(&id, args)?))
+}
+async fn measure(st: &Studio, p: &mut Project, ids: &[String]) -> R<()> {
+    let Some(song) = mortar_context::song(p, ids) else {
+        return Ok(());
+    };
+    let fps = p.fps;
+    let c = p
+        .tracks
+        .iter_mut()
+        .flat_map(|t| &mut t.clips)
+        .find(|c| c.id == song)
+        .unwrap();
+    if c.beats.is_empty() {
+        let interval = c.duration as f64 * c.speed / fps;
+        let beats =
+            rhythm::beats(st, c.asset_id.as_deref().unwrap(), c.source_in, interval).await?;
+        c.beats = beats
+            .into_iter()
+            .map(|b| ((if c.reverse { interval - b } else { b }) * fps / c.speed).round() as i64)
+            .filter(|b| *b >= 0 && *b < c.duration)
+            .collect();
+        c.beats.sort();
+        c.beats.dedup();
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn director(
+    st: State<'_, Studio>,
+    mut project: Project,
+    ids: Vec<String>,
+    recipe: String,
+    strength: f64,
+    stride: usize,
+    half: bool,
+) -> R<Value> {
+    project.validate()?;
+    measure(&st, &mut project, &ids).await?;
+    tokio::task::spawn_blocking(move || {
+        mortar_context::direct(project, &ids, &recipe, strength, stride, half)
+    })
+    .await
+    .map_err(msg)?
+}
+
 mod cloud;
 mod fonts;
 mod lifecycle;
@@ -21,6 +74,22 @@ use tokio::sync::Mutex;
 async fn load_project(st: State<'_, Studio>) -> R<Value> {
     let _g = st.save.lock().await;
     let p = st.root.join("project.json");
+    let journal = st.root.join("timeline.pending");
+    if journal.exists() {
+        let bytes = std::fs::read(&journal).map_err(msg)?;
+        let v: Value = serde_json::from_slice(&bytes).map_err(msg)?;
+        let pending: Project = serde_json::from_value(v["project"].clone()).map_err(msg)?;
+        pending.validate()?;
+        let current = std::fs::read(&p)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["revision"].as_u64())
+            .unwrap_or(0);
+        if v["revision"].as_u64() == Some(current + 1) {
+            atomic(&p, &bytes)?
+        }
+        std::fs::remove_file(journal).map_err(msg)?;
+    }
     if p.exists() {
         serde_json::from_slice(&std::fs::read(p).map_err(msg)?).map_err(msg)
     } else {
@@ -46,10 +115,11 @@ async fn save_project(st: State<'_, Studio>, revision: u64, project: Project) ->
     }
     projects::remember(&st, &project)?;
     let next = revision + 1;
-    atomic(
-        &dest,
-        &serde_json::to_vec(&json!({"revision":next,"project":project})).map_err(msg)?,
-    )?;
+    let bytes = serde_json::to_vec(&json!({"revision":next,"project":project})).map_err(msg)?;
+    let journal = st.root.join("timeline.pending");
+    atomic(&journal, &bytes)?;
+    atomic(&dest, &bytes)?;
+    let _ = std::fs::remove_file(journal);
     Ok(next)
 }
 #[tauri::command]
@@ -259,6 +329,7 @@ async fn test_provider(st: State<'_, Studio>) -> R<String> {
         settings,
         "Place a marker named Connection at frame 0".into(),
         json!({"frame":0,"fps":30,"tracks":[]}),
+        None,
     )
     .await?;
     if !value.is_array() {
@@ -267,12 +338,29 @@ async fn test_provider(st: State<'_, Studio>) -> R<String> {
     Ok("Connection verified".into())
 }
 #[tauri::command]
-async fn assistant_edits(st: State<'_, Studio>, message: String, context: Value) -> R<Value> {
+async fn assistant_edits(
+    st: State<'_, Studio>,
+    message: String,
+    context: Value,
+    project: Option<Project>,
+) -> R<Value> {
+    let mut p = project;
+    let brief = if let Some(x) = &mut p {
+        x.validate()?;
+        let id = context["selected"].as_str().unwrap_or("");
+        if message.to_lowercase().contains("beat") {
+            measure(&st, x, &[id.to_owned()]).await?
+        }
+        mortar_context::brief(x, id, context["frame"].as_i64().unwrap_or(0))
+    } else {
+        json!({"frame":context["frame"],"fps":context["fps"]})
+    };
     assistant::reason(
         &st.root,
         assistant::Settings::load(&st.root)?,
         message,
-        context,
+        brief,
+        p.as_ref(),
     )
     .await
 }
@@ -538,6 +626,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            engine_commands,
+            execute_edit,
+            director,
             load_project,
             save_project,
             choose_media,

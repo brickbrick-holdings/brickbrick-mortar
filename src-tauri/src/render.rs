@@ -113,10 +113,11 @@ fn transition_filter(kind: &str) -> String {
     format!("custom:expr='{expr}'")
 }
 fn samples(fr: i64, fps: f64) -> i64 {
-    (fr as f64 * 48000. / fps).round() as i64
+    ((mortar_engine::shift(fr, fps, 1.) as i128 * 48000 + mortar_engine::TPS as i128 / 2)
+        / mortar_engine::TPS as i128) as i64
 }
 fn seconds(fr: i64, fps: f64) -> f64 {
-    fr as f64 / fps as f64
+    mortar_engine::seconds(mortar_engine::shift(fr, fps, 1.))
 }
 // Borrow material from inside each neighbor. Keep the seam and total sequence length fixed.
 fn handles(
@@ -217,8 +218,7 @@ pub async fn render(
     ));
     let mut mix = vec![];
     let mut index = 0;
-    let mut texts = 0;
-    let mut fonts = std::collections::HashMap::new();
+
     let solo = p.tracks.iter().any(|t| t.kind == "audio" && t.solo);
     for track in &p.tracks {
         let audio = track.kind == "audio";
@@ -344,24 +344,65 @@ pub async fn render(
                     ))
                 }
             } else {
-                texts += 1;
-                let name = format!("title{texts}.txt");
-                std::fs::write(wd.join(&name), c.text.as_deref().unwrap_or("")).map_err(msg)?;
-                if !fonts.contains_key(&c.font_id) {
-                    let name = format!("font{}.ttf", fonts.len());
-                    std::fs::copy(crate::fonts::resolve(&st.root, &c.font_id)?, wd.join(&name))
-                        .map_err(msg)?;
-                    fonts.insert(c.font_id.clone(), name);
-                }
-                let font = &fonts[&c.font_id];
                 let size = (c.font_size * h as f64 / 1080. * scale).max(1.);
-                g.line(format!("color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba,drawtext=fontfile={font}:textfile={name}:expansion=none:fontsize={size}:fontcolor=0x{}@{}:x=w*{}-tw/2:y=h*{}-th/2,format=gbrap",&c.color[1..],c.opacity,x,y))
+                let image = crate::fonts::raster(
+                    st,
+                    c.font_id.clone(),
+                    c.text.clone().unwrap_or_default(),
+                    c.color.clone(),
+                    size,
+                    w,
+                    h,
+                    &c.title_style,
+                )
+                .await?;
+                flags.extend(args(&[
+                    "-loop",
+                    "1",
+                    "-framerate",
+                    &fps.to_string(),
+                    "-t",
+                    &dur.to_string(),
+                    "-i",
+                    image.to_str().ok_or("Invalid title path")?,
+                ]));
+                let n = index;
+                index += 1;
+                let raw = g.line(format!(
+                    "[{n}:v]format=rgba,colorchannelmixer=aa={}",
+                    c.opacity
+                ));
+                let bg = g.line(format!(
+                    "color=black@0:s={w}x{h}:r={fps}:d={dur},format=rgba"
+                ));
+                g.line(format!(
+                    "{bg}{raw}overlay=x={w}*{x}-w/2:y={h}*{y}-h/2:format=auto,format=gbrap"
+                ))
             };
             let content = if !audio && !c.motion.is_empty() {
                 g.line(format!("{content}{}", motion_filter(c, w, h)))
             } else {
                 content
             };
+            let mut content = content;
+            if !audio && (c.fade_in > 0 || c.fade_out > 0) {
+                let mut chain = "format=rgba".to_owned();
+                if c.fade_in > 0 {
+                    chain.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", c.fade_in))
+                }
+                if c.fade_out > 0 {
+                    chain.push_str(&format!(
+                        ",fade=t=out:s={}:n={}:alpha=1",
+                        c.duration - c.fade_out,
+                        c.fade_out
+                    ))
+                }
+                content = g.line(format!("{content}{chain},format=gbrap"));
+                if c.fade_black {
+                    let bg = g.line(format!("color=black:s={w}x{h}:r={fps}:d={dur},format=rgba"));
+                    content = g.line(format!("{bg}{content}overlay=format=auto,format=gbrap"));
+                }
+            }
             let prepared = handles(
                 &mut g,
                 content,
@@ -446,7 +487,7 @@ pub async fn render(
     flags.extend(args(&[
         "-filter_complex_threads",
         "2",
-        "-/filter_complex",
+        "-filter_complex_script",
         "graph.txt",
         "-map",
         &video,

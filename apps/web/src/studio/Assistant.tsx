@@ -1,3 +1,4 @@
+import { selectedIds } from "./session";
 import { UpdateCheck } from "./Updates";
 import { recordPCM } from "./microphone";
 import { useEffect, useRef, useState } from "react";
@@ -379,7 +380,49 @@ const op = z.discriminatedUnion("op", [
     db: z.number().min(-60).max(12),
   }),
 ]);
-type Op = z.infer<typeof op> | Automation;
+type Op =
+  | z.infer<typeof op>
+  | Automation
+  | { op: "director"; label: string; project: Project };
+const recipes = [
+  ["hype", "TikTok", "Punch in on kicks, alternate flashes and whip pans."],
+  [
+    "anime",
+    "Anime / AMV",
+    "Cut on transients with decaying shake and rotation.",
+  ],
+  [
+    "talk",
+    "Talking head",
+    "Leave room for speech. Subtle push every two seconds or longer.",
+  ],
+  [
+    "cinema",
+    "Cinematic",
+    "Longer shots with gentle dissolves and slow pushes.",
+  ],
+  ["sync", "Sync to beat", "Straight cuts without effects."],
+  [
+    "review",
+    "Check my edit",
+    "Mark gaps, quiet passages, static shots, high peaks and loose cuts.",
+  ],
+  [
+    "repair",
+    "Fix peaks",
+    "Reduce overloaded audio and mark other pacing issues.",
+  ],
+] as const;
+function recipeFor(text: string) {
+  if (/fix (?:the )?(?:peaks|clipping)/i.test(text)) return "repair";
+  if (/critique|pacing|check my edit|off.beat|dead air|review my/i.test(text))
+    return "review";
+  if (/anime|\bamv\b/i.test(text)) return "anime";
+  if (/tik.?tok|short.form|hype/i.test(text)) return "hype";
+  if (/talking.head/i.test(text)) return "talk";
+  if (/cinematic|slow.burn/i.test(text)) return "cinema";
+  if (/sync.*beat|cut.*beat|beat.*sync/i.test(text)) return "sync";
+}
 function apply(p: Project, list: Op[], selected: string) {
   const scope = selected ? locate(p, selected) : null;
   for (const a of list) {
@@ -392,6 +435,9 @@ function apply(p: Project, list: Op[], selected: string) {
     )
       throw Error("The proposed time is outside the clip");
     switch (a.op) {
+      case "director":
+        Object.assign(p, a.project);
+        break;
       case "automation":
         applyAutomation(p, a);
         break;
@@ -450,6 +496,7 @@ type Entry = {
   scope: string;
   ops: Op[];
   included: boolean[];
+  applied?: Project;
   state: string;
 };
 export function Assistant({ settings }: { settings: () => void }) {
@@ -462,6 +509,8 @@ export function Assistant({ settings }: { settings: () => void }) {
     [err, E] = useState(""),
     [review, R] = useState(-1),
     [recording, V] = useState(false);
+  const [strength, Strength] = useState(1),
+    [step, Step] = useState(1);
   const [download, Download] = useState<{
     name: string;
     received: number;
@@ -488,7 +537,32 @@ export function Assistant({ settings }: { settings: () => void }) {
     try {
       let ops: Op[] = [],
         summary = "";
-      if (vision) {
+      const recipe = recipeFor(raw);
+      if (recipe && !vision) {
+        B("Measuring audio and checking cuts...");
+        const stride = Number(
+          raw.match(/every (\d+)(?:nd|th|rd)? beat/i)?.[1] || step,
+        );
+        const reply = await ipc<{ summary: string; project: Project }>(
+          "director",
+          {
+            project: base,
+            ids: selectedIds(),
+            recipe,
+            strength,
+            stride: Math.max(1, stride),
+            half: stride === 0.5 || /half.beat/i.test(raw),
+          },
+        );
+        summary = reply.summary;
+        ops = [
+          {
+            op: "director",
+            label: recipes.find((r) => r[0] === recipe)![1],
+            project: reply.project,
+          },
+        ];
+      } else if (vision) {
         if (!found?.c.assetId || found.t.kind !== "visual")
           throw Error("Select a visual media clip");
         summary = await ipc<string>("inspect_frame", {
@@ -605,21 +679,8 @@ export function Assistant({ settings }: { settings: () => void }) {
         else {
           const result = await ipc<unknown>("assistant_edits", {
             message: raw,
-            context: {
-              frame,
-              fps: p.fps,
-              selected: id || null,
-              tracks: p.tracks.map((t) => ({
-                id: t.id,
-                kind: t.kind,
-                clips: t.clips.map((c) => ({
-                  id: c.id,
-                  name: c.name,
-                  start: c.start,
-                  duration: c.duration,
-                })),
-              })),
-            },
+            project: base,
+            context: { frame, selected: id || null },
           });
           if (result && typeof result === "object" && "explanation" in result)
             summary = String(result.explanation);
@@ -787,6 +848,43 @@ export function Assistant({ settings }: { settings: () => void }) {
         </span>
       </header>
       <div className="thread3" ref={log}>
+        <details className="director-tools">
+          <summary>Director · Local recipes</summary>
+          <label>
+            Impact {strength.toFixed(1)}
+            <input
+              aria-label="Impact"
+              type="range"
+              min="0"
+              max="2"
+              step="0.1"
+              value={strength}
+              onChange={(e) => Strength(+e.target.value)}
+            />
+          </label>
+          <label>
+            Cut every{" "}
+            <select value={step} onChange={(e) => Step(+e.target.value)}>
+              {[0.5, 1, 2, 4, 8].map((n) => (
+                <option value={n} key={n}>
+                  {n} beat{n === 1 ? "" : "s"}
+                </option>
+              ))}
+            </select>
+          </label>
+          {recipes.map(([key, title, hint]) => (
+            <button
+              key={key}
+              type="button"
+              disabled={!!busy}
+              title={hint}
+              onClick={() => void send(title)}
+            >
+              {title}
+              <small>{hint}</small>
+            </button>
+          ))}
+        </details>
         {entries.length === 0 && (
           <div className="assist-intro">
             <h3>Timeline edits</h3>
@@ -829,7 +927,9 @@ export function Assistant({ settings }: { settings: () => void }) {
                           )
                         }
                       />
-                      {o.op === "automation" ? o.label : o.op}{" "}
+                      {o.op === "automation" || o.op === "director"
+                        ? o.label
+                        : o.op}{" "}
                       {"frame" in o ? "· " + o.frame + "f" : ""}
                     </label>
                   ))}
@@ -850,7 +950,13 @@ export function Assistant({ settings }: { settings: () => void }) {
                       )
                         L((v) =>
                           v.map((e, n) =>
-                            n === i ? { ...e, state: "Applied" } : e,
+                            n === i
+                              ? {
+                                  ...e,
+                                  state: "Applied",
+                                  applied: useProject.getState().project,
+                                }
+                              : e,
                           ),
                         );
                     }}
@@ -870,6 +976,18 @@ export function Assistant({ settings }: { settings: () => void }) {
                   </button>
                 </>
               ))}
+            {entry.state === "Applied" && entry.applied === p && (
+              <button
+                onClick={() => {
+                  useProject.temporal.getState().undo();
+                  L((v) =>
+                    v.map((e, n) => (i === n ? { ...e, state: "Undone" } : e)),
+                  );
+                }}
+              >
+                Undo
+              </button>
+            )}
             {entry.state !== "pending" && <small>{entry.state}</small>}
           </article>
         ))}

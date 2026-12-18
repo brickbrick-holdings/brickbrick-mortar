@@ -201,19 +201,47 @@ pub async fn title_image(
     size: f64,
     width: u32,
     height: u32,
+    style: Option<crate::model::TitleStyle>,
 ) -> R<PathBuf> {
+    let dest = raster(
+        &st,
+        id,
+        text,
+        color,
+        size,
+        width,
+        height,
+        &style.unwrap_or_default(),
+    )
+    .await?;
+    app.asset_protocol_scope().allow_file(&dest).map_err(msg)?;
+    Ok(dest)
+}
+pub async fn raster(
+    st: &Studio,
+    id: String,
+    text: String,
+    color: String,
+    size: f64,
+    width: u32,
+    height: u32,
+    style: &crate::model::TitleStyle,
+) -> R<PathBuf> {
+    if !style.valid() {
+        return Err("Invalid title format".into());
+    }
     if text.chars().count() > 2000
         || !crate::model::color(&color)
         || !(1.0..=1200.0).contains(&size)
-        || width > 4096
-        || height > 4096
+        || width > 8192
+        || height > 8192
         || width < 2
         || height < 2
     {
         return Err("Invalid title preview".into());
     }
     let key = hex::encode(Sha256::digest(
-        serde_json::to_vec(&(&id, &text, &color, size, width, height)).map_err(msg)?,
+        serde_json::to_vec(&(&id, &text, &color, size, width, height, style)).map_err(msg)?,
     ));
     let dir = st.root.join("title-cache");
     fs::create_dir_all(&dir).map_err(msg)?;
@@ -222,7 +250,19 @@ pub async fn title_image(
         let wd = tempfile::tempdir_in(&dir).map_err(msg)?;
         fs::copy(resolve(&st.root, &id)?, wd.path().join("font.ttf")).map_err(msg)?;
         fs::write(wd.path().join("title.txt"), text).map_err(msg)?;
-        let filter=format!("color=black@0:s={width}x{height}:d=1,format=rgba,drawtext=fontfile=font.ttf:textfile=title.txt:expansion=none:fontsize={size}:fontcolor=0x{}:x=(w-tw)/2:y=(h-th)/2",&color[1..]);
+        let ratio = height as f64 / 1080.;
+        let border = style
+            .outline
+            .as_ref()
+            .map(|x| {
+                format!(
+                    ":borderw={}:bordercolor=0x{}",
+                    (style.stroke * ratio).round(),
+                    &x[1..]
+                )
+            })
+            .unwrap_or_default();
+        let filter=format!("color=black@0:s={width}x{height}:d=1,format=rgba,drawtext=fontfile=font.ttf:textfile=title.txt:expansion=none:fontsize={size}:fontcolor=0x{}{border}:x=(w-tw)/2:y=(h-th)/2",&color[1..]);
         let status = crate::media::cmd(&st.tools().await?.0)
             .args([
                 "-nostdin",
@@ -243,9 +283,50 @@ pub async fn title_image(
         if !status.status.success() {
             return Err("Could not draw the selected font".into());
         }
-        atomic(&dest, &fs::read(wd.path().join("out.png")).map_err(msg)?)?;
+        let path = wd.path().join("out.png");
+        if let Some(bg) = &style.background {
+            let mut img = image::open(&path).map_err(msg)?.into_rgba8();
+            let (mut l, mut t, mut r, mut b) = (width, height, 0, 0);
+            for (x, y, p) in img.enumerate_pixels() {
+                if p[3] > 0 {
+                    l = l.min(x);
+                    r = r.max(x + 1);
+                    t = t.min(y);
+                    b = b.max(y + 1)
+                }
+            }
+            if r > l && b > t {
+                use image::Pixel;
+                let rgb = hex::decode(&bg[1..]).map_err(msg)?;
+                let pad = (ratio * style.padding).round() as u32;
+                let (cx, cy) = ((l + r) as f64 / 2., (t + b) as f64 / 2.);
+                let (hw, hh) = (
+                    (r - l) as f64 / 2. + pad as f64,
+                    (b - t) as f64 / 2. + pad as f64,
+                );
+                let rad = (ratio * style.radius).min(hw).min(hh);
+                for y in t.saturating_sub(pad)..(b + pad).min(height) {
+                    for x in l.saturating_sub(pad)..(r + pad).min(width) {
+                        let dx = ((x as f64 + 0.5 - cx).abs() - hw + rad).max(0.);
+                        let dy = ((y as f64 + 0.5 - cy).abs() - hh + rad).max(0.);
+                        let coverage = (rad + 0.5 - dx.hypot(dy)).clamp(0., 1.);
+                        let mut px = image::Rgba([
+                            rgb[0],
+                            rgb[1],
+                            rgb[2],
+                            (255. * style.alpha * if rad == 0. { 1. } else { coverage }).round()
+                                as u8,
+                        ]);
+                        let front = img.get_pixel_mut(x, y);
+                        px.blend(front);
+                        *front = px;
+                    }
+                }
+                img.save(&path).map_err(msg)?;
+            }
+        }
+        atomic(&dest, &fs::read(path).map_err(msg)?)?;
     }
-    app.asset_protocol_scope().allow_file(&dest).map_err(msg)?;
     Ok(dest)
 }
 #[tauri::command]

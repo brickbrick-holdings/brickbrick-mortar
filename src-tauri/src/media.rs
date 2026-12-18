@@ -45,7 +45,21 @@ pub async fn output(file: &Path, args: &[String]) -> R<Vec<u8>> {
 pub fn args(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
+#[cfg(not(windows))]
+pub fn executable(name: &str) -> R<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from))
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(name))
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("Install {name} and retry"))
+}
 impl Studio {
+    #[cfg(not(windows))]
+    pub async fn tools(&self) -> R<(PathBuf, PathBuf)> {
+        Ok((executable("ffmpeg")?, executable("ffprobe")?))
+    }
+    #[cfg(windows)]
     pub async fn tools(&self) -> R<(PathBuf, PathBuf)> {
         let _lock = self.install.lock().await;
         let cache = self.root.join("tools/ffmpeg-9.1");

@@ -1,0 +1,5 @@
+[workspace]
+members=["mortar-*"]
+resolver="2"
+[profile.release]
+strip=true

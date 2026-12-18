@@ -324,3 +324,26 @@ export async function switchProject(doc: Project) {
   });
   await flush();
 }
+
+export async function proTrim(
+  mode: string,
+  id: string,
+  edge: "in" | "out",
+  delta: number,
+) {
+  if (!delta) return;
+  const base = useProject.getState().project;
+  try {
+    const project = await ipc<Project>("execute_edit", {
+      id: "trim." + mode,
+      project: base,
+      args: { id, edge, delta },
+    });
+    if (base !== useProject.getState().project)
+      throw Error("The timeline changed during trim");
+    useProject.setState({ project });
+    ui({ status: mode + " · " + delta + " frames" });
+  } catch (e) {
+    error(e);
+  }
+}

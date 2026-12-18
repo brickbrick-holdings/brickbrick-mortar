@@ -10,10 +10,12 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::process::{Child, Command};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::JobObjects::*,
 };
+#[cfg(windows)]
 static JOB: OnceLock<Result<usize, String>> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static DIRTY: AtomicBool = AtomicBool::new(false);
@@ -26,6 +28,7 @@ pub fn progress(s: impl Into<String>) {
         let _ = app.emit("media-setup-progress", s.into());
     }
 }
+#[cfg(windows)]
 fn job() -> R<HANDLE> {
     JOB.get_or_init(|| unsafe {
         let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -56,8 +59,10 @@ pub trait MediaChild {
 }
 impl MediaChild for Command {
     fn tracked_spawn(&mut self) -> io::Result<Child> {
+        #[cfg(windows)]
         let handle = job().map_err(io::Error::other)?;
         let mut child = self.kill_on_drop(true).spawn()?;
+        #[cfg(windows)]
         if let Some(process) = child.raw_handle() {
             if unsafe { AssignProcessToJobObject(handle, process) } == 0
                 && child.try_wait()?.is_none()

@@ -37,6 +37,15 @@ export type Clip = {
   y: number;
   scale: number;
   opacity: number;
+  fadeBlack?: boolean;
+  titleStyle?: {
+    outline?: string | null;
+    stroke?: number;
+    background?: string | null;
+    alpha?: number;
+    padding?: number;
+    radius?: number;
+  };
   fontId?: string;
   look?: string;
   lookName?: string;
@@ -376,6 +385,55 @@ export function amplitude(c: Clip, n: number) {
     fadeLevel(c.fadeIn ? n / c.fadeIn : 1, c.fadeCurve) *
     fadeLevel(c.fadeOut ? (c.duration - n) / c.fadeOut : 1, c.fadeCurve)
   );
+}
+export function boundTrim(
+  p: Project,
+  id: string,
+  edge: "in" | "out",
+  frame: number,
+) {
+  for (const { c } of linked(p, id)) {
+    const asset = p.assets.find((a) => a.id === c.assetId);
+    const length = c.compound
+      ? Math.max(
+          0,
+          ...c.compound.tracks.flatMap((t) =>
+            t.clips.map((q) => q.start + q.duration),
+          ),
+        ) / p.fps
+      : asset?.kind === "image"
+        ? undefined
+        : asset?.durationSec;
+    const before = Math.floor((c.sourceIn * p.fps) / c.speed + 1e-6);
+    const after =
+      length === undefined
+        ? Infinity
+        : Math.max(
+            0,
+            Math.floor(((length - c.sourceIn) * p.fps) / c.speed + 1e-6) -
+              c.duration,
+          );
+    if (edge === "in")
+      frame = Math.min(
+        c.start + c.duration - 1,
+        Math.max(
+          frame,
+          0,
+          length === undefined ? 0 : c.start - (c.reverse ? after : before),
+        ),
+      );
+    else
+      frame = Math.max(
+        c.start + 1,
+        Math.min(
+          frame,
+          c.start +
+            c.duration +
+            (c.reverse && length !== undefined ? before : after),
+        ),
+      );
+  }
+  return frame;
 }
 export function trim(
   p: Project,

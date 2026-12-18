@@ -131,6 +131,19 @@ pub async fn cloud_logout(st: State<'_, Studio>) -> R<()> {
     }
     Ok(())
 }
+#[cfg(not(windows))]
+fn browse(url: &str) -> R<()> {
+    std::process::Command::new(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    })
+    .arg(url)
+    .spawn()
+    .map_err(msg)?;
+    Ok(())
+}
+#[cfg(windows)]
 fn browse(url: &str) -> R<()> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();

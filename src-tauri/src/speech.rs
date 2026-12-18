@@ -110,6 +110,12 @@ pub async fn prepare(st: &Studio, app: &AppHandle, model: &str) -> R<(PathBuf, P
     };
     let dir = st.root.join("tools").join("speech");
     std::fs::create_dir_all(&dir).map_err(msg)?;
+    #[cfg(not(windows))]
+    {
+        let bin = crate::media::executable("whisper-cli")?;
+        let path = fetch(app, &dir, name, &format!("{MODEL_BASE}/{name}"), sha, size).await?;
+        return Ok((bin, path));
+    }
     let mut cache = CACHE.lock().await;
     if cache.is_none() {
         let zip = fetch(

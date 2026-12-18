@@ -39,10 +39,40 @@ export function toggle() {
 type Source = {
   el: HTMLVideoElement | HTMLAudioElement | HTMLImageElement;
   gain?: GainNode;
+  stopping?: number;
   node?: MediaElementAudioSourceNode;
   url: string;
   strip?: ReturnType<typeof channelStrip>;
 };
+function hold(gain: AudioParam, t: number) {
+  if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(t);
+  else {
+    const v = gain.value;
+    gain.cancelScheduledValues(t);
+    gain.setValueAtTime(v, t);
+  }
+}
+function release(src: Source) {
+  const el = src.el;
+  if (
+    !(el instanceof HTMLMediaElement) ||
+    src.stopping !== undefined ||
+    el.paused
+  )
+    return;
+  if (!src.gain || !audio) {
+    el.pause();
+    return;
+  }
+  const gain = src.gain.gain,
+    t = audio.currentTime;
+  hold(gain, t);
+  gain.linearRampToValueAtTime(0, t + 0.008);
+  src.stopping = window.setTimeout(() => {
+    src.stopping = undefined;
+    el.pause();
+  }, 16);
+}
 export function Monitor() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const project = useProject((s) => s.project),
@@ -198,6 +228,17 @@ export function Monitor() {
             alive.add(c.id);
             const el = src.el;
             if (el instanceof HTMLMediaElement) {
+              if (sound) {
+                if (!playing || shuttle <= 0) {
+                  release(src);
+                  continue;
+                }
+                if (src.stopping !== undefined) {
+                  clearTimeout(src.stopping);
+                  src.stopping = undefined;
+                }
+              }
+              const starting = el.paused;
               el.preservesPitch = c.maintainPitch;
               const offset =
                   (c.reverse ? 0 : c.sourceIn) + (s.local * c.speed) / p.fps,
@@ -213,9 +254,7 @@ export function Monitor() {
                   0,
                   Math.min(a.durationSec - 0.001, offset),
                 );
-              if (playing && shuttle > 0 && el.paused)
-                void el.play().catch(() => {});
-              else if ((!playing || shuttle < 0) && !el.paused) el.pause();
+              if ((!playing || shuttle < 0) && !el.paused) el.pause();
               if (sound && audio) {
                 if (!src.node) {
                   src.gain = audio.createGain();
@@ -238,14 +277,20 @@ export function Monitor() {
                   );
                 };
                 const gain = src.gain!.gain;
-                gain.cancelScheduledValues(audio.currentTime);
-                gain.setValueAtTime(level(f), audio.currentTime);
+                hold(gain, audio.currentTime);
+                if (starting) gain.setValueAtTime(0, audio.currentTime);
+                gain.linearRampToValueAtTime(
+                  level(f),
+                  audio.currentTime + Math.min(0.008, 0.8 / p.fps),
+                );
                 if (playing)
                   gain.linearRampToValueAtTime(
                     level(f + 1),
                     audio.currentTime + 1 / p.fps,
                   );
               }
+              if (playing && shuttle > 0 && starting)
+                void el.play().catch(() => {});
               if (el instanceof HTMLVideoElement && el.readyState >= 2)
                 drawable = el;
               if (el.readyState < 2 || el.seeking) waiting = true;
@@ -256,7 +301,14 @@ export function Monitor() {
           if (sound || (!drawable && !c.text)) continue;
           ctx.save();
           const pose = transformAt(c, s.local);
-          let alpha = c.opacity,
+          const fade =
+            (c.fadeIn ? Math.min(1, s.local / c.fadeIn) : 1) *
+            (c.fadeOut ? Math.min(1, (c.duration - s.local) / c.fadeOut) : 1);
+          if (c.fadeBlack && (c.fadeIn || c.fadeOut)) {
+            ctx.fillStyle = "black";
+            ctx.fillRect(0, 0, w, h);
+          }
+          let alpha = c.opacity * fade,
             x = (drag.current?.id === c.id ? drag.current.x : pose.x) * w,
             y = (drag.current?.id === c.id ? drag.current.y : pose.y) * h;
           const u = s.mix,
@@ -374,16 +426,25 @@ export function Monitor() {
             const rasterScale = c.motion?.length ? c.scale : pose.scale;
             const size = (c.fontSize * rasterScale * h) / 1080;
             const displayScale = pose.scale / Math.max(0.001, rasterScale);
-            const key = JSON.stringify([c.fontId, c.text, c.color, size, w, h]);
+            const key = JSON.stringify([
+              c.fontId,
+              c.text,
+              c.color,
+              size,
+              pw,
+              ph,
+              c.titleStyle,
+            ]);
             if (!titleImages.has(key)) {
               titleImages.set(key, null);
               ipc<string>("title_image", {
                 id: c.fontId || "",
                 text: c.text || "",
                 color: c.color,
-                size: Math.max(1, size),
-                width: w,
-                height: h,
+                size: Math.max(1, (c.fontSize * rasterScale * ph) / 1080),
+                style: c.titleStyle || {},
+                width: pw,
+                height: ph,
               })
                 .then((path) => {
                   const im = new Image();
@@ -439,7 +500,7 @@ export function Monitor() {
           src.el instanceof HTMLMediaElement &&
           !src.el.paused
         )
-          src.el.pause();
+          release(src);
         if (!p.tracks.some((t) => t.clips.some((c) => c.id === id))) {
           src.strip?.disconnect();
           src.node?.disconnect();

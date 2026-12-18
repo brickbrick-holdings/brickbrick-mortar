@@ -8,9 +8,10 @@ import {
 import { readFile, writeFile, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import pkg from "../package.json" with { type: "json" };
+const arch = process.argv[2] === "arm64" ? "arm64" : "x64";
 const version = pkg.version,
   dir = "release/v" + version,
-  file = dir + "/Mortar-" + version + "-windows-x64.exe";
+  file = dir + "/Mortar-" + version + "-windows-" + arch + ".exe";
 let input = "";
 process.stdin.setEncoding("utf8");
 for await (const s of process.stdin) input += s;
@@ -31,13 +32,13 @@ const size = (await stat(file)).size,
 for await (const data of createReadStream(file)) hash.update(data);
 const sha256 = hash.digest("hex"),
   message = Buffer.from(
-    ["mortar-windows-x64", version, size, sha256, ""].join("\n"),
+    ["mortar-windows-" + arch, version, size, sha256, ""].join("\n"),
   ),
   signature = sign(null, message, key);
 if (!verify(null, message, pub, signature))
   throw Error("Manifest verification failed");
 await writeFile(
-  dir + "/latest.json",
+  dir + (arch === "arm64" ? "/latest-arm64.json" : "/latest.json"),
   JSON.stringify(
     { version, size, sha256, signature: signature.toString("base64") },
     null,

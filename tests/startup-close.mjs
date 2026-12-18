@@ -13,7 +13,7 @@ import { spawn, execFileSync } from "node:child_process";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
-const exe = resolve("release/v0.6.0/Mortar-0.6.0-windows-x64.exe");
+const exe = resolve("release/v0.7.0/Mortar-0.7.0-windows-x64.exe");
 const ps = (script) =>
   execFileSync(
     "powershell.exe",

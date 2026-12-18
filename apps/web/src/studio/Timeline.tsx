@@ -19,6 +19,7 @@ import {
   adjustment,
   dbAt,
   fadeLevel,
+  boundTrim,
   end,
   erase,
   insert,
@@ -444,7 +445,7 @@ export function Timeline() {
       val.dest = hit?.id || d.owner;
       val.label = time(val.start, p.fps);
     } else if (d.mode === "in" || d.mode === "out") {
-      const at = snap(d.base + delta, c.id);
+      const at = boundTrim(p, c.id, d.mode, snap(d.base + delta, c.id));
       val.start = d.mode === "in" ? at : c.start;
       val.duration = d.mode === "in" ? c.start + c.duration - at : at - c.start;
       val.label = time(at, p.fps);
@@ -966,23 +967,24 @@ export function Timeline() {
                         onPointerDown={(e) => begin(e, "key", c, t, i)}
                       />
                     ))}
-                    {(["fadeIn", "fadeOut"] as const).map((edge) => (
-                      <i
-                        key={edge}
-                        title={
-                          edge === "fadeIn" ? "Audio fade in" : "Audio fade out"
-                        }
-                        className="fade-handle"
-                        style={
-                          edge === "fadeIn"
-                            ? { left: Math.max(3, fadeIn * ppf) }
-                            : { right: Math.max(3, fadeOut * ppf) }
-                        }
-                        onPointerDown={(e) => begin(e, edge, c, t)}
-                      />
-                    ))}
                   </>
                 )}
+                {(["fadeIn", "fadeOut"] as const).map((edge) => (
+                  <i
+                    key={edge}
+                    title={
+                      (sound ? "Audio" : "Video") +
+                      (edge === "fadeIn" ? " fade in" : " fade out")
+                    }
+                    className="fade-handle"
+                    style={
+                      edge === "fadeIn"
+                        ? { left: Math.max(3, fadeIn * ppf) }
+                        : { right: Math.max(3, fadeOut * ppf) }
+                    }
+                    onPointerDown={(e) => begin(e, edge, c, t)}
+                  />
+                ))}
                 {(c.beats || []).map((f) => (
                   <i
                     aria-hidden="true"

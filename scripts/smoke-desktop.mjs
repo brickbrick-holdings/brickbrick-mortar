@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 const root = await mkdtemp(join(tmpdir(), "mortar-qa-"));
-const exe = resolve("release/v0.6.0/Mortar-0.6.0-windows-x64.exe");
+const exe = resolve("release/v0.7.0/Mortar-0.7.0-windows-x64.exe");
 const cache = join(root, "tools", "ffmpeg-9.1");
 const ff = join(cache, "ffmpeg.exe"),
   probe = join(cache, "ffprobe.exe");

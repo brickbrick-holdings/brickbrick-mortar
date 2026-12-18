@@ -1,9 +1,13 @@
+import { proTrim } from "./session";
 import { FontPicker } from "./FontPicker";
 import { useState } from "react";
 import { locate, transformAt, setTransform, type Clip } from "./model";
 import { retime, expand, linkClips } from "./edits";
 import { edit, error, ipc, ui, useProject, useUI } from "./session";
 export function Inspector() {
+  const [mode, Mode] = useState("roll"),
+    [edge, Edge] = useState<"in" | "out">("out"),
+    [amount, Amount] = useState(1);
   const p = useProject((s) => s.project),
     id = useUI((s) => s.selected),
     playhead = useUI((s) => s.frame),
@@ -67,6 +71,56 @@ export function Inspector() {
       if (h.t.locked) throw Error("Unlock the track first");
       Object.assign(h.c, { [k]: v });
     });
+  const fades = (
+    <>
+      {" "}
+      {(["fadeIn", "fadeOut"] as const).map((k) => (
+        <label key={k}>
+          {k === "fadeIn" ? "Fade in (s)" : "Fade out (s)"}
+          <input
+            type="number"
+            min={0}
+            max={target.duration / p.fps}
+            step={1 / p.fps}
+            value={+(target[k] / p.fps).toFixed(3)}
+            onChange={(e) =>
+              field(
+                k,
+                Math.max(
+                  0,
+                  Math.min(
+                    target.duration,
+                    Math.round(+e.target.value * p.fps),
+                  ),
+                ),
+              )
+            }
+          />
+        </label>
+      ))}
+    </>
+  );
+  const style = target.titleStyle || {};
+  const patch = (value: Partial<NonNullable<Clip["titleStyle"]>>) =>
+    field("titleStyle", { ...style, ...value });
+  const slider = (
+    label: string,
+    key: "stroke" | "alpha" | "padding" | "radius",
+    max: number,
+    step = 1,
+  ) => (
+    <label>
+      {label} {style[key] ?? 0}
+      <input
+        type="range"
+        min="0"
+        max={max}
+        step={step}
+        value={style[key] ?? 0}
+        onChange={(e) => patch({ [key]: +e.target.value })}
+      />
+    </label>
+  );
   const range = (
     label: string,
     k:
@@ -148,30 +202,7 @@ export function Inspector() {
                 <option value="logarithmic">Logarithmic</option>
               </select>
             </label>
-            {(["fadeIn", "fadeOut"] as const).map((k) => (
-              <label key={k}>
-                {k === "fadeIn" ? "Fade in (s)" : "Fade out (s)"}
-                <input
-                  type="number"
-                  min={0}
-                  max={target.duration / p.fps}
-                  step={1 / p.fps}
-                  value={+(target[k] / p.fps).toFixed(3)}
-                  onChange={(e) =>
-                    field(
-                      k,
-                      Math.max(
-                        0,
-                        Math.min(
-                          target.duration,
-                          Math.round(+e.target.value * p.fps),
-                        ),
-                      ),
-                    )
-                  }
-                />
-              </label>
-            ))}
+            {fades}{" "}
             <button
               disabled={busy}
               onClick={async () => {
@@ -421,8 +452,120 @@ export function Inspector() {
               );
             })}
             {range("Opacity", "opacity", 0, 1, 0.01)}
+            {fades}
+            <label>
+              Fade to
+              <select
+                value={c.fadeBlack ? "black" : "transparent"}
+                onChange={(e) => field("fadeBlack", e.target.value === "black")}
+              >
+                <option value="transparent">Transparent</option>
+                <option value="black">Black</option>
+              </select>
+            </label>
+            {c.text != null && (
+              <>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!style.outline}
+                    onChange={(e) =>
+                      patch({
+                        outline: e.target.checked ? "#161616" : null,
+                        stroke: style.stroke || 3,
+                      })
+                    }
+                  />
+                  Outline
+                </label>
+                {style.outline && (
+                  <>
+                    <label>
+                      Outline color
+                      <input
+                        type="color"
+                        value={style.outline}
+                        onChange={(e) => patch({ outline: e.target.value })}
+                      />
+                    </label>
+                    {slider("Stroke (px)", "stroke", 12)}
+                  </>
+                )}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!style.background}
+                    onChange={(e) =>
+                      patch({
+                        background: e.target.checked ? "#181818" : null,
+                        alpha: style.alpha || 0.8,
+                        padding: style.padding || 16,
+                        radius: style.radius || 8,
+                      })
+                    }
+                  />
+                  Background box
+                </label>
+                {style.background && (
+                  <>
+                    <label>
+                      Box color
+                      <input
+                        type="color"
+                        value={style.background}
+                        onChange={(e) => patch({ background: e.target.value })}
+                      />
+                    </label>
+                    {slider("Box opacity", "alpha", 1, 0.01)}
+                    {slider("Padding", "padding", 128)}
+                    {slider("Corner radius", "radius", 128)}
+                  </>
+                )}
+              </>
+            )}
           </>
         )}
+        <details className="trim-options">
+          <summary>Precision trim</summary>
+          <label>
+            Mode
+            <select value={mode} onChange={(e) => Mode(e.target.value)}>
+              {["roll", "ripple", "slip", "slide", "stretch"].map((m) => (
+                <option key={m} value={m}>
+                  {m === "stretch" ? "Rate stretch" : m}
+                </option>
+              ))}
+            </select>
+          </label>
+          {mode !== "slip" && mode !== "slide" && (
+            <label>
+              Edge
+              <select
+                value={edge}
+                onChange={(e) => Edge(e.target.value === "in" ? "in" : "out")}
+              >
+                <option value="in">In</option>
+                <option value="out">Out</option>
+              </select>
+            </label>
+          )}
+          <label>
+            Frames
+            <input
+              value={amount}
+              type="number"
+              min={1}
+              max={648000}
+              onChange={(e) => Amount(Math.max(1, Math.round(+e.target.value)))}
+            />
+          </label>
+          <button onClick={() => void proTrim(mode, id, edge, -amount)}>
+            Earlier
+          </button>
+          <button onClick={() => void proTrim(mode, id, edge, amount)}>
+            Later
+          </button>
+        </details>
         {c.link && (
           <button onClick={() => edit((p) => linkClips(p, [id]))}>
             Unlink audio and video

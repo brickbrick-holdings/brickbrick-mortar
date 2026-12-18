@@ -1,6 +1,6 @@
 {
   "productName": "Mortar",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "identifier": "org.brickbrick.mortar",
   "build": {
     "frontendDist": "../apps/web/dist",
@@ -29,6 +29,13 @@
   },
   "bundle": {
     "active": false,
+    "shortDescription": "Local-first video editor",
+    "publisher": "BrickBrick",
+    "category": "Video",
+    "linux": {
+      "deb": { "depends": ["ffmpeg"] },
+      "rpm": { "depends": ["ffmpeg"] }
+    },
     "icon": ["icons/icon.ico", "icons/32x32.png"]
   }
 }
