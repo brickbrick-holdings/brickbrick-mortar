@@ -1093,3 +1093,101 @@ button:not(:disabled):active {
   line-height: 1.3;
   font-weight: 400;
 }
+
+.graph8 {
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid #8885;
+  border-radius: 6px;
+}
+.graph8 summary {
+  cursor: pointer;
+}
+.graph8 > div,
+.wheels8 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  margin: 8px 0;
+}
+.graph8 > svg {
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  background: #8881;
+}
+.graph8 circle,
+.wheel8 {
+  cursor: crosshair;
+}
+.graph8 button,
+.graph8 select {
+  font-size: 11px;
+  min-width: 0;
+  padding: 4px;
+}
+.graph8 button[aria-pressed="true"] {
+  color: #db724d;
+}
+.wheels8 > div {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  text-align: center;
+}
+.wheels8 input {
+  width: 100%;
+  min-width: 0;
+}
+.wheel8 {
+  position: relative;
+  width: 86%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  margin: 8px auto;
+  touch-action: none;
+  background:
+    radial-gradient(closest-side, #bbb, transparent),
+    conic-gradient(from 90deg, #e55, #a5d, #37e, #3dc, #5b5, #ed5, #e55);
+}
+.wheel8 i {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid white;
+  box-shadow: 0 0 0 1px #111;
+}
+
+.source8 {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px;
+  gap: 6px;
+}
+.source8 header,
+.source8 > div {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.source8 header {
+  justify-content: space-between;
+}
+.source8 video,
+.source8 img {
+  min-height: 0;
+  flex: 1;
+  background: black;
+  object-fit: contain;
+  width: 100%;
+}
+.source8 button {
+  font-size: 11px;
+}

@@ -1,3 +1,4 @@
+import { presenter } from "./Preview";
 import { lookPreview } from "./LookPreview";
 import { useEffect, useRef } from "react";
 import { Play, Pause, SkipBack, SkipForward } from "lucide-react";
@@ -92,6 +93,19 @@ export function Monitor() {
       screen = surface.getContext("2d")!,
       layer = document.createElement("canvas"),
       ctx = layer.getContext("2d")!;
+    let fallback = false;
+    const native = presenter(
+      surface,
+      screen,
+      (e) => {
+        fallback = true;
+        previous = null;
+        ui({ status: "Preview fallback: " + e });
+      },
+      () => {
+        previous = null;
+      },
+    );
     let previous: unknown,
       idleFrame = -1,
       idleSelection = "",
@@ -181,7 +195,8 @@ export function Monitor() {
       const { frame, playing, shuttle } = useUI.getState(),
         f = Math.min(frame, Math.max(0, total - 1)),
         [pw, ph] = dimensions(p),
-        factor = Math.min(1, 1280 / Math.max(pw, ph)),
+        useNative = !fallback && !st.legacy && !drag.current,
+        factor = Math.min(1, (useNative ? 720 : 1280) / Math.max(pw, ph)),
         w = Math.max(1, Math.round(pw * factor)),
         h = Math.max(1, Math.round(ph * factor));
       if (
@@ -205,8 +220,11 @@ export function Monitor() {
         surface.width = layer.width = w;
         surface.height = layer.height = h;
       }
-      screen.fillStyle = "#000";
-      screen.fillRect(0, 0, w, h);
+      if (useNative) native.draw(p, f);
+      else {
+        screen.fillStyle = "#000";
+        screen.fillRect(0, 0, w, h);
+      }
       hit.current = [];
       const alive = new Set<string>();
       const solo = p.tracks.some((t) => t.kind === "audio" && t.solo);
@@ -217,6 +235,25 @@ export function Monitor() {
           .map((c) => ({ c, s: sample(p, c, f) }))
           .filter((v) => v.s)
           .sort((x, y) => x.c.start - y.c.start);
+        if (!sound && useNative) {
+          if (!t.locked)
+            for (const { c, s } of layers) {
+              if (!s) continue;
+              const a = p.assets.find((v) => v.id === c.assetId),
+                pose = transformAt(c, s.local);
+              const iw = a?.width || w,
+                ih = a?.height || h,
+                k = Math.min(w / iw, h / ih) * pose.scale;
+              hit.current.push({
+                id: c.id,
+                x: pose.x * w,
+                y: pose.y * h,
+                w: iw * k,
+                h: ih * k,
+              });
+            }
+          continue;
+        }
         if (!sound) ctx.clearRect(0, 0, w, h);
         for (const { c, s } of layers) {
           if (!s || c.disabled) continue;
@@ -513,6 +550,7 @@ export function Monitor() {
     raf = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(raf);
+      native.close();
       looks.close();
       for (const src of cache.values()) {
         if (src.el instanceof HTMLMediaElement) src.el.pause();

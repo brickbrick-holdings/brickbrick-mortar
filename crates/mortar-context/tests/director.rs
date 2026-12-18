@@ -90,14 +90,10 @@ fn ramp_preserves_bounds() {
     let result = direct(p, &["one".into()], "ramp", 1., 1, false).unwrap();
     let p: Project = serde_json::from_value(result["project"].clone()).unwrap();
     let v = &p.tracks[0].clips;
-    assert_eq!(v.len(), 10);
-    assert!(v[0].speed < 0.5 && v[7].speed > 2.);
-    assert_eq!(v[8].speed, 1.);
-    for pair in v[..9].windows(2) {
-        assert!(
-            (pair[0].source_in + pair[0].speed * pair[0].duration as f64 / 30. - pair[1].source_in)
-                .abs()
-                < 1e-8
-        )
-    }
+    assert_eq!(v.len(), 2);
+    let c = &v[0];
+    let clock = mortar_engine::curves::Clock::new(c);
+    assert!(clock.source(5.) < 5.);
+    assert!((clock.source(c.duration as f64) - c.duration as f64).abs() < 1e-7);
+    assert!(c.curves["speed"][2].value > 2.);
 }

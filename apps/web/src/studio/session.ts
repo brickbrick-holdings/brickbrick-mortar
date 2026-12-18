@@ -46,6 +46,9 @@ export const useProject = create<{ project: Project }>()(
   temporal(() => ({ project: blank() }), { limit: 80 }),
 );
 export const useUI = create(() => ({
+  source: "",
+  legacy: false,
+  renderPct: -1,
   frame: 0,
   playing: false,
   shuttle: 1,
@@ -94,6 +97,32 @@ export function edit(fn: (p: Project) => void) {
     const before = useProject.getState().project;
     const p = produce(before, (d) => {
       fn(d);
+      if (
+        d.editDna?.accepted === before.editDna?.accepted &&
+        d.editDna?.rejected === before.editDna?.rejected
+      ) {
+        const recent = useUI.getState().selected;
+        const previous = before.tracks
+          .flatMap((t) => t.clips)
+          .find((c) => c.id === recent);
+        const current =
+          previous &&
+          d.tracks.flatMap((t) => t.clips).find((c) => c.id === recent);
+        if (previous && current) {
+          for (const prop of [
+            "fadeIn",
+            "fadeOut",
+            "fontSize",
+            "color",
+            "speed",
+          ] as const) {
+            if (previous[prop] !== current[prop]) {
+              d.editDna ??= {};
+              d.editDna[prop] = current[prop];
+            }
+          }
+        }
+      }
     });
     if (p.tracks.length > 64 || end(p) > 648000)
       throw Error("Sequences support up to 64 tracks and 648000 frames");
@@ -276,8 +305,9 @@ export async function start() {
   useProject.temporal.getState().clear();
   written = data.project === p ? p : undefined;
   subscribeSave();
-  ui({ loaded: true, busy: "" });
-  if (!data.project) {
+  const legacy = await ipc<boolean>("legacy_media");
+  ui({ loaded: true, busy: "", legacy });
+  if (!data.project && legacy) {
     void loadExample();
     return;
   }

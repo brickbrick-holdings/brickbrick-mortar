@@ -56,6 +56,38 @@ pub async fn beats(st: &Studio, id: &str, start: f64, duration: f64) -> R<Vec<f6
     {
         return Err("Invalid audio analysis range".into());
     }
+    if !st.legacy() {
+        let file = st.source(id)?;
+        return tokio::task::spawn_blocking(move || {
+            let mut detector = Onsets::default();
+            let mut buf = Vec::with_capacity(960);
+            mortar_codecs::decode_pcm(&file, start, duration, |_, samples| {
+                for &x in samples {
+                    buf.push(x);
+                    if buf.len() == 960 {
+                        let bytes = buf
+                            .chunks_exact(12)
+                            .flat_map(|a| {
+                                ((a.iter().sum::<f32>() / 12. * 32767.) as i16).to_le_bytes()
+                            })
+                            .collect::<Vec<_>>();
+                        detector.push(&bytes);
+                        buf.clear();
+                    }
+                }
+                Ok(())
+            })?;
+            R::Ok(
+                detector
+                    .ticks
+                    .iter()
+                    .map(|(i, _)| *i as f64 / 100.)
+                    .collect(),
+            )
+        })
+        .await
+        .map_err(msg)?;
+    }
     let mut child = cmd(&st.tools().await?.0)
         .args(["-nostdin", "-v", "error", "-ss", &start.to_string(), "-i"])
         .arg(st.source(id)?)

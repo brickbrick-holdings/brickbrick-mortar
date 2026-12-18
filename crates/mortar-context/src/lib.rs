@@ -1,3 +1,4 @@
+pub mod shots;
 use mortar_engine::{model::*, window, Session};
 use serde_json::{json, Value};
 pub fn song(p: &Project, ids: &[String]) -> Option<String> {
@@ -75,7 +76,7 @@ pub fn brief(p: &Project, selected: &str, frame: i64) -> Value {
     closest.sort_by_key(|b| (*b - frame).abs());
     closest.truncate(10);
     closest.sort();
-    json!({"fps":p.fps,"aspect":p.aspect,"end":p.end(),"frame":frame,"selected":selected,"tracks":p.tracks.iter().map(|t|if t.kind=="audio"{"A"}else{"V"}).collect::<String>(),"bpmEstimate":bpm,"beats":closest,"peakRmsMilli":peaks,"cuts":cuts,"total":near.len(),"clips":near.into_iter().take(4).map(|c|json!([c.id,c.name.chars().take(18).collect::<String>(),c.start,c.duration])).collect::<Vec<_>>()})
+    json!({"style":p.edit_dna,"fps":p.fps,"aspect":p.aspect,"end":p.end(),"frame":frame,"selected":selected,"tracks":p.tracks.iter().map(|t|if t.kind=="audio"{"A"}else{"V"}).collect::<String>(),"bpmEstimate":bpm,"beats":closest,"peakRmsMilli":peaks,"cuts":cuts,"total":near.len(),"clips":near.into_iter().take(4).map(|c|json!([c.id,c.name.chars().take(18).collect::<String>(),c.start,c.duration])).collect::<Vec<_>>()})
 }
 pub fn inspect(p: &Project, id: &str, frame: i64, audio: bool) -> Value {
     let Some(c) = clips(p).find(|c| c.id == id) else {
@@ -182,8 +183,27 @@ fn impact(c: &mut Clip, recipe: &str, strength: f64, dir: f64) {
         });
     }
     c.motion.sort_by_key(|k| k.frame);
+    for axis in ["x", "y", "scale", "rotation"] {
+        c.curves.insert(
+            axis.into(),
+            c.motion
+                .iter()
+                .map(|k| {
+                    mortar_engine::curves::Key::auto(
+                        k.frame,
+                        match axis {
+                            "x" => k.x,
+                            "y" => k.y,
+                            "scale" => k.scale,
+                            _ => k.rotation,
+                        },
+                    )
+                })
+                .collect(),
+        );
+    }
 }
-// Sample a cubic speed envelope into contiguous, independently retimeable sections.
+// Evaluate a continuous speed envelope while keeping a single editable clip.
 // The integral is normalized so the source out point and sequence length never move.
 fn ramp(p: &mut Project, ids: &[String], beats: &[i64], strength: f64) -> Result<String, String> {
     let (t, i) = p
@@ -222,58 +242,19 @@ fn ramp(p: &mut Project, ids: &[String], beats: &[i64], strength: f64) -> Result
         .filter(|f| *f >= 24 && *f < c.duration)
         .min_by_key(|f| (*f - c.duration * 3 / 4).abs())
         .unwrap_or(c.duration * 4 / 5);
-    let mut spans = vec![];
-    let mut sum = 0.;
-    for i in 0..8 {
-        let left = pivot * i / 8;
-        let right = pivot * (i + 1) / 8;
-        let u = i as f64 / 7.;
-        let rate =
-            1. + strength.clamp(0., 1.) * (mortar_render::bezier([0.4, 0.4, 0.8, 2.5], u).0 - 1.);
-        sum += rate * (right - left) as f64;
-        spans.push((left, right, rate))
-    }
-    let mut source = 0.;
-    let mut parts = vec![];
-    for (index, (left, right, rate)) in spans.into_iter().enumerate() {
-        let mut part = c.clone();
-        window(&mut part, left, right - c.duration, p.fps)?;
-        if index > 0 {
-            part.id = format!(
-                "ramp_{}_{}",
-                t.id.chars().take(40).collect::<String>(),
-                c.start + left
-            )
-        }
-        part.link = None;
-        part.speed = rate * pivot as f64 / sum;
-        part.source_in = c.source_in + source / p.fps;
-        source += part.speed * (right - left) as f64;
-        parts.push(part)
-    }
-    let mut tail = c.clone();
-    window(&mut tail, pivot, 0, p.fps)?;
-    tail.link = None;
-    tail.id = format!(
-        "ramp_{}_{}",
-        t.id.chars().take(40).collect::<String>(),
-        c.start + pivot
-    );
-    parts.push(tail);
-    t.clips.splice(i..=i, parts);
-    if let Some(link) = &c.link {
-        for t in &mut p.tracks {
-            for a in &mut t.clips {
-                if a.link.as_ref() == Some(link) {
-                    if t.locked {
-                        return Err("Unlock linked audio".into());
-                    }
-                    a.link = None
-                }
-            }
-        }
-    }
-    Ok(format!("Eight speed sections return to 1x at {:.2}s. Sound stays at original speed. The source in and out points are unchanged.",(c.start+pivot)as f64/p.fps))
+    use mortar_engine::curves::Key;
+    let pivot = pivot.min(c.duration - 2);
+    let keys = vec![
+        Key::auto(0, (1. - strength * 0.75).max(0.1)),
+        Key::auto(pivot * 2 / 3, (1. - strength * 0.6).max(0.1)),
+        Key::auto(pivot, 1. + strength * 2.),
+        Key::auto(c.duration - 1, 1.),
+    ];
+    t.clips[i].curves.insert("speed".into(), keys);
+    Ok(format!(
+        "Continuous speed ramp peaks at {:.2}s. The source in and out points stay fixed.",
+        (c.start + pivot) as f64 / p.fps
+    ))
 }
 pub fn direct(
     p: Project,
@@ -566,4 +547,222 @@ pub fn direct(
         )
     };
     Ok(json!({"summary":summary,"project":result,"passes":passes,"brief":brief(&result,"",0)}))
+}
+
+pub fn assemble(
+    mut p: Project,
+    ids: &[String],
+    prompt: &str,
+    strength: f64,
+    stride: usize,
+) -> Result<Value, String> {
+    use mortar_engine::{curves::Key, frame_ticks};
+    let q = prompt.to_lowercase();
+    let grid = grid(&p, ids);
+    let beat = q.contains("beat") || q.contains("chorus") || q.contains("drop");
+    if beat && grid.len() < 2 {
+        return Err("Add a track with at least two detected beats".into());
+    }
+    let index = p.shot_index.as_ref().ok_or("Index the video first")?;
+    let mut items = vec![];
+    let close = q.contains("close-up") || q.contains("close up");
+    let fast = q.contains("movement") || q.contains("high motion") || q.contains("fast");
+    let mut templates = std::collections::BTreeMap::new();
+    let have_selection = clips(&p).any(|c| {
+        ids.contains(&c.id)
+            && c.asset_id
+                .as_ref()
+                .is_some_and(|id| index.get(id).is_some())
+    });
+    for t in p.tracks.iter().filter(|t| t.kind == "visual" && !t.muted) {
+        for c in &t.clips {
+            if c.disabled || have_selection && !ids.contains(&c.id) {
+                continue;
+            }
+            let Some(id) = &c.asset_id else { continue };
+            let Some(shots) = index[id].as_array() else {
+                continue;
+            };
+            for v in shots {
+                let energetic = v["energy"].as_f64().unwrap_or(0.) > 0.10;
+                let tight = v["framing"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains("close");
+                if (close || fast) && !(close && tight || fast && energetic) {
+                    continue;
+                }
+                let start =
+                    mortar_engine::seconds(v["start"].as_i64().ok_or("Invalid shot start")?)
+                        .max(c.source_in);
+                let end = mortar_engine::seconds(v["end"].as_i64().ok_or("Invalid shot end")?)
+                    .min(c.source_in + c.duration as f64 * c.speed / p.fps);
+                let n = ((end - start) * p.fps + 0.00001).floor() as i64;
+                if n < 2 {
+                    continue;
+                }
+                let mut item = v.clone();
+                item["available"] = json!(n);
+                item["source"] = json!(start);
+                item["clip"] = json!(c.id);
+                items.push(item);
+                templates.insert(c.id.clone(), c.clone());
+            }
+        }
+    }
+    if items.is_empty() {
+        return Err("Place matching footage on an enabled video track first".into());
+    }
+    shots::order(&mut items);
+    let mut cursor = 0;
+    if q.contains("chorus") {
+        if let Some(m) = p
+            .markers
+            .iter()
+            .find(|m| m.label.to_lowercase().contains("chorus"))
+        {
+            cursor = grid
+                .iter()
+                .copied()
+                .min_by_key(|g| (g - m.frame).abs())
+                .unwrap_or(0);
+        } else if let Some(music) = song(&p, ids).and_then(|id| clips(&p).find(|c| c.id == id)) {
+            let span = grid.len().min(8);
+            cursor = grid
+                .windows(span)
+                .max_by_key(|w| {
+                    w.iter()
+                        .map(|f| {
+                            (energy(&p, music, *f - music.start, false).unwrap_or(0.) * 1000.)
+                                as i64
+                        })
+                        .sum::<i64>()
+                })
+                .map_or(0, |w| w[0]);
+        }
+    }
+    let mut layer = Track {
+        id: format!("assembly_{}", p.tracks.len()),
+        kind: "visual".into(),
+        muted: false,
+        solo: false,
+        locked: false,
+        clips: vec![],
+    };
+    let start = cursor;
+    let mut joins = vec![];
+    for item in items {
+        let source = item["source"].as_f64().unwrap();
+        let available = item["available"].as_i64().unwrap();
+        let len = if beat {
+            let Some(next) = grid
+                .iter()
+                .copied()
+                .filter(|b| *b > cursor)
+                .nth(stride.clamp(1, 8) - 1)
+            else {
+                break;
+            };
+            if next - cursor > available || next - cursor < 3 {
+                continue;
+            }
+            next - cursor
+        } else {
+            available
+        };
+        let mut c = templates[item["clip"].as_str().unwrap()].clone();
+        c.id = format!("take_{}_{}", p.tracks.len(), layer.clips.len());
+        c.start = cursor;
+        c.duration = len;
+        c.speed = 1.;
+        c.source_in = source;
+        c.link = None;
+        c.reverse = false;
+        c.keys.clear();
+        c.motion.clear();
+        c.beats.clear();
+        c.markers.clear();
+        c.curves.clear();
+        c.fade_in = 0;
+        c.fade_out = 0;
+        if q.contains("ramp") && len > 4 {
+            let k = strength.clamp(0., 1.);
+            c.curves.insert(
+                "speed".into(),
+                vec![
+                    Key::auto(0, 1. - k * 0.4),
+                    Key::auto(len / 2, 1. - k * 0.3),
+                    Key::auto(len - 1, 1. + k * 1.5),
+                ],
+            );
+        }
+        if q.contains("moody") {
+            c.look = "cool".into();
+            c.intensity = 0.65;
+            c.exposure = -0.35;
+            c.contrast = 1.12
+        }
+        if let Some(prev) = layer.clips.last() {
+            let duration = (len.min(prev.duration) / 3).min(8);
+            if duration >= 2 {
+                joins.push(Transition {
+                    id: format!("join_{}", c.id),
+                    left: prev.id.clone(),
+                    right: c.id.clone(),
+                    duration,
+                    kind: if item["incoming"] == "static" {
+                        "fade"
+                    } else {
+                        "whip"
+                    }
+                    .into(),
+                })
+            }
+        }
+        cursor += len;
+        layer.clips.push(c);
+    }
+    let n = layer.clips.len();
+    if n == 0 {
+        return Err("No selected shot fits the beat interval. Try a shorter interval.".into());
+    }
+    if layer
+        .clips
+        .windows(2)
+        .any(|v| v[0].start + v[0].duration != v[1].start || beat && !grid.contains(&v[1].start))
+    {
+        return Err("Assembly failed continuity check".into());
+    }
+    p.transitions.extend(joins);
+    p.tracks.push(layer);
+    let issues = lint(&p, &grid);
+    for (_, why, id) in &issues {
+        if why == "Peak above 0 dB" {
+            for t in &mut p.tracks {
+                if !t.locked && t.kind == "audio" {
+                    for c in &mut t.clips {
+                        if &c.id == id {
+                            c.gain_db = c.gain_db.min(-1.)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    p.validate()?;
+    let report = lint(&p, &grid);
+    let note = if q.contains("chorus")
+        && !p
+            .markers
+            .iter()
+            .any(|m| m.label.to_lowercase().contains("chorus"))
+    {
+        " Used the strongest measured beat window as a chorus estimate."
+    } else {
+        ""
+    };
+    Ok(
+        json!({"project":p,"summary":format!("{} shots on a new video track from {:.2}s, no internal gaps. {} sequence review flags.{}",n,start as f64*frame_ticks(p.fps)as f64/mortar_engine::TPS as f64,report.len(),note),"passes":2,"issues":report}),
+    )
 }

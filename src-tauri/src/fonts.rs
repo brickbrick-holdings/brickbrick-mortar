@@ -246,6 +246,19 @@ pub async fn raster(
     let dir = st.root.join("title-cache");
     fs::create_dir_all(&dir).map_err(msg)?;
     let dest = dir.join(format!("{key}.png"));
+    if !dest.is_file() && !st.legacy() {
+        let image = glyphs(
+            &st.root,
+            &id,
+            &text,
+            &color,
+            size as f32,
+            width,
+            height,
+            style,
+        )?;
+        image.save(&dest).map_err(msg)?;
+    }
     if !dest.is_file() {
         let wd = tempfile::tempdir_in(&dir).map_err(msg)?;
         fs::copy(resolve(&st.root, &id)?, wd.path().join("font.ttf")).map_err(msg)?;
@@ -358,4 +371,107 @@ pub async fn font_file(st: State<'_, Studio>, app: AppHandle, id: String) -> R<P
         .map_err(msg)??;
     app.asset_protocol_scope().allow_file(&path).map_err(msg)?;
     Ok(path)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn glyphs(
+    root: &Path,
+    id: &str,
+    text: &str,
+    color: &str,
+    px: f32,
+    w: u32,
+    h: u32,
+    style: &crate::model::TitleStyle,
+) -> R<image::RgbaImage> {
+    use image::{Pixel, Rgba, RgbaImage};
+    let font = fontdue::Font::from_bytes(
+        fs::read(resolve(root, id)?).map_err(msg)?,
+        Default::default(),
+    )
+    .map_err(msg)?;
+    let paint = |s: &str, a: u8| -> R<Rgba<u8>> {
+        if !crate::model::color(s) {
+            return Err("Invalid text color".into());
+        }
+        let b = hex::decode(&s[1..]).map_err(msg)?;
+        Ok(Rgba([b[0], b[1], b[2], a]))
+    };
+    let fg = paint(color, 255)?;
+    let px = px.clamp(1., 1024.);
+    let mut layout = fontdue::layout::Layout::new(fontdue::layout::CoordinateSystem::PositiveYDown);
+    layout.reset(&fontdue::layout::LayoutSettings {
+        max_width: Some(w as f32),
+        max_height: Some(h as f32),
+        horizontal_align: fontdue::layout::HorizontalAlign::Center,
+        vertical_align: fontdue::layout::VerticalAlign::Middle,
+        ..Default::default()
+    });
+    layout.append(&[&font], &fontdue::layout::TextStyle::new(text, px, 0));
+    let mut im = RgbaImage::new(w, h);
+    let (mut l, mut t, mut r, mut b) = (w as i32, h as i32, 0i32, 0i32);
+    let mut mask = image::GrayImage::new(w, h);
+    for g in layout.glyphs() {
+        if g.width * g.height == 0 {
+            continue;
+        }
+        let (m, v) = font.rasterize_config(g.key);
+        let (x, y) = (g.x as i32, g.y as i32);
+        l = l.min(x);
+        t = t.min(y);
+        r = r.max(x + m.width as i32);
+        b = b.max(y + m.height as i32);
+        for (i, &a) in v.iter().enumerate() {
+            if let Some(p) = mask.get_pixel_mut_checked(
+                (x + (i % m.width) as i32) as u32,
+                (y + (i / m.width) as i32) as u32,
+            ) {
+                p[0] = p[0].max(a)
+            }
+        }
+    }
+    let ratio = h as f64 / 1080.;
+    if let Some(bg) = &style.background {
+        let bg = paint(bg, (style.alpha * 255.) as u8)?;
+        let pad = (ratio * style.padding) as i32;
+        let rad = ((ratio * style.radius) as i32)
+            .min((r - l) / 2 + pad)
+            .min((b - t) / 2 + pad)
+            .max(0);
+        for y in (t - pad).max(0)..(b + pad).min(h as i32) {
+            for x in (l - pad).max(0)..(r + pad).min(w as i32) {
+                let dx = (l - pad + rad - x).max(x - r - pad + rad).max(0);
+                let dy = (t - pad + rad - y).max(y - b - pad + rad).max(0);
+                if dx * dx + dy * dy <= rad * rad {
+                    im.put_pixel(x as u32, y as u32, bg)
+                }
+            }
+        }
+    }
+    if let Some(stroke) = &style.outline {
+        let mut stroke = paint(stroke, 255)?;
+        let radius = (ratio * style.stroke).round() as i32;
+        if radius > 0 {
+            for (x, y, p) in mask.enumerate_pixels().filter(|(_, _, p)| p[0] > 0) {
+                stroke[3] = p[0];
+                for j in -radius..=radius {
+                    for i in -radius..=radius {
+                        if i * i + j * j <= radius * radius {
+                            if let Some(dst) = im
+                                .get_pixel_mut_checked((x as i32 + i) as u32, (y as i32 + j) as u32)
+                            {
+                                dst.blend(&stroke)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (dst, alpha) in im.pixels_mut().zip(mask.pixels()) {
+        let mut ink = fg;
+        ink[3] = alpha[0];
+        dst.blend(&ink)
+    }
+    Ok(im)
 }

@@ -1,6 +1,6 @@
 {
   "productName": "Mortar",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "identifier": "org.brickbrick.mortar",
   "build": {
     "frontendDist": "../apps/web/dist",
@@ -33,8 +33,8 @@
     "publisher": "BrickBrick",
     "category": "Video",
     "linux": {
-      "deb": { "depends": ["ffmpeg"] },
-      "rpm": { "depends": ["ffmpeg"] }
+      "deb": { "depends": ["libgstreamer-plugins-base1.0-0","gstreamer1.0-plugins-good"] },
+      "rpm": { "depends": ["gstreamer1-plugins-base","gstreamer1-plugins-good"] }
     },
     "icon": ["icons/icon.ico", "icons/32x32.png"]
   }

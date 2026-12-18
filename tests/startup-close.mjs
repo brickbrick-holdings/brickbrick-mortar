@@ -13,7 +13,7 @@ import { spawn, execFileSync } from "node:child_process";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
-const exe = resolve("release/v0.7.0/Mortar-0.7.0-windows-x64.exe");
+const exe = resolve("release/v0.8.0/Mortar-0.8.0-windows-x64.exe");
 const ps = (script) =>
   execFileSync(
     "powershell.exe",
@@ -37,6 +37,7 @@ for (const mode of manual
     ]) {
   if (process.argv.includes("--guarded") && !mode.endsWith("-quit")) continue;
   const root = await mkdtemp(join(tmpdir(), "mortar-close-"));
+  await writeFile(join(root,"legacy.enabled"),"1");
   const pidFile = join(root, "probe.pid");
   let proxy;
   const port = await new Promise((resolve) => {

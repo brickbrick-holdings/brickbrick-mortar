@@ -3,6 +3,7 @@ import type { Asset } from "./model";
 import { proTrim } from "./session";
 import { FontPicker } from "./FontPicker";
 import { useState } from "react";
+import { Graph, Wheels } from "./Controls";
 import { locate, transformAt, setTransform, type Clip } from "./model";
 import { retime, expand, linkClips } from "./edits";
 import { edit, error, ipc, ui, useProject, useUI } from "./session";
@@ -295,6 +296,13 @@ export function Inspector() {
           </>
         ) : active === "Speed" ? (
           <>
+            <Graph
+              key={"speed" + c.id}
+              c={c}
+              frame={relative}
+              speed
+              write={field}
+            />
             <label>
               Speed multiplier
               <input
@@ -409,6 +417,7 @@ export function Inspector() {
                 Apply camera shake
               </button>
             )}
+            <Wheels c={c} write={field} />
             {range("Exposure (EV)", "exposure", -3, 3, 0.05)}
             {range("Contrast", "contrast", 0, 3, 0.01)}
             {range("Saturation", "saturation", 0, 3, 0.01)}
@@ -518,6 +527,7 @@ export function Inspector() {
                 </label>
               );
             })}
+            <Graph key={c.id} c={c} frame={relative} write={field} />
             {range("Opacity", "opacity", 0, 1, 0.01)}
             {fades}
             <label>

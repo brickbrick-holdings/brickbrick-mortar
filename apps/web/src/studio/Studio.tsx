@@ -1,3 +1,5 @@
+import { Source } from "./Source";
+import { webm } from "./webm";
 import { historyStep } from "./session";
 import { proTrim } from "./session";
 import { locate as trimTarget } from "./model";
@@ -110,6 +112,8 @@ function TimelineSplitter() {
   );
 }
 function Library() {
+  const append = useRef<number | undefined>(undefined);
+  useEffect(() => () => clearTimeout(append.current), []);
   const p = useProject((s) => s.project),
     s = useUI(),
     [query, Q] = useState(""),
@@ -202,26 +206,38 @@ function Library() {
                     onPointerDown={(e) => libraryPointer(e, a.id, "")}
                     onDragStart={(e) => e.preventDefault()}
                     title={"Append " + a.name}
-                    onClick={() =>
-                      edit((d) => {
-                        const t = d.tracks.find(
-                          (t) =>
-                            t.kind ===
-                            (a.kind === "audio" ? "audio" : "visual"),
-                        )!;
-                        const c = insert(
-                          d,
-                          a,
-                          Math.max(
-                            0,
-                            ...t.clips.map((c) => c.start + c.duration),
-                          ),
-                          t.id,
-                        );
-                        ui({ selected: c.id });
-                        seek(c.start);
-                      })
-                    }
+                    onDoubleClick={() => {
+                      clearTimeout(append.current);
+                      ui({ source: a.id, playing: false });
+                    }}
+                    onClick={(e) => {
+                      if (e.detail > 1) {
+                        clearTimeout(append.current);
+                        return;
+                      }
+                      append.current = window.setTimeout(
+                        () =>
+                          edit((d) => {
+                            const t = d.tracks.find(
+                              (t) =>
+                                t.kind ===
+                                (a.kind === "audio" ? "audio" : "visual"),
+                            )!;
+                            const c = insert(
+                              d,
+                              a,
+                              Math.max(
+                                0,
+                                ...t.clips.map((c) => c.start + c.duration),
+                              ),
+                              t.id,
+                            );
+                            ui({ selected: c.id });
+                            seek(c.start);
+                          }),
+                        260,
+                      );
+                    }}
                   >
                     <span>
                       {a.kind === "audio" ? (
@@ -369,6 +385,31 @@ function Export({ close, p }: { close: () => void; p: Project }) {
         format,
       });
       if (!path) return;
+      if (!useUI.getState().legacy) {
+        if (useUI.getState().renderPct >= 0)
+          throw Error("An export is already running");
+        await flush();
+        const stop = await window.__TAURI__.event.listen<number>(
+          "render-progress",
+          (e) => ui({ renderPct: e.payload }),
+        );
+        ui({ renderPct: 0 });
+        close();
+        void ipc("export_project", {
+          project: playable(out),
+          path,
+          height: size,
+          captions: cap,
+          normalize,
+        })
+          .then(() => ui({ status: "Exported " + path }))
+          .catch((e) => ui({ status: String(e) }))
+          .finally(() => {
+            stop();
+            ui({ renderPct: -1 });
+          });
+        return;
+      }
       P(0);
       ui({ busy: "Exporting sequence…", playing: false });
       await flush();
@@ -469,7 +510,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
           Format
           <select value={format} onChange={(e) => F(e.target.value)}>
             <option value="mp4">MP4 / H.264</option>
-            <option value="webm">WebM / VP9</option>
+            <option value="webm">{useUI.getState().legacy?"WebM / VP9":"WebM / VP8 + Opus"}</option>
           </select>
         </label>
         <label className="check">
@@ -515,12 +556,20 @@ export default function Studio() {
     [theme, H] = useState(localStorage.getItem("mortar-theme") || "dark"),
     started = useRef(false);
   useEffect(() => {
+    const webmListener = window.__TAURI__.event.listen<
+      [number, number, number]
+    >("webm-start", (e) => {
+      void webm(e.payload);
+    });
     const listener = (e: Event) => {
       Selection((e as CustomEvent).detail);
       M("export");
     };
     window.addEventListener("export-selection", listener);
-    return () => window.removeEventListener("export-selection", listener);
+    return () => {
+      window.removeEventListener("export-selection", listener);
+      void webmListener.then((f) => f());
+    };
   }, []);
   useEffect(() => {
     if (!started.current) {
@@ -694,6 +743,14 @@ export default function Studio() {
         </div>
         <i />
         <UpdateBanner />
+        {s.renderPct >= 0 && (
+          <button
+            aria-label="Cancel export"
+            onClick={() => void ipc("cancel_export")}
+          >
+            Export {Math.floor(s.renderPct * 100)}% · Cancel
+          </button>
+        )}
         <ProjectButton name={p.name} open={() => M("sequence")} />
         <div className="spacer" />
         <button
@@ -708,6 +765,7 @@ export default function Studio() {
         <button
           className="primary"
           onClick={() => {
+            if (useUI.getState().renderPct >= 0) return;
             Selection(null);
             M("export");
           }}
@@ -718,7 +776,11 @@ export default function Studio() {
       </header>
       <div className="upper3">
         <Library />
-        <Monitor />
+        {s.source && p.assets.some((a) => a.id === s.source) ? (
+          <Source key={s.source} a={p.assets.find((a) => a.id === s.source)!} />
+        ) : (
+          <Monitor />
+        )}
         <Assistant settings={() => M("keys")} />
       </div>
       <TimelineSplitter />

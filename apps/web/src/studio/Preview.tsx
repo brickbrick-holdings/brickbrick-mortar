@@ -1,0 +1,202 @@
+import { useEffect, useRef } from "react";
+import { sample, type Project, type Clip } from "./model";
+import { playable } from "./edits";
+import { ipc, useUI } from "./session";
+
+const cache = new Map<string, { frame: number; image: ImageBitmap }>();
+let bytes = 0;
+const limit = 128 * 1024 * 1024;
+const digests = new WeakMap<Clip, string>();
+function hash(c: Clip) {
+  let id = digests.get(c);
+  if (id) return id;
+  const data = JSON.stringify(c);
+  let a = 2166136261,
+    b = 65599;
+  for (let i = 0; i < data.length; i++) {
+    a = Math.imul(a ^ data.charCodeAt(i), 16777619);
+    b = Math.imul(b ^ data.charCodeAt(i), 65599);
+  }
+  id = (a >>> 0).toString(36) + "." + (b >>> 0).toString(36);
+  digests.set(c, id);
+  return id;
+}
+function key(p: Project, f: number) {
+  const parts = [p.fps, p.aspect, p.width, p.height, f].join("/");
+  return (
+    parts +
+    "/" +
+    p.tracks
+      .flatMap((t) =>
+        t.kind === "visual" && !t.muted
+          ? t.clips.flatMap((c) => {
+              const s = sample(p, c, f);
+              if (!s) return [];
+              return [hash(c) + ":" + s.effect + ":" + s.mix + ":" + s.local];
+            })
+          : [],
+      )
+      .join("/")
+  );
+}
+export function presenter(
+  surface: HTMLCanvasElement,
+  screen: CanvasRenderingContext2D,
+  fail: (reason: string) => void,
+  refresh: () => void,
+) {
+  let alive = true,
+    pending = false,
+    last = "",
+    current: Project | undefined;
+  void ipc<string>("graphics_driver")
+    .then((name) => (surface.dataset.gpu = name))
+    .catch(() => {});
+  const show = (image: ImageBitmap, k: string) => {
+    if (k === last) return;
+    screen.drawImage(image, 0, 0, surface.width, surface.height);
+    surface.dataset.presented = String(
+      Number(surface.dataset.presented || 0) + 1,
+    );
+    last = k;
+  };
+  return {
+    close() {
+      alive = false;
+    },
+    draw(p: Project, f: number) {
+      current = p;
+      const k = key(p, f),
+        cached = cache.get(k);
+      if (cached) {
+        cache.delete(k);
+        cache.set(k, cached);
+        show(cached.image, k);
+        return;
+      }
+      if (pending) return;
+      const tracks = p.tracks
+        .filter((t) => t.kind === "visual" && !t.muted)
+        .map((t) => ({ ...t, clips: t.clips.filter((c) => sample(p, c, f)) }));
+      const width = surface.width,
+        height = surface.height;
+      pending = true;
+      void ipc<ArrayBuffer>("preview_frame", {
+        project: {
+          ...p,
+          assets: [],
+          markers: [],
+          editDna: undefined,
+          shotIndex: undefined,
+          tracks,
+        },
+        frame: f,
+        width,
+        height,
+      })
+        .then(async (data) => {
+          const bitmap = await createImageBitmap(
+            new ImageData(new Uint8ClampedArray(data), width, height),
+          );
+          if (!alive) {
+            bitmap.close();
+            return;
+          }
+          bytes += width * height * 4;
+          cache.set(k, { frame: f, image: bitmap });
+          while (bytes > limit && cache.size > 1) {
+            const [id, item] = cache.entries().next().value!;
+            bytes -= item.image.width * item.image.height * 4;
+            item.image.close();
+            cache.delete(id);
+          }
+          if (
+            current === p &&
+            (useUI.getState().playing || useUI.getState().frame === f)
+          ) {
+            show(bitmap, k);
+          }
+          window.dispatchEvent(new Event("mortar-cache"));
+        })
+        .catch((e) => {
+          if (alive) fail(String(e));
+        })
+        .finally(() => {
+          pending = false;
+          if (alive && !useUI.getState().playing) refresh();
+        });
+    },
+  };
+}
+export function CacheLine({
+  project,
+  ppf,
+  width,
+}: {
+  project: Project;
+  ppf: number;
+  width: number;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const p = playable(project),
+      el = ref.current!,
+      ctx = el.getContext("2d")!;
+    const size = Math.min(16384, Math.ceil(width)),
+      step = (ppf * size) / width;
+    el.width = size;
+    let raf = 0;
+    const paint = () => {
+      raf = 0;
+      ctx.clearRect(0, 0, size, 3);
+      const clips = p.tracks.flatMap((t) =>
+        t.kind === "visual" && !t.muted
+          ? t.clips.filter((c) => !c.disabled)
+          : [],
+      );
+      for (const heavy of [false, true]) {
+        ctx.fillStyle = heavy ? "#d25440" : "#d3a649";
+        for (const c of clips)
+          if (
+            !!(
+              c.look ||
+              c.wheels ||
+              c.curves ||
+              c.adjustment ||
+              c.text ||
+              c.motion?.length
+            ) === heavy
+          )
+            ctx.fillRect(c.start * step, 0, c.duration * step, 3);
+      }
+      ctx.fillStyle = "#56a87a";
+      for (const [k, v] of cache)
+        if (key(p, v.frame) === k)
+          ctx.fillRect(v.frame * step, 0, Math.max(1, step + 0.4), 3);
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(paint);
+    };
+    paint();
+    window.addEventListener("mortar-cache", schedule);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("mortar-cache", schedule);
+    };
+  }, [project, width, ppf]);
+  return (
+    <canvas
+      height="3"
+      aria-label="Green cached, yellow real time, red effect"
+      ref={ref}
+      style={{
+        position: "absolute",
+        left: 0,
+        top: 0,
+        width,
+        height: 3,
+        pointerEvents: "none",
+      }}
+    />
+  );
+}

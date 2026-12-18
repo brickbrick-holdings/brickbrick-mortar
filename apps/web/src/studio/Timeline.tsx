@@ -1,3 +1,4 @@
+import { CacheLine } from "./Preview";
 import { historyStep } from "./session";
 import { items, moveSelection, expand, removeClips } from "./edits";
 import { selectedIds } from "./session";
@@ -1192,6 +1193,7 @@ export function Timeline() {
                   );
               }}
             >
+              <CacheLine project={p} ppf={ppf} width={width} />
               {Array.from({ length: Math.ceil(total / interval) }, (_, i) => (
                 <span key={i} style={{ left: i * interval * ppf }}>
                   {time(i * interval, p.fps).slice(0, 5)}

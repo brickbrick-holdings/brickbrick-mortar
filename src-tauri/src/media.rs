@@ -55,12 +55,25 @@ pub fn executable(name: &str) -> R<PathBuf> {
         .ok_or_else(|| format!("Install {name} and retry"))
 }
 impl Studio {
+    pub fn legacy(&self) -> bool {
+        self.root.join("legacy.enabled").is_file()
+    }
+    fn require_legacy(&self) -> R<()> {
+        if self.legacy() {
+            Ok(())
+        } else {
+            Err("This format needs the optional FFmpeg compatibility mode in Settings.".into())
+        }
+    }
+
     #[cfg(not(windows))]
     pub async fn tools(&self) -> R<(PathBuf, PathBuf)> {
+        self.require_legacy()?;
         Ok((executable("ffmpeg")?, executable("ffprobe")?))
     }
     #[cfg(windows)]
     pub async fn tools(&self) -> R<(PathBuf, PathBuf)> {
+        self.require_legacy()?;
         let _lock = self.install.lock().await;
         let cache = self.root.join("tools/ffmpeg-9.1");
         let pair = |dir: &Path| (dir.join("ffmpeg.exe"), dir.join("ffprobe.exe"));
@@ -247,7 +260,6 @@ pub async fn ingest_legacy(st: &Studio, path: &Path, old: &str) -> R<Asset> {
     ingest_as(st, path, id).await
 }
 async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
-    let (ff, probe) = st.tools().await?;
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -265,6 +277,83 @@ async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
     let temp = tempfile::tempdir_in(&basedir).map_err(msg)?;
     let file = temp.path().join(format!("source.{ext}"));
     tokio::fs::copy(path, &file).await.map_err(msg)?;
+    if !st.legacy() {
+        let name = path
+            .file_name()
+            .ok_or("Missing file name")?
+            .to_string_lossy()
+            .into_owned();
+        let dest = st.dir(&id)?;
+        return tokio::task::spawn_blocking(move || {
+            let info = mortar_codecs::inspect(&file)?;
+            let kind = if info.still {
+                "image"
+            } else if info.width > 0 {
+                "video"
+            } else {
+                "audio"
+            };
+            if info.width > 0 {
+                let mut source = mortar_codecs::Reader::open(&file)?;
+                let im = image::imageops::thumbnail(
+                    source.at(0.)?,
+                    480,
+                    ((270f64 * info.height as f64 * 16. / 9. / info.width as f64).round() as u32)
+                        .clamp(1, 1080),
+                );
+                image::DynamicImage::ImageRgba8(im)
+                    .to_rgb8()
+                    .save(temp.path().join("thumb.jpg"))
+                    .map_err(msg)?;
+            }
+            let (mut peaks, mut rms) = (vec![], vec![]);
+            if info.audio {
+                let bin = (info.seconds * 48000. / 16384.).ceil().max(480.) as usize;
+                let (mut n, mut peak, mut sum) = (0, 0f32, 0f64);
+                mortar_codecs::decode_pcm(&file, 0., info.seconds, |_, samples| {
+                    for pair in samples.chunks_exact(2) {
+                        let v = pair[0].abs().max(pair[1].abs());
+                        peak = peak.max(v);
+                        sum += (v * v) as f64;
+                        n += 1;
+                        if n == bin {
+                            peaks.push(peak);
+                            rms.push((sum / n as f64).sqrt() as f32);
+                            n = 0;
+                            sum = 0.;
+                            peak = 0.;
+                        }
+                    }
+                    Ok(())
+                })?;
+                if n > 0 {
+                    peaks.push(peak);
+                    rms.push((sum / n as f64).sqrt() as f32)
+                }
+            }
+            let a = Asset {
+                id,
+                name,
+                kind: kind.into(),
+                duration_sec: info.seconds,
+                width: info.width,
+                height: info.height,
+                has_audio: info.audio,
+                peaks,
+                rms,
+            };
+            std::fs::write(
+                temp.path().join("asset.json"),
+                serde_json::to_vec(&a).map_err(msg)?,
+            )
+            .map_err(msg)?;
+            std::fs::rename(temp.path(), dest).map_err(msg)?;
+            Ok(a)
+        })
+        .await
+        .map_err(msg)?;
+    }
+    let (ff, probe) = st.tools().await?;
     let file_s = file.to_str().ok_or("Invalid path")?;
     let meta: Value = serde_json::from_slice(
         &output(

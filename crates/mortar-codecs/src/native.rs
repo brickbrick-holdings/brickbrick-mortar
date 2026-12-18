@@ -1,0 +1,93 @@
+use std::path::Path;
+pub type Result<T> = std::result::Result<T, String>;
+#[derive(Clone, Debug, Default)]
+pub struct Info {
+    pub seconds: f64,
+    pub width: u32,
+    pub height: u32,
+    pub audio: bool,
+    pub still: bool,
+}
+pub fn inspect(path: &Path) -> Result<Info> {
+    if matches!(
+        path.extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "bmp"
+    ) {
+        let (width, height) = image::image_dimensions(path).map_err(|e| e.to_string())?;
+        if width as u64 * height as u64 > 64_000_000 {
+            return Err("Image exceeds 64 megapixels".into());
+        }
+        return Ok(Info {
+            width,
+            height,
+            still: true,
+            ..Info::default()
+        });
+    }
+    platform::inspect(path)
+}
+pub struct Reader {
+    data: Option<platform::Reader>,
+    still: Option<image::RgbaImage>,
+}
+impl Reader {
+    pub fn surface(path: &Path) -> Result<Self> {
+        #[cfg(windows)]
+        if !inspect(path)?.still {
+            if let Ok(r) = platform::Reader::format(path, true) {
+                return Ok(Self {
+                    data: Some(r),
+                    still: None,
+                });
+            }
+        }
+        Self::open(path)
+    }
+    pub fn is_yuv(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.data.as_ref().is_some_and(|r| r.yuv)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+    pub fn open(path: &Path) -> Result<Self> {
+        let info = inspect(path)?;
+        if info.still {
+            return Ok(Self {
+                data: None,
+                still: Some(image::open(path).map_err(|e| e.to_string())?.into_rgba8()),
+            });
+        }
+        Ok(Self {
+            data: Some(platform::Reader::open(path)?),
+            still: None,
+        })
+    }
+    pub fn at(&mut self, seconds: f64) -> Result<&image::RgbaImage> {
+        if !seconds.is_finite() || seconds < 0. {
+            return Err("Invalid seek time".into());
+        }
+        if let Some(s) = &self.still {
+            return Ok(s);
+        }
+        self.data.as_mut().ok_or("No video stream")?.at(seconds)
+    }
+}
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
+#[cfg(not(windows))]
+#[path = "system.rs"]
+mod platform;
+#[cfg(not(windows))]
+pub use crate::software::Writer;
+#[cfg(windows)]
+pub use platform::Writer;
+pub use platform::{decode_pcm, pcm};

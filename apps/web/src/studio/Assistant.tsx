@@ -7,7 +7,7 @@ import { ArrowUp, Mic, ScanEye, X } from "lucide-react";
 import { z } from "zod";
 import { produce } from "immer";
 import { time, erase, locate, split, title, uid, type Project } from "./model";
-import { edit, ipc, useUI, useProject } from "./session";
+import { edit, ipc, ui, useUI, useProject } from "./session";
 import { analyze, applyAutomation, type Automation } from "./rhythm";
 const rhythmOp = z.object({
   op: z.enum([
@@ -46,6 +46,7 @@ const providerModels: Record<string, string> = {
   local: "local-model",
 };
 export function Keys({ close }: { close: () => void }) {
+  const [legacy, setLegacy] = useState(useUI.getState().legacy);
   const [s, S] = useState<Settings>(),
     [keys, K] = useState<Record<string, string>>({}),
     [err, E] = useState(""),
@@ -78,6 +79,8 @@ export function Keys({ close }: { close: () => void }) {
       const data = await ipc<Settings>("set_settings", {
         settings: { ...s, keys },
       });
+      await ipc("legacy_media", { enabled: legacy });
+      ui({ legacy });
       S(data);
       K({});
       N("Saved");
@@ -102,6 +105,16 @@ export function Keys({ close }: { close: () => void }) {
         </button>
       </header>
       <UpdateCheck />
+      <label
+        style={{ display: "flex", gap: 8, padding: 10, alignItems: "center" }}
+      >
+        <input
+          type="checkbox"
+          checked={legacy}
+          onChange={(e) => setLegacy(e.target.checked)}
+        />
+        Use legacy FFmpeg for media (optional download on Windows)
+      </label>
       {s && (
         <form
           onChange={() => {
@@ -386,6 +399,16 @@ type Op =
   | Automation
   | { op: "director"; label: string; project: Project };
 const recipes = [
+  [
+    "match",
+    "Smart match-cut ordering",
+    "Order shots by their incoming and outgoing motion.",
+  ],
+  [
+    "assemble",
+    "Find high movement shots",
+    "Build a new track using local motion scores.",
+  ],
   ["hype", "TikTok", "Punch in on kicks, alternate flashes and whip pans."],
   [
     "anime",
@@ -420,6 +443,9 @@ const recipes = [
   ],
 ] as const;
 function recipeFor(text: string) {
+  if (/match.?cut|motion.flow/i.test(text)) return "match";
+  if (/find.*(shots?|movement|close.?ups?)|assemble|rough.?cut/i.test(text))
+    return "assemble";
   if (/(?:speed|velocity).?ramp/i.test(text)) return "ramp";
   if (/fix (?:the )?(?:peaks|clipping)/i.test(text)) return "repair";
   if (/critique|pacing|check my edit|off.beat|dead air|review my/i.test(text))
@@ -518,6 +544,10 @@ export function Assistant({ settings }: { settings: () => void }) {
     [recording, V] = useState(false);
   const [strength, Strength] = useState(1),
     [step, Step] = useState(1);
+  useEffect(() => {
+    Strength(Number(p.editDna?.impact ?? 1));
+    Step(Number(p.editDna?.beatStep ?? 1));
+  }, [p.projectId]);
   const [download, Download] = useState<{
     name: string;
     received: number;
@@ -533,8 +563,8 @@ export function Assistant({ settings }: { settings: () => void }) {
   }, [entries, err, busy, review]);
   async function send(raw = message, vision = false) {
     if (busy || !raw.trim()) return;
-    const base = useProject.getState().project,
-      id = voiceAt.current?.id ?? s.selected,
+    let base = useProject.getState().project;
+    const id = voiceAt.current?.id ?? s.selected,
       frame = voiceAt.current?.frame ?? s.frame,
       found = locate(base, id);
     voiceAt.current = null;
@@ -546,6 +576,43 @@ export function Assistant({ settings }: { settings: () => void }) {
         summary = "";
       const recipe = recipeFor(raw);
       if (recipe && !vision) {
+        if (recipe === "match" || recipe === "assemble") {
+          const semantic = /close.?up|framing|subject|lighting/i.test(raw);
+          const ids = new Set(
+            base.tracks
+              .filter((t) => t.kind === "visual" && !t.muted)
+              .flatMap((t) => t.clips.map((c) => c.assetId)),
+          );
+          for (const a of base.assets.filter(
+            (a) => ids.has(a.id) && a.kind === "video",
+          )) {
+            const existing = base.shotIndex?.[a.id];
+            if (
+              existing?.length &&
+              (!semantic || existing.every((v) => v.framing))
+            )
+              continue;
+            B(
+              (semantic ? "Indexing with Gemini · " : "Indexing locally · ") +
+                a.name,
+            );
+            const shots = await ipc<import("./model").Shot[]>("index_shots", {
+              id: a.id,
+              fps: base.fps,
+              semantic,
+              existing,
+            });
+            if (useProject.getState().project !== base)
+              throw Error(
+                "Timeline changed while indexing. Retry with the current cut.",
+              );
+            edit((d) => {
+              d.shotIndex ??= {};
+              d.shotIndex[a.id] = shots;
+            });
+            base = useProject.getState().project;
+          }
+        }
         B("Measuring audio and checking cuts...");
         const stride = Number(
           raw.match(/every (\d+)(?:nd|th|rd)? beat/i)?.[1] || step,
@@ -556,6 +623,7 @@ export function Assistant({ settings }: { settings: () => void }) {
             project: base,
             ids: selectedIds(),
             recipe,
+            prompt: raw,
             strength,
             stride: Math.max(1, stride),
             half: stride === 0.5 || /half.beat/i.test(raw),
@@ -856,7 +924,11 @@ export function Assistant({ settings }: { settings: () => void }) {
       </header>
       <div className="thread3" ref={log}>
         <details className="director-tools">
-          <summary>Director · Local recipes</summary>
+          <summary>Director · Shot tools and recipes</summary>
+          <small>
+            Motion indexing stays local. Requests for close-ups, framing,
+            subjects or lighting send contact sheets to your Gemini provider.
+          </small>
           <label>
             Impact {strength.toFixed(1)}
             <input
@@ -947,13 +1019,19 @@ export function Assistant({ settings }: { settings: () => void }) {
                         return;
                       }
                       if (
-                        edit((d) =>
+                        edit((d) => {
                           apply(
                             d,
                             entry.ops.filter((_, j) => entry.included[j]),
                             entry.scope,
-                          ),
-                        )
+                          );
+                          d.editDna = {
+                            ...d.editDna,
+                            accepted: Number(d.editDna?.accepted || 0) + 1,
+                            impact: strength,
+                            beatStep: step,
+                          };
+                        })
                       )
                         L((v) =>
                           v.map((e, n) =>
@@ -971,13 +1049,19 @@ export function Assistant({ settings }: { settings: () => void }) {
                     Keep selected
                   </button>
                   <button
-                    onClick={() =>
+                    onClick={() => {
+                      edit((d) => {
+                        d.editDna = {
+                          ...d.editDna,
+                          rejected: Number(d.editDna?.rejected || 0) + 1,
+                        };
+                      });
                       L((v) =>
                         v.map((e, n) =>
                           n === i ? { ...e, state: "Reverted" } : e,
                         ),
-                      )
-                    }
+                      );
+                    }}
                   >
                     Revert
                   </button>

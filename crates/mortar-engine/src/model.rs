@@ -72,6 +72,10 @@ pub struct Clip {
     pub keys: Vec<Point>,
     #[serde(default)]
     pub motion: Vec<TransformKey>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub curves: std::collections::BTreeMap<String, Vec<crate::curves::Key>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheels: Option<[[f32; 3]; 3]>,
     #[serde(default)]
     pub beats: Vec<i64>,
     pub markers: Vec<Marker>,
@@ -168,6 +172,10 @@ pub struct Project {
     #[serde(default, rename = "proxyMode", skip_serializing_if = "Option::is_none")]
     pub proxy_mode: Option<String>,
     pub aspect: String,
+    #[serde(default, rename = "editDna", skip_serializing_if = "Option::is_none")]
+    pub edit_dna: Option<serde_json::Value>,
+    #[serde(default, rename = "shotIndex", skip_serializing_if = "Option::is_none")]
+    pub shot_index: Option<serde_json::Value>,
     pub assets: Vec<Asset>,
     pub tracks: Vec<Track>,
     pub markers: Vec<Marker>,
@@ -320,6 +328,9 @@ impl Project {
                         return Err("Invalid gain keyframe".into());
                     }
                     last = k.frame
+                }
+                if !crate::curves::valid(c) {
+                    return Err("Invalid animation curve".into());
                 }
                 if c.motion.windows(2).any(|w| w[1].frame <= w[0].frame)
                     || c.motion.iter().any(|k| {

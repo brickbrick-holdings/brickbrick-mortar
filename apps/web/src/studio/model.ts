@@ -1,3 +1,17 @@
+import { at as curveAt } from "./animation";
+export type Shot = {
+  start: number;
+  end: number;
+  energy: number;
+  incoming: string;
+  outgoing: string;
+  subject?: string;
+  action?: string;
+  framing?: string;
+  lighting?: string;
+  quality_score?: number;
+  motion_direction?: string;
+};
 export type Kind = "visual" | "audio";
 export type Asset = {
   id: string;
@@ -24,7 +38,17 @@ export type TransformKey = {
   scale: number;
   rotation: number;
 };
+export type CurveKey = {
+  frame: number;
+  value: number;
+  mode: string;
+  incoming?: [number, number] | null;
+  outgoing?: [number, number] | null;
+};
+export type Axis = "x" | "y" | "rotation" | "scale" | "opacity" | "speed";
 export type Clip = {
+  curves?: Partial<Record<Axis, CurveKey[]>>;
+  wheels?: number[][];
   id: string;
   name: string;
   assetId: string | null;
@@ -112,6 +136,8 @@ export type Join = {
   duration: number;
 };
 export type Project = {
+  editDna?: Record<string, string | number>;
+  shotIndex?: Record<string, Shot[]>;
   version: 3;
   schemaVersion: 4;
   projectId: string;
@@ -314,6 +340,12 @@ function linked(p: Project, id: string) {
   return group;
 }
 export function transformAt(c: Clip, frame: number): TransformKey {
+  const pose = baseTransform(c, frame);
+  for (const axis of ["x", "y", "scale", "rotation"] as const)
+    pose[axis] = curveAt(c.curves?.[axis] || [], frame, pose[axis])[0];
+  return pose;
+}
+function baseTransform(c: Clip, frame: number): TransformKey {
   const keys = c.motion || [];
   if (!keys.length)
     return { frame, x: c.x, y: c.y, scale: c.scale, rotation: 0 };
@@ -352,7 +384,24 @@ function sliceMotion(c: Clip, at: number, len: number) {
           : []),
       ]
     : [];
-  return { beats, motion };
+  const curves: Clip["curves"] = {};
+  for (const axis of Object.keys(c.curves || {}) as Axis[]) {
+    const k = c.curves![axis]!;
+    if (!k.length) continue;
+    const edge = (f: number) => ({
+      ...(k.filter((v) => v.frame <= f).at(-1) || k[0]),
+      frame: f - at,
+      value: curveAt(k, f)[0],
+    });
+    curves[axis] = [
+      edge(at),
+      ...k
+        .filter((v) => v.frame > at && v.frame < at + len - 1)
+        .map((v) => ({ ...v, frame: v.frame - at })),
+      ...(len > 1 ? [edge(at + len - 1)] : []),
+    ];
+  }
+  return { beats, motion, curves };
 }
 export function remapMotion(c: Clip, f: (n: number) => number, beatFrame = f) {
   c.motion = [

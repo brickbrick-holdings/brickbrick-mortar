@@ -1,0 +1,90 @@
+#[test]
+#[cfg(windows)]
+fn roundtrip() {
+    for ext in ["mp4"] {
+        let p = std::env::temp_dir().join(format!("mortar-{}-test.{ext}", std::process::id()));
+        let now = std::time::Instant::now();
+        let mut out = mortar_codecs::Writer::new(&p, 128, 96, 30.).unwrap();
+        for i in 0..30 {
+            out.frame(
+                &vec![i * 6; 128 * 96 * 3],
+                &(0..3200)
+                    .map(|n| 0.2 * ((n / 2) as f32 * 0.05).sin())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+        }
+        out.finish().unwrap();
+        println!("{} {:?}", p.display(), now.elapsed());
+        let probe = mortar_codecs::inspect(&p).unwrap();
+        assert_eq!((probe.width, probe.height), (128, 96));
+        assert!(probe.audio && (probe.seconds - 1.).abs() < 0.07);
+        let mut r = mortar_codecs::Reader::open(&p).unwrap();
+        for i in [0, 6, 27, 1] {
+            let shot = r.at(i as f64 / 30.).unwrap();
+            let x = shot.get_pixel(45, 50)[0] as i32;
+            assert!((x - i * 6).abs() < 12, "{ext} {i} {x}")
+        }
+        let samples = mortar_codecs::pcm(&p, 0., 1.).unwrap();
+        assert!(samples.len() > 92000 && samples.iter().any(|x| x.abs() > 0.05));
+        if std::env::var_os("MORTAR_KEEP_FIXTURES").is_none() {
+            std::fs::remove_file(&p).unwrap()
+        }
+    }
+}
+
+#[test]
+fn software() {
+    let p = std::env::temp_dir().join(format!("mortar-{}-software.mp4", std::process::id()));
+    let mut out = mortar_codecs::software::Writer::new(&p, 130, 98, 30.).unwrap();
+    let now = std::time::Instant::now();
+    for i in 0..30 {
+        let mut rgb = vec![0; 130 * 98 * 3];
+        for y in 0..98 {
+            for x in 0..130 {
+                rgb[3 * (y * 130 + x)..][..3].copy_from_slice(&[
+                    if x < 20 + i * 3 { 220 } else { 40 },
+                    y as u8,
+                    12,
+                ]);
+            }
+        }
+        out.frame(
+            &rgb,
+            &(0..3200)
+                .map(|n| {
+                    0.20 * (((i * 1600 + n / 2) as f32) * std::f32::consts::TAU * 440. / 48000.)
+                        .sin()
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    }
+    out.finish().unwrap();
+    println!("{} {:?}", p.display(), now.elapsed());
+    #[cfg(windows)]
+    {
+        let mut r = mortar_codecs::Reader::open(&p).unwrap();
+        for i in [1, 22, 6] {
+            let shot = r.at(i as f64 / 30.).unwrap();
+            assert_eq!(shot.dimensions(), (130, 98));
+            let x = shot.get_pixel(46, 48)[0] as i32;
+            assert!((x - if i >= 9 { 220 } else { 40 }).abs() < 18, "{i} {x}");
+            assert!(shot.get_pixel(0, 3)[1] < 13);
+        }
+        let a = mortar_codecs::pcm(&p, 0., 1.).unwrap();
+        let rms = (a.iter().map(|x| x * x).sum::<f32>() / (a.len() as f32)).sqrt();
+        let crossings = a
+            .chunks_exact(2)
+            .map(|p| p[0])
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|p| p[0] < 0. && p[1] >= 0.)
+            .count();
+        println!("rms {rms} crossings {crossings}");
+        assert!(a.len() > 92000 && (0.11..0.17).contains(&rms) && (415..465).contains(&crossings));
+    }
+    if std::env::var_os("MORTAR_KEEP_FIXTURES").is_none() {
+        std::fs::remove_file(&p).unwrap()
+    }
+}

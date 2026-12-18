@@ -152,3 +152,85 @@ pub fn write_cube(root: &Path, id: &str, path: PathBuf) -> R<()> {
     }
     out.flush().map_err(msg)
 }
+
+fn sample(grid: &Grid, rgb: [f32; 3]) -> [f32; 3] {
+    let n = grid.size;
+    let v: [f32; 3] = std::array::from_fn(|i| {
+        ((rgb[i] - grid.min[i]) / (grid.max[i] - grid.min[i])).clamp(0., 1.) * (n - 1) as f32
+    });
+    let lo = v.map(|x| x as usize);
+    let hi = lo.map(|x| (x + 1).min(n - 1));
+    let mut result = [0.; 3];
+    for k in 0..8 {
+        let mut weight = 1.;
+        let mut index = 0;
+        for i in (0..3).rev() {
+            let f = v[i].fract();
+            let high = k & (1 << i) != 0;
+            weight *= if high { f } else { 1. - f };
+            index = index * n + if high { hi[i] } else { lo[i] };
+        }
+        for (out, s) in result.iter_mut().zip(grid.values[index]) {
+            *out += weight * s
+        }
+    }
+    result
+}
+pub fn grade(root: &Path, c: &crate::model::Clip) -> R<Vec<f32>> {
+    let lut = if c.look.is_empty() {
+        None
+    } else {
+        Some(load(root, &c.look)?)
+    };
+    let mut result = Vec::with_capacity(17 * 17 * 17 * 3);
+    let wheels = c.wheels.unwrap_or_default();
+    for i in 0..17usize.pow(3) {
+        let mut rgb = [i % 17, i / 17 % 17, i / 289].map(|x| {
+            (x as f32 / 16. * (2f32).powf(c.exposure as f32) - 0.5) * c.contrast as f32 + 0.5
+        });
+        let l = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+        for v in &mut rgb {
+            *v = l + (*v - l) * c.saturation as f32
+        }
+        let temp = c.temperature as f32;
+        rgb[0] += temp * 0.15;
+        rgb[2] -= temp * 0.15;
+        let t = l.clamp(0., 1.);
+        for ([x, y, b], wt) in wheels
+            .into_iter()
+            .zip([(1. - t).powi(2), 2. * t * (1. - t), t * t])
+        {
+            for (p, k) in rgb
+                .iter_mut()
+                .zip([x, -0.5 * x - 0.866 * y, -0.5 * x + 0.866 * y])
+            {
+                *p += wt * (0.32 * k + b * 0.5)
+            }
+        }
+        if let Some(g) = &lut {
+            let mapped = sample(g, rgb);
+            for (v, t) in rgb.iter_mut().zip(mapped) {
+                *v += (t - *v) * c.intensity as f32
+            }
+        }
+        result.extend(rgb.map(|x| x.clamp(0., 1.)));
+    }
+    Ok(result)
+}
+#[tauri::command]
+pub async fn export_grade(st: State<'_, Studio>, clip: crate::model::Clip) -> R<bool> {
+    let Some(path) = rfd::AsyncFileDialog::new()
+        .set_file_name("Mortar grade.cube")
+        .add_filter("3D LUT", &["cube"])
+        .save_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    let mut data = "LUT_3D_SIZE 17\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n".to_string();
+    for p in grade(&st.root, &clip)?.chunks_exact(3) {
+        data += &format!("{} {} {}\n", p[0], p[1], p[2]);
+    }
+    crate::media::atomic(path.path(), data.as_bytes())?;
+    Ok(true)
+}

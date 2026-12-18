@@ -1,6 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod assistant;
 #[tauri::command]
+fn legacy_media(st: State<Studio>, enabled: Option<bool>) -> R<bool> {
+    let p = st.root.join("legacy.enabled");
+    if let Some(on) = enabled {
+        if on {
+            atomic(&p, b"1")?
+        } else if p.is_file() {
+            std::fs::remove_file(p).map_err(msg)?
+        }
+    }
+    Ok(st.legacy())
+}
+
+#[tauri::command]
 fn engine_commands() -> Value {
     mortar_engine::registry()
 }
@@ -57,10 +70,20 @@ async fn director(
     strength: f64,
     stride: usize,
     half: bool,
+    prompt: Option<String>,
 ) -> R<Value> {
     project.validate()?;
     measure(&st, &mut project, &ids).await?;
     tokio::task::spawn_blocking(move || {
+        if recipe == "assemble" || recipe == "match" {
+            return mortar_context::assemble(
+                project,
+                &ids,
+                prompt.as_deref().unwrap_or("match"),
+                strength,
+                stride,
+            );
+        }
         mortar_context::direct(project, &ids, &recipe, strength, stride, half)
     })
     .await
@@ -80,16 +103,32 @@ async fn master_audio(
     let dir = tempfile::tempdir_in(&st.root).map_err(msg)?;
     let file = dir.path().join("voice.wav");
     let dest = dir.path().join("Voice master.wav");
-    let r = media::cmd(&st.tools().await?.0)
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(st.source(&id)?)
-        .args(["-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_f32le"])
-        .arg(&file)
-        .tracked_output()
+    if !st.legacy() {
+        let input = st.source(&id)?;
+        let out = file.clone();
+        tokio::task::spawn_blocking(move || {
+            mortar_codecs::float_wave(
+                &input,
+                &out,
+                0.,
+                mortar_codecs::inspect(&input)?.seconds,
+                false,
+            )
+        })
         .await
-        .map_err(msg)?;
-    if !r.status.success() {
-        return Err("Could not decode audio".into());
+        .map_err(msg)??;
+    } else {
+        let r = media::cmd(&st.tools().await?.0)
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(st.source(&id)?)
+            .args(["-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_f32le"])
+            .arg(&file)
+            .tracked_output()
+            .await
+            .map_err(msg)?;
+        if !r.status.success() {
+            return Err("Could not decode audio".into());
+        }
     }
     let target = dest.clone();
     let lufs = tokio::task::spawn_blocking(move || {
@@ -106,11 +145,13 @@ mod lifecycle;
 mod looks;
 mod media;
 mod model;
+mod native;
 mod projects;
 mod render;
 mod rhythm;
 mod speech;
 mod updates;
+mod webm;
 use media::{args, atomic, msg, output, Studio, R};
 use model::{Asset, Project};
 use serde_json::{json, Value};
@@ -197,7 +238,7 @@ async fn media_paths(st: State<'_, Studio>, app: AppHandle, id: String) -> R<Val
         .map_err(msg)?;
     let original = st.source(&id)?;
     let proxy = match a.kind.as_str() {
-        "audio" => dir.join("proxy.m4a"),
+        "audio" if dir.join("proxy.m4a").is_file() => dir.join("proxy.m4a"),
         "video" if dir.join("scrub.mp4").is_file() => dir.join("scrub.mp4"),
         "video" if dir.join("proxy.mp4").is_file() => dir.join("proxy.mp4"),
         _ => st.source(&id)?,
@@ -214,11 +255,14 @@ async fn media_paths(st: State<'_, Studio>, app: AppHandle, id: String) -> R<Val
         app.asset_protocol_scope().allow_file(&thumb).map_err(msg)?
     }
     Ok(
-        json!({"proxy":proxy,"original":original,"ready":dir.join("scrub.mp4").is_file(),"thumb":if thumb.exists(){Some(thumb)}else{None}}),
+        json!({"proxy":proxy,"original":original,"ready":!st.legacy()||dir.join("scrub.mp4").is_file(),"thumb":if thumb.exists(){Some(thumb)}else{None}}),
     )
 }
 #[tauri::command]
 async fn prepare_scrub(st: State<'_, Studio>, app: AppHandle, id: String) -> R<PathBuf> {
+    if !st.legacy() {
+        return st.source(&id);
+    }
     static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let _slot = SLOT.acquire().await.map_err(msg)?;
     let dir = st.dir(&id)?;
@@ -277,6 +321,20 @@ async fn waveform_peaks(st: State<'_, Studio>, id: String) -> R<Value> {
     Ok(json!({"peaks":a.peaks,"rms":a.rms}))
 }
 async fn frame(st: &Studio, id: &str, at: f64) -> R<Vec<u8>> {
+    if !st.legacy() {
+        let path = st.source(id)?;
+        return tokio::task::spawn_blocking(move || {
+            use mortar_codecs::Encoder;
+            let mut r = mortar_codecs::Reader::open(&path)?;
+            let im = image::DynamicImage::ImageRgba8(r.at(at.max(0.))?.clone())
+                .thumbnail(640, 360)
+                .to_rgb8();
+            mortar_codecs::Jpeg(90).encode(&im, im.width() as u16, im.height() as u16)
+        })
+        .await
+        .map_err(msg)?;
+    }
+
     let ff = st.tools().await?.0;
     output(
         &ff,
@@ -306,6 +364,20 @@ async fn extract_frame(st: State<'_, Studio>, id: String, at: f64) -> R<tauri::i
 }
 #[tauri::command]
 async fn probe_media(st: State<'_, Studio>, id: String) -> R<Value> {
+    if !st.legacy() {
+        let file = st.source(&id)?;
+        let i = tokio::task::spawn_blocking(move || mortar_codecs::inspect(&file))
+            .await
+            .map_err(msg)??;
+        let mut streams = vec![];
+        if i.width > 0 {
+            streams.push(json!({"codec_type":"video","width":i.width,"height":i.height}))
+        }
+        if i.audio {
+            streams.push(json!({"codec_type":"audio"}))
+        }
+        return Ok(json!({"format":{"duration":i.seconds.to_string()},"streams":streams}));
+    }
     let probe = st.tools().await?.1;
     serde_json::from_slice(
         &output(
@@ -354,6 +426,23 @@ async fn export_project(
         .render
         .try_lock()
         .map_err(|_| "An export is already running")?;
+    if !st.legacy() {
+        native::STOP.store(false, std::sync::atomic::Ordering::Release);
+        return tokio::task::spawn_blocking(move || {
+            let st = app.state::<Studio>();
+            native::export(
+                &st,
+                &app,
+                std::sync::Arc::new(project),
+                path,
+                height,
+                captions,
+                normalize,
+            )
+        })
+        .await
+        .map_err(msg)?;
+    }
     render::render(&st, &project, &path, height, captions, normalize, |n| {
         let _ = app.emit("render-progress", n);
     })
@@ -461,33 +550,60 @@ async fn transcribe_clip(
     if local_only.unwrap_or(false) {
         s.speech_byok = false;
     }
-    let ff = st.tools().await?.0;
     let source = st.source(&id)?;
     let mut words = vec![];
     let mut offset = 0.;
     while offset < duration {
-        let bytes = output(
-            &ff,
-            &args(&[
-                "-v",
-                "error",
-                "-ss",
-                &(start + offset).to_string(),
-                "-i",
-                source.to_str().ok_or("Invalid path")?,
-                "-t",
-                &(duration - offset).min(240.).to_string(),
-                "-vn",
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-f",
-                "wav",
-                "pipe:1",
-            ]),
-        )
-        .await?;
+        let bytes = if st.legacy() {
+            output(
+                &st.tools().await?.0,
+                &args(&[
+                    "-v",
+                    "error",
+                    "-ss",
+                    &(start + offset).to_string(),
+                    "-i",
+                    source.to_str().ok_or("Invalid path")?,
+                    "-t",
+                    &(duration - offset).min(240.).to_string(),
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "-f",
+                    "wav",
+                    "pipe:1",
+                ]),
+            )
+            .await?
+        } else {
+            {
+                let file = source.clone();
+                tokio::task::spawn_blocking(move || {
+                    let samples =
+                        mortar_codecs::pcm(&file, start + offset, (duration - offset).min(240.))?;
+                    let mut data = Vec::with_capacity(samples.len() / 3 + 44);
+                    let len = (samples.len() / 6 * 2) as u32;
+                    data.extend(b"RIFF");
+                    data.extend((36 + len).to_le_bytes());
+                    data.extend(b"WAVEfmt ");
+                    for n in [16u32, 65537, 16000, 32000, 16 << 16 | 2] {
+                        data.extend(n.to_le_bytes())
+                    }
+                    data.extend(b"data");
+                    data.extend(len.to_le_bytes());
+                    for block in samples.chunks_exact(6) {
+                        data.extend(
+                            ((block.iter().sum::<f32>() / 6. * 32767.) as i16).to_le_bytes(),
+                        )
+                    }
+                    R::Ok(data)
+                })
+                .await
+                .map_err(msg)??
+            }
+        };
         for w in transcribe(&st, &app, &s, bytes)
             .await?
             .as_array()
@@ -674,6 +790,14 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            legacy_media,
+            native::preview_frame,
+            native::graphics_driver,
+            native::index_shots,
+            native::cancel_export,
+            webm::webm_pull,
+            webm::webm_packets,
+            looks::export_grade,
             master_audio,
             timeline_command,
             engine_commands,

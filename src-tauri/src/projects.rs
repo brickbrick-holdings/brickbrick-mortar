@@ -265,6 +265,27 @@ pub async fn reverse_media(
         return Err("Invalid reverse range".into());
     }
     let dir = st.dir(&id)?;
+    if audio && !st.legacy() {
+        let dst = dir.join(format!(
+            "reverse-{:x}-{:x}.wav",
+            start.to_bits(),
+            duration.to_bits()
+        ));
+        if !dst.exists() {
+            let input = st.source(&id)?;
+            let output = dst.clone();
+            tokio::task::spawn_blocking(move || {
+                let temp = tempfile::NamedTempFile::new_in(dir).map_err(msg)?;
+                mortar_codecs::float_wave(&input, temp.path(), start, duration, true)?;
+                temp.persist(output).map_err(msg)?;
+                R::Ok(())
+            })
+            .await
+            .map_err(msg)??;
+        }
+        app.asset_protocol_scope().allow_file(&dst).map_err(msg)?;
+        return Ok(dst);
+    }
     let dst = dir.join(format!(
         "reverse-{:x}-{:x}-{}.{}",
         start.to_bits(),

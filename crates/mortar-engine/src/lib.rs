@@ -1,3 +1,4 @@
+pub mod curves;
 pub mod model;
 use model::*;
 use serde_json::{json, Value};
