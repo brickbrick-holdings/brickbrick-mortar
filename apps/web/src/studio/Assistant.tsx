@@ -1,3 +1,4 @@
+import { historyStep } from "./session";
 import { selectedIds } from "./session";
 import { UpdateCheck } from "./Updates";
 import { recordPCM } from "./microphone";
@@ -401,6 +402,11 @@ const recipes = [
     "Cinematic",
     "Longer shots with gentle dissolves and slow pushes.",
   ],
+  [
+    "ramp",
+    "Speed ramp",
+    "Ease into a beat on one selected video. Keep the sound at 1x.",
+  ],
   ["sync", "Sync to beat", "Straight cuts without effects."],
   [
     "review",
@@ -414,6 +420,7 @@ const recipes = [
   ],
 ] as const;
 function recipeFor(text: string) {
+  if (/(?:speed|velocity).?ramp/i.test(text)) return "ramp";
   if (/fix (?:the )?(?:peaks|clipping)/i.test(text)) return "repair";
   if (/critique|pacing|check my edit|off.beat|dead air|review my/i.test(text))
     return "review";
@@ -979,7 +986,7 @@ export function Assistant({ settings }: { settings: () => void }) {
             {entry.state === "Applied" && entry.applied === p && (
               <button
                 onClick={() => {
-                  useProject.temporal.getState().undo();
+                  historyStep("undo");
                   L((v) =>
                     v.map((e, n) => (i === n ? { ...e, state: "Undone" } : e)),
                   );

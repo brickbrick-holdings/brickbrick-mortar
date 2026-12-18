@@ -3,5 +3,6 @@ name="mortar-context"
 version="0.7.0"
 edition="2021"
 [dependencies]
+mortar-render={path="../mortar-render"}
 mortar-engine={path="../mortar-engine"}
 serde_json="1"

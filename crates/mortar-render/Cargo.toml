@@ -1,0 +1,10 @@
+[package]
+name="mortar-render"
+version="0.7.0"
+edition="2021"
+[dependencies]
+wgpu={version="0.20",optional=true}
+bytemuck={version="1",optional=true}
+pollster={version="0.3",optional=true}
+[features]
+gpu=["dep:wgpu","dep:bytemuck","dep:pollster"]

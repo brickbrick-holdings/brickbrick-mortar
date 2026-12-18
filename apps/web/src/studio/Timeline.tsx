@@ -1,3 +1,4 @@
+import { historyStep } from "./session";
 import { items, moveSelection, expand, removeClips } from "./edits";
 import { selectedIds } from "./session";
 import { useEffect, useRef, useState } from "react";
@@ -1119,14 +1120,14 @@ export function Timeline() {
         <button
           title="Undo"
           disabled={!pastStates.length}
-          onClick={() => useProject.temporal.getState().undo()}
+          onClick={() => historyStep("undo")}
         >
           <Undo2 />
         </button>
         <button
           title="Redo"
           disabled={!futureStates.length}
-          onClick={() => useProject.temporal.getState().redo()}
+          onClick={() => historyStep("redo")}
         >
           <Redo2 />
         </button>

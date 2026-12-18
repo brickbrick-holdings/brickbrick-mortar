@@ -1,3 +1,4 @@
+import { historyStep } from "./session";
 import { proTrim } from "./session";
 import { locate as trimTarget } from "./model";
 import { Projects, ProjectButton, rateList } from "./Projects";
@@ -609,8 +610,7 @@ export default function Studio() {
       }
       if ((e.metaKey || e.ctrlKey) && key === "z") {
         e.preventDefault();
-        const h = useProject.temporal.getState();
-        e.shiftKey ? h.redo() : h.undo();
+        historyStep(e.shiftKey ? "redo" : "undo");
         return;
       }
       if (!e.altKey && clipShortcut(e)) return;

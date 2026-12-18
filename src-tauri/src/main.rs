@@ -9,6 +9,20 @@ fn execute_edit(project: Project, id: String, args: Value) -> R<Value> {
     let mut session = mortar_engine::Session::new(project)?;
     Ok(json!(session.execute(&id, args)?))
 }
+#[derive(Default)]
+struct Editor(std::sync::Mutex<Option<mortar_engine::Session>>);
+#[tauri::command]
+async fn timeline_command(state: State<'_, Editor>, id: String, args: Value) -> R<()> {
+    let mut guard = state.0.lock().map_err(msg)?;
+    if id == "timeline.open" {
+        let project = serde_json::from_value(args["project"].clone()).map_err(msg)?;
+        *guard = Some(mortar_engine::Session::new(project)?);
+    } else {
+        let session = guard.as_mut().ok_or("Open a project first")?;
+        session.execute(&id, args)?;
+    }
+    Ok(())
+}
 async fn measure(st: &Studio, p: &mut Project, ids: &[String]) -> R<()> {
     let Some(song) = mortar_context::song(p, ids) else {
         return Ok(());
@@ -53,6 +67,39 @@ async fn director(
     .map_err(msg)?
 }
 
+#[tauri::command]
+async fn master_audio(
+    st: State<'_, Studio>,
+    id: String,
+    hz: f64,
+    q: f64,
+    gain: f64,
+    threshold: f64,
+) -> R<Value> {
+    use crate::lifecycle::MediaChild;
+    let dir = tempfile::tempdir_in(&st.root).map_err(msg)?;
+    let file = dir.path().join("voice.wav");
+    let dest = dir.path().join("Voice master.wav");
+    let r = media::cmd(&st.tools().await?.0)
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(st.source(&id)?)
+        .args(["-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_f32le"])
+        .arg(&file)
+        .tracked_output()
+        .await
+        .map_err(msg)?;
+    if !r.status.success() {
+        return Err("Could not decode audio".into());
+    }
+    let target = dest.clone();
+    let lufs = tokio::task::spawn_blocking(move || {
+        mortar_codecs::dsp::master(&file, &target, hz, q, gain, threshold)
+    })
+    .await
+    .map_err(msg)??;
+    let asset = media::ingest(&st, &dest).await?;
+    Ok(json!({"asset":asset,"lufs":lufs}))
+}
 mod cloud;
 mod fonts;
 mod lifecycle;
@@ -617,6 +664,7 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or(app.path().app_local_data_dir()?);
             std::fs::create_dir_all(root.join("assets"))?;
+            app.manage(Editor::default());
             app.manage(Studio {
                 root,
                 install: Mutex::new(()),
@@ -626,6 +674,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            master_audio,
+            timeline_command,
             engine_commands,
             execute_edit,
             director,

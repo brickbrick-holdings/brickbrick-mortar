@@ -34,6 +34,18 @@ fn rpc(req: &Value, s: &mut Option<Session>) -> Result<Value, String> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<_> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
+        Some("movie") if a.len() == 6 => {
+            let mut out = std::fs::File::create_new(&a[5])?;
+            let n = mortar_codecs::movie::encode(
+                io::stdin().lock(),
+                &mut out,
+                a[2].parse()?,
+                a[3].parse()?,
+                a[4].parse()?,
+                mortar_codecs::Jpeg(92),
+            )?;
+            println!("{n} frames");
+        }
         Some("commands") => println!("{}", registry()),
         Some("exec") => {
             let mut s = Session::new(serde_json::from_reader(io::stdin().lock())?)?;

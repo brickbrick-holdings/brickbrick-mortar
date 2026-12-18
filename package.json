@@ -13,7 +13,7 @@
     "package:win": "pnpm build && node scripts/package-win.mjs",
     "start": "pnpm build && cargo run --locked --release --manifest-path src-tauri/Cargo.toml",
     "dev": "pnpm start",
-    "test": "tsx --test tests/*.test.ts && cargo test --locked --release --manifest-path src-tauri/Cargo.toml",
+    "test": "tsx --test tests/*.test.ts && cargo test --locked --release --manifest-path crates/Cargo.toml && cargo test --locked --release --manifest-path src-tauri/Cargo.toml",
     "test:e2e": "node scripts/smoke-desktop.mjs"
   },
   "devDependencies": {

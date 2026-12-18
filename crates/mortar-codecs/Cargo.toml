@@ -1,0 +1,8 @@
+[package]
+name="mortar-codecs"
+version="0.7.0"
+edition="2021"
+[dependencies]
+ebur128="0.1"
+hound="3"
+jpeg-encoder="0.6"

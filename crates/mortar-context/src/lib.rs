@@ -34,13 +34,8 @@ fn grid(p: &Project, ids: &[String]) -> Vec<i64> {
     let Some(id) = song(p, ids) else {
         return vec![];
     };
-    clips(p)
-        .find(|c| c.id == id)
-        .unwrap()
-        .beats
-        .iter()
-        .map(|b| b + clips(p).find(|c| c.id == id).unwrap().start)
-        .collect()
+    let c = clips(p).find(|c| c.id == id).unwrap();
+    c.beats.iter().map(|b| b + c.start).collect()
 }
 pub fn brief(p: &Project, selected: &str, frame: i64) -> Value {
     let mut near = clips(p).collect::<Vec<_>>();
@@ -188,6 +183,98 @@ fn impact(c: &mut Clip, recipe: &str, strength: f64, dir: f64) {
     }
     c.motion.sort_by_key(|k| k.frame);
 }
+// Sample a cubic speed envelope into contiguous, independently retimeable sections.
+// The integral is normalized so the source out point and sequence length never move.
+fn ramp(p: &mut Project, ids: &[String], beats: &[i64], strength: f64) -> Result<String, String> {
+    let (t, i) = p
+        .tracks
+        .iter_mut()
+        .filter(|t| t.kind == "visual" && !t.muted && !t.locked)
+        .find_map(|t| {
+            let i = t
+                .clips
+                .iter()
+                .position(|c| ids.contains(&c.id) && c.asset_id.is_some() && !c.disabled)?;
+            Some((t, i))
+        })
+        .ok_or("Select one video shot for a speed ramp")?;
+    let c = t.clips[i].clone();
+    if c.duration < 24
+        || c.speed != 1.
+        || c.reverse
+        || c.fade_in + c.fade_out != 0
+        || p.transitions
+            .iter()
+            .any(|r| r.left == c.id || r.right == c.id)
+        || !p
+            .assets
+            .iter()
+            .any(|a| Some(&a.id) == c.asset_id.as_ref() && a.kind == "video")
+    {
+        return Err(
+            "Use a forward 1x video shot of 24 frames or longer without fades or transitions"
+                .into(),
+        );
+    }
+    let pivot = beats
+        .iter()
+        .map(|f| f - c.start)
+        .filter(|f| *f >= 24 && *f < c.duration)
+        .min_by_key(|f| (*f - c.duration * 3 / 4).abs())
+        .unwrap_or(c.duration * 4 / 5);
+    let mut spans = vec![];
+    let mut sum = 0.;
+    for i in 0..8 {
+        let left = pivot * i / 8;
+        let right = pivot * (i + 1) / 8;
+        let u = i as f64 / 7.;
+        let rate =
+            1. + strength.clamp(0., 1.) * (mortar_render::bezier([0.4, 0.4, 0.8, 2.5], u).0 - 1.);
+        sum += rate * (right - left) as f64;
+        spans.push((left, right, rate))
+    }
+    let mut source = 0.;
+    let mut parts = vec![];
+    for (index, (left, right, rate)) in spans.into_iter().enumerate() {
+        let mut part = c.clone();
+        window(&mut part, left, right - c.duration, p.fps)?;
+        if index > 0 {
+            part.id = format!(
+                "ramp_{}_{}",
+                t.id.chars().take(40).collect::<String>(),
+                c.start + left
+            )
+        }
+        part.link = None;
+        part.speed = rate * pivot as f64 / sum;
+        part.source_in = c.source_in + source / p.fps;
+        source += part.speed * (right - left) as f64;
+        parts.push(part)
+    }
+    let mut tail = c.clone();
+    window(&mut tail, pivot, 0, p.fps)?;
+    tail.link = None;
+    tail.id = format!(
+        "ramp_{}_{}",
+        t.id.chars().take(40).collect::<String>(),
+        c.start + pivot
+    );
+    parts.push(tail);
+    t.clips.splice(i..=i, parts);
+    if let Some(link) = &c.link {
+        for t in &mut p.tracks {
+            for a in &mut t.clips {
+                if a.link.as_ref() == Some(link) {
+                    if t.locked {
+                        return Err("Unlock linked audio".into());
+                    }
+                    a.link = None
+                }
+            }
+        }
+    }
+    Ok(format!("Eight speed sections return to 1x at {:.2}s. Sound stays at original speed. The source in and out points are unchanged.",(c.start+pivot)as f64/p.fps))
+}
 pub fn direct(
     p: Project,
     ids: &[String],
@@ -208,6 +295,11 @@ pub fn direct(
         beats.dedup()
     }
     let mut next = (*session.project).clone();
+    if recipe == "ramp" {
+        let summary = ramp(&mut next, ids, &beats, strength)?;
+        let result = session.execute("timeline.replace", json!({"project":next}))?;
+        return Ok(json!({"project":result,"summary":summary,"passes":1}));
+    }
     let before = lint(&next, &beats);
     let mut count = 0;
     let mut fixes = 0;
@@ -277,11 +369,25 @@ pub fn direct(
         let mut serial = 0;
         let mut changed = 0;
         let mut active = false;
+        let mut picks = 0;
+        let mut unlinked = std::collections::HashSet::new();
+        let mut stamped = vec![];
         for t in &mut next.tracks {
             if t.kind != "visual" || t.muted || t.locked || active && !explicit {
                 continue;
             }
             let mut result = vec![];
+            let pool = t
+                .clips
+                .iter()
+                .filter(|c| {
+                    !c.disabled
+                        && c.asset_id.is_some()
+                        && (!explicit || ids.contains(&c.id))
+                        && c.markers.is_empty()
+                        && c.motion.is_empty()
+                })
+                .collect::<Vec<_>>();
             for c in &t.clips {
                 if c.disabled || c.asset_id.is_none() || explicit && !ids.contains(&c.id) {
                     result.push(c.clone());
@@ -315,8 +421,36 @@ pub fn direct(
                 edges.push(end);
                 let mut previous = None;
                 for (i, w) in edges.windows(2).enumerate() {
-                    let mut part = c.clone();
-                    window(&mut part, w[0] - c.start, w[1] - end, next.fps)?;
+                    let size = w[1] - w[0];
+                    let swap = matches!(recipe, "hype" | "anime")
+                        && pool.len() > 1
+                        && i % 2 == 1
+                        && c.markers.is_empty()
+                        && c.motion.is_empty();
+                    let source = if swap {
+                        pool.iter()
+                            .cycle()
+                            .skip(serial % pool.len())
+                            .take(pool.len())
+                            .find(|s| s.asset_id != c.asset_id && s.duration >= size)
+                            .copied()
+                            .unwrap_or(c)
+                    } else {
+                        c
+                    };
+                    let mut part = source.clone();
+                    let offset = if source.id == c.id {
+                        w[0] - c.start
+                    } else {
+                        picks += 1;
+                        (source.duration - size) / 2
+                    };
+                    window(&mut part, offset, offset + size - source.duration, next.fps)?;
+                    part.start = w[0];
+                    if i > 0 && stamped.len() < 10 {
+                        stamped.push(format!("{:.2}s", w[0] as f64 / next.fps))
+                    }
+
                     if i > 0 {
                         serial += 1;
                         part.id = format!("cut_{}_{}", w[0], serial);
@@ -327,6 +461,9 @@ pub fn direct(
                         part.fade_out = 0
                     }
                     if edges.len() > 2 {
+                        if let Some(link) = &c.link {
+                            unlinked.insert(link.clone());
+                        }
                         part.link = None
                     }
                     if recipe != "sync" {
@@ -362,14 +499,27 @@ pub fn direct(
             }
             t.clips = result;
         }
+        for t in &mut next.tracks {
+            for c in &mut t.clips {
+                if c.link.as_ref().is_some_and(|l| unlinked.contains(l)) {
+                    if t.locked {
+                        return Err("Unlock linked sound before cutting".into());
+                    }
+                    c.link = None
+                }
+            }
+        }
         if !active {
             return Err("Select unlocked video or image clips".into());
         }
         if count == 0 && changed == 0 {
             return Err("No beats inside the selected clips".into());
         }
+        if !stamped.is_empty() {
+            notes.push(format!("Cuts at {}.", stamped.join(", ")))
+        }
         notes.push(format!(
-            "{changed} motion passes. Source audio stays in place. Split visuals are unlinked."
+            "{picks} alternate angles, {changed} motion passes. Source audio stays in place. Split visuals are unlinked."
         ));
     }
     let mut passes = 0;

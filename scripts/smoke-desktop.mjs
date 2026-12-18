@@ -107,7 +107,11 @@ try {
     { timeout: 180000 },
   );
   await expect(page.locator(".asset3")).toHaveCount(4);
-  if (process.argv.includes("--studio6")) {
+  if (process.argv.includes("--studio7")) {
+    await import("../tests/studio7-native.mjs").then((m) =>
+      m.check({ root, ff, probe, invoke, page }),
+    );
+  } else if (process.argv.includes("--studio6")) {
     await import("../tests/studio6-native.mjs").then((m) =>
       m.check({ root, ff, probe, invoke, page, pid: child.pid }),
     );

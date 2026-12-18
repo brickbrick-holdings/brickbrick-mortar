@@ -266,7 +266,7 @@ mod tests {
             signature: String::new(),
         };
         m.signature = STANDARD.encode(
-            k.sign(format!("mortar-windows-x64\n0.6.1\n25\n{}\n", m.sha256).as_bytes())
+            k.sign(format!("mortar-windows-{ARCH}\n0.6.1\n25\n{}\n", m.sha256).as_bytes())
                 .as_ref(),
         );
         assert_eq!(verify(&m, k.public_key().as_ref()).unwrap().patch, 1);

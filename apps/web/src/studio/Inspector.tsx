@@ -1,3 +1,5 @@
+import { paths } from "./session";
+import type { Asset } from "./model";
 import { proTrim } from "./session";
 import { FontPicker } from "./FontPicker";
 import { useState } from "react";
@@ -5,6 +7,7 @@ import { locate, transformAt, setTransform, type Clip } from "./model";
 import { retime, expand, linkClips } from "./edits";
 import { edit, error, ipc, ui, useProject, useUI } from "./session";
 export function Inspector() {
+  const [eq, Eq] = useState({ hz: 2700, q: 1, gain: 2, threshold: -18 });
   const [mode, Mode] = useState("roll"),
     [edge, Edge] = useState<"in" | "out">("out"),
     [amount, Amount] = useState(1);
@@ -225,6 +228,70 @@ export function Inspector() {
             >
               {busy ? "Measuring…" : "Normalize to -1 dBFS"}
             </button>
+            <details>
+              <summary>Voice master</summary>
+              {(
+                [
+                  ["hz", "EQ frequency (Hz)", 30, 16000, 1],
+                  ["q", "Q", 0.1, 12, 0.1],
+                  ["gain", "EQ gain (dB)", -18, 18, 0.1],
+                  ["threshold", "Compressor threshold (dB)", -60, 0, 1],
+                ] as const
+              ).map(([k, name, min, max, step]) => (
+                <label key={k}>
+                  {name} {eq[k]}
+                  <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={step}
+                    value={eq[k]}
+                    onChange={(e) => Eq({ ...eq, [k]: +e.target.value })}
+                  />
+                </label>
+              ))}
+              <p>
+                4:1 compression, -1 dB ceiling. Creates an editable copy and
+                measures the full source.
+              </p>
+              <button
+                disabled={busy}
+                onClick={async () => {
+                  B(true);
+                  try {
+                    const { asset, lufs } = await ipc<{
+                      asset: Asset;
+                      lufs: number | null;
+                    }>("master_audio", { id: target.assetId, ...eq });
+                    await paths([asset]);
+                    if (useProject.getState().project !== p)
+                      throw Error("Timeline changed. Try again.");
+                    if (
+                      edit((d) => {
+                        const h = locate(d, target.id)!;
+                        if (h.t.locked) throw Error("Unlock the audio track");
+                        if (!d.assets.some((a) => a.id === asset.id))
+                          d.assets.push(asset);
+                        h.c.assetId = asset.id;
+                        h.c.name = asset.name;
+                      })
+                    )
+                      ui({
+                        status:
+                          lufs == null
+                            ? "Too short or silent for integrated loudness"
+                            : lufs.toFixed(1) + " LUFS integrated",
+                      });
+                  } catch (e) {
+                    error(e);
+                  } finally {
+                    B(false);
+                  }
+                }}
+              >
+                Apply to a copy
+              </button>
+            </details>
           </>
         ) : active === "Speed" ? (
           <>

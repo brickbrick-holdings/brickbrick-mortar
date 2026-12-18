@@ -6,6 +6,7 @@ license="MIT"
 [build-dependencies]
 tauri-build={version="2",features=[]}
 [dependencies]
+mortar-codecs={path="../crates/mortar-codecs"}
 mortar-context={path="../crates/mortar-context"}
 mortar-engine={path="../crates/mortar-engine"}
 image={version="0.25",default-features=false,features=["png"]}

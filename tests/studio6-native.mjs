@@ -51,7 +51,9 @@ export async function check({ root, ff, probe, invoke, page, pid }) {
     steps: 6,
   });
   await page.mouse.up();
-  assert.ok((await split.boundingBox()).y < bounds.y - 40);
+  await expect
+    .poll(async () => (await split.boundingBox()).y)
+    .toBeLessThan(bounds.y - 40);
   const currentHeight = await page.evaluate(() =>
     localStorage.getItem("mortar-timeline-height"),
   );

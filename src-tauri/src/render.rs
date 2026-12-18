@@ -484,10 +484,30 @@ pub async fn render(
         .tempfile_in(destination.parent().ok_or("Missing output directory")?)
         .map_err(msg)?
         .into_temp_path();
+    let info = cmd(&ff)
+        .arg("-version")
+        .tracked_output()
+        .await
+        .map_err(msg)?;
+    let modern = String::from_utf8_lossy(&info.stdout)
+        .split_whitespace()
+        .nth(2)
+        .and_then(|v| {
+            v.trim_start_matches('n')
+                .split('.')
+                .next()?
+                .parse::<u32>()
+                .ok()
+        })
+        .is_none_or(|n| n >= 7);
     flags.extend(args(&[
         "-filter_complex_threads",
         "2",
-        "-filter_complex_script",
+        if modern {
+            "-/filter_complex"
+        } else {
+            "-filter_complex_script"
+        },
         "graph.txt",
         "-map",
         &video,
@@ -527,42 +547,85 @@ pub async fn render(
             "libopus",
         ]))
     }
-    let mut child = cmd(&ff)
-        .args(flags)
-        .args(["-progress", "pipe:1", "-nostats"])
-        .arg(&staging)
-        .current_dir(wd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .tracked_spawn()
-        .map_err(msg)?;
-    let stderr = child.stderr.take().unwrap();
-    let errors = tokio::spawn(async move {
-        let mut s = String::new();
-        let mut f = BufReader::new(stderr);
-        tokio::io::AsyncReadExt::read_to_string(&mut f, &mut s)
-            .await
-            .ok();
-        s
-    });
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    while let Some(line) =
-        tokio::time::timeout(std::time::Duration::from_secs(180), lines.next_line())
-            .await
-            .map_err(|_| "Export stopped reporting progress")?
-            .map_err(msg)?
-    {
-        if let Some(v) = line
-            .strip_prefix("out_time_us=")
-            .and_then(|s| s.parse::<f64>().ok())
-        {
-            notify((v / 1e6 / full).clamp(0., 0.99))
+    let mut acceleration = None;
+    if ext == "mp4" && pix == "yuv420p" && height != 240 {
+        for &encoder in mortar_codecs::AVCS {
+            let mut check = cmd(&ff);
+            let probe = check
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=s={w}x{h}:r={fps}"),
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    encoder,
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .tracked_output();
+            if matches!(tokio::time::timeout(std::time::Duration::from_secs(4),probe).await,Ok(Ok(out)) if out.status.success())
+            {
+                acceleration = Some(encoder);
+                break;
+            }
         }
     }
-    let status = child.wait().await.map_err(msg)?;
-    let err = errors.await.map_err(msg)?;
-    if !status.success() {
-        return Err(err);
+    loop {
+        let mut attempt = flags.clone();
+        if let Some(encoder) = acceleration {
+            let pos = attempt.iter().position(|s| s == "libx264").unwrap();
+            let rate = format!(
+                "{}k",
+                ((w as f64 * h as f64 * fps * 0.00018) as u64).clamp(3000, 140000)
+            );
+            attempt.splice(pos..pos + 5, args(&[encoder, "-b:v", &rate]));
+        }
+        let mut child = cmd(&ff)
+            .args(attempt)
+            .args(["-progress", "pipe:1", "-nostats"])
+            .arg(&staging)
+            .current_dir(wd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .tracked_spawn()
+            .map_err(msg)?;
+        let stderr = child.stderr.take().unwrap();
+        let errors = tokio::spawn(async move {
+            let mut s = String::new();
+            let mut f = BufReader::new(stderr);
+            tokio::io::AsyncReadExt::read_to_string(&mut f, &mut s)
+                .await
+                .ok();
+            s
+        });
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        while let Some(line) =
+            tokio::time::timeout(std::time::Duration::from_secs(180), lines.next_line())
+                .await
+                .map_err(|_| "Export stopped reporting progress")?
+                .map_err(msg)?
+        {
+            if let Some(v) = line
+                .strip_prefix("out_time_us=")
+                .and_then(|s| s.parse::<f64>().ok())
+            {
+                notify((v / 1e6 / full).clamp(0., 0.99))
+            }
+        }
+        let status = child.wait().await.map_err(msg)?;
+        let err = errors.await.map_err(msg)?;
+        if status.success() {
+            break;
+        }
+        if acceleration.take().is_none() {
+            return Err(err);
+        }
     }
     staging.persist(destination).map_err(msg)?;
     notify(1.0);

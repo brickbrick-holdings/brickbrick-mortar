@@ -113,6 +113,9 @@ export async function flush() {
   pending = (async () => {
     while (written !== useProject.getState().project) {
       const p = useProject.getState().project;
+      await committed;
+      if (p !== useProject.getState().project) continue;
+      if (invalid) throw invalid;
       rev = await ipc<number>("save_project", { revision: rev, project: p });
       written = p;
       if (useProject.getState().project === p)
@@ -162,9 +165,49 @@ export async function paths(assets: Asset[]) {
 }
 let generation = 0;
 let unsubscribe: (() => void) | undefined;
+// Preserve synchronous drawing and gesture feedback. Serialize authoritative validation
+// and native history updates in the same order as the optimistic editor snapshots.
+let committed = Promise.resolve();
+let invalid: unknown;
+let moveHistory = "";
+export function historyStep(direction: "undo" | "redo") {
+  moveHistory = "history." + direction;
+  try {
+    useProject.temporal.getState()[direction]();
+  } finally {
+    moveHistory = "";
+  }
+}
+function nativeCommit(project: Project, command: string) {
+  committed = committed.then(async () => {
+    try {
+      if (invalid || command === "timeline.open")
+        await ipc("timeline_command", {
+          id: "timeline.open",
+          args: { project },
+        });
+      else
+        await ipc("timeline_command", {
+          id: command,
+          args: command === "timeline.replace" ? { project } : {},
+        });
+      invalid = undefined;
+    } catch (e) {
+      invalid = e;
+      if (project === useProject.getState().project) error(e);
+    }
+  });
+}
 function subscribeSave() {
   unsubscribe?.();
-  unsubscribe = useProject.subscribe(() => {
+  nativeCommit(useProject.getState().project, "timeline.open");
+  unsubscribe = useProject.subscribe(({ project }, { project: old }) => {
+    nativeCommit(
+      project,
+      project.projectId !== old.projectId
+        ? "timeline.open"
+        : moveHistory || "timeline.replace",
+    );
     void ipc("set_dirty", { dirty: true }).catch(error);
     clearTimeout(timer);
     timer = setTimeout(() => flush().catch(error), 200);
