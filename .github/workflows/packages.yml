@@ -46,7 +46,7 @@ jobs:
       - if: steps.filter.outputs.build && runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libfuse2t64 rpm libssl-dev libgstreamer-plugins-base1.0-dev flatpak
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libfuse2t64 rpm libssl-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav flatpak
       - if: steps.filter.outputs.build
         uses: actions/cache@v4
         with:
@@ -67,6 +67,9 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @mortar/web build
           cargo build --locked --release --manifest-path crates/Cargo.toml -p mortar-cli
+          if [[ "$FLAVOR" == linux* || "$FLAVOR" == macos ]]; then
+            cargo test --locked --release --manifest-path crates/Cargo.toml -p mortar-codecs --test native -- --nocapture
+          fi
           if [[ "$FLAVOR" == macos ]]; then
             cargo build --locked --release --manifest-path crates/Cargo.toml -p mortar-cli --target x86_64-apple-darwin
             lipo -create crates/target/release/mortar-cli crates/target/x86_64-apple-darwin/release/mortar-cli -output crates/target/release/universal
@@ -115,3 +118,16 @@ jobs:
         with:
           name: wasm
           path: crates/target/wasm32-unknown-unknown/release/mortar_web.wasm
+
+  engine-portability:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        target: [riscv64gc-unknown-linux-gnu, x86_64-unknown-freebsd]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --locked --release --manifest-path crates/Cargo.toml --target ${{ matrix.target }} -p mortar-engine -p mortar-context

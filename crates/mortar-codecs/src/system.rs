@@ -114,3 +114,88 @@ pub fn pcm(p: &Path, at: f64, duration: f64) -> Result<Vec<f32>> {
     })?;
     Ok(out)
 }
+
+extern "C" {
+    fn mort_avc_open(w: i32, h: i32, rate: i32) -> *mut c_void;
+    fn mort_avc_close(d: *mut c_void);
+    fn mort_avc_packet(
+        d: *mut c_void,
+        src: *const u8,
+        out: *mut u8,
+        cap: i32,
+        config: *mut u8,
+        cfglen: *mut i32,
+        sync: *mut i32,
+    ) -> i32;
+}
+struct Device(NonNull<c_void>);
+impl Drop for Device {
+    fn drop(&mut self) {
+        unsafe { mort_avc_close(self.0.as_ptr()) }
+    }
+}
+pub struct Writer {
+    inner: crate::software::Writer,
+    device: Option<Device>,
+    first: bool,
+    w: usize,
+    h: usize,
+    packet: Vec<u8>,
+}
+impl Writer {
+    pub fn new(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
+        let inner = crate::software::Writer::new(path, w, h, fps)?;
+        let device = NonNull::new(unsafe {
+            mort_avc_open(w as i32, h as i32, (fps * 1000.).round() as i32)
+        })
+        .map(Device);
+        Ok(Self {
+            inner,
+            device,
+            first: true,
+            w: w as usize,
+            h: h as usize,
+            packet: vec![],
+        })
+    }
+    pub fn frame(&mut self, rgb: &[u8], audio: &[f32]) -> Result<()> {
+        let Some(device) = &self.device else {
+            return self.inner.frame(rgb, audio);
+        };
+        let data = crate::nv12(rgb, self.w, self.h)?;
+        let mut config = [0u8; 4096];
+        let mut len = config.len() as i32;
+        let mut sync = 0;
+        self.packet.resize((rgb.len() * 2).max(1048576), 0);
+        let n = unsafe {
+            mort_avc_packet(
+                device.0.as_ptr(),
+                data.as_ptr(),
+                self.packet.as_mut_ptr(),
+                self.packet.len() as i32,
+                config.as_mut_ptr(),
+                &mut len,
+                &mut sync,
+            )
+        };
+        if n <= 0 || len < 7 || len > 4096 || self.first && sync == 0 {
+            if !self.first {
+                return Err(
+                    "Hardware encoder stopped. Retry with the Mortar software encoder.".into(),
+                );
+            }
+            self.device = None;
+            return self.inner.frame(rgb, audio);
+        }
+        self.first = false;
+        self.inner.encoded(
+            &self.packet[..n as usize],
+            &config[..len as usize],
+            sync != 0,
+            audio,
+        )
+    }
+    pub fn finish(self) -> Result<()> {
+        self.inner.finish()
+    }
+}

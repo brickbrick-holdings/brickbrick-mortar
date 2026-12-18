@@ -60,3 +60,52 @@ int mort_read(Decoder *d,double pos,unsigned char *out,int cap){
  }
  return -1;
 }
+
+#include <gst/app/gstappsrc.h>
+// VA-API is optional. The application can fall back before the first packet.
+typedef struct {GstElement *pipeline,*src,*sink;int bytes,rate;guint64 index;} VideoDevice;
+void mort_avc_close(VideoDevice *d){
+ if(!d)return;
+ if(d->pipeline){gst_element_set_state(d->pipeline,GST_STATE_NULL);gst_object_unref(d->pipeline);}
+ if(d->src)gst_object_unref(d->src);
+ if(d->sink)gst_object_unref(d->sink);
+ g_free(d);
+}
+VideoDevice *mort_avc_open(int w,int h,int rate){
+ if(w%4||!gst_init_check(NULL,NULL,NULL))return NULL;
+ GstElementFactory *available=gst_element_factory_find("vah264enc");
+ if(!available)return NULL;
+ gst_object_unref(available);
+ VideoDevice *d=g_new0(VideoDevice,1);
+ d->bytes=w*h*3/2;d->rate=rate;
+ GError *error=NULL;
+ d->pipeline=gst_parse_launch("appsrc name=source format=time is-live=true ! vah264enc b-frames=0 ! h264parse ! video/x-h264,stream-format=avc,alignment=au ! appsink name=out sync=false async=false",&error);
+ if(error||!d->pipeline){g_clear_error(&error);mort_avc_close(d);return NULL;}
+ d->src=gst_bin_get_by_name(GST_BIN(d->pipeline),"source");
+ d->sink=gst_bin_get_by_name(GST_BIN(d->pipeline),"out");
+ GstCaps *caps=gst_caps_new_simple("video/x-raw","format",G_TYPE_STRING,"NV12","width",G_TYPE_INT,w,"height",G_TYPE_INT,h,"framerate",GST_TYPE_FRACTION,rate,1000,NULL);
+ gst_app_src_set_caps(GST_APP_SRC(d->src),caps);
+ gst_caps_unref(caps);
+ if(gst_element_set_state(d->pipeline,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE){mort_avc_close(d);return NULL;}
+ return d;
+}
+int mort_avc_packet(VideoDevice *d,const guint8 *src,guint8 *out,int cap,guint8 *config,int *cfglen,int *sync){
+ GstBuffer *buf=gst_buffer_new_allocate(NULL,d->bytes,NULL);
+ gst_buffer_fill(buf,0,src,d->bytes);
+ GST_BUFFER_PTS(buf)=gst_util_uint64_scale(d->index++,GST_SECOND*1000,d->rate);
+ GST_BUFFER_DURATION(buf)=gst_util_uint64_scale(1000,GST_SECOND,d->rate);
+ if(gst_app_src_push_buffer(GST_APP_SRC(d->src),buf)!=GST_FLOW_OK)return -1;
+ GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(d->sink),3*GST_SECOND);
+ if(!sample)return -1;
+ GstBuffer *payload=gst_sample_get_buffer(sample);
+ *sync=!GST_BUFFER_FLAG_IS_SET(payload,GST_BUFFER_FLAG_DELTA_UNIT);
+ const GstStructure *s=gst_caps_get_structure(gst_sample_get_caps(sample),0);
+ const GValue *codec=gst_structure_get_value(s,"codec_data");
+ GstBuffer *header=codec?gst_value_get_buffer(codec):NULL;
+ int n=-1;
+ if(header&&gst_buffer_get_size(header)<=*cfglen&&gst_buffer_get_size(payload)<=cap){
+ *cfglen=(int)gst_buffer_extract(header,0,config,*cfglen);
+ n=(int)gst_buffer_extract(payload,0,out,cap);
+ }
+ gst_sample_unref(sample);return n;
+}

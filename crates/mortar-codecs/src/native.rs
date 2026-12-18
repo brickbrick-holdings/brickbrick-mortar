@@ -86,8 +86,5 @@ mod platform;
 #[cfg(not(windows))]
 #[path = "system.rs"]
 mod platform;
-#[cfg(not(windows))]
-pub use crate::software::Writer;
-#[cfg(windows)]
 pub use platform::Writer;
 pub use platform::{decode_pcm, pcm};

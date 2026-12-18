@@ -80,6 +80,20 @@ impl Writer {
             buf: vec![],
         })
     }
+    #[cfg(not(windows))]
+    pub(crate) fn encoded(
+        &mut self,
+        data: &[u8],
+        config: &[u8],
+        sync: bool,
+        pcm: &[f32],
+    ) -> Result<(), String> {
+        self.mux
+            .packet(&mut self.out, data, config, sync)
+            .map_err(|e| e.to_string())?;
+        self.buf.extend_from_slice(pcm);
+        self.flush_pcm().map_err(|e| e.to_string())
+    }
     fn flush_pcm(&mut self) -> std::io::Result<()> {
         let mut consumed = 0;
         for block in self.buf.chunks_exact(2048) {

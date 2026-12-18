@@ -176,6 +176,27 @@ impl Index {
     pub fn frames(&self) -> usize {
         self.v.sizes.len()
     }
+    #[cfg(not(windows))]
+    pub fn packet(
+        &mut self,
+        o: &mut impl Write,
+        bytes: &[u8],
+        config: &[u8],
+        sync: bool,
+    ) -> Result<()> {
+        if self.frames() == 0 {
+            if !sync || config.len() < 7 || config[0] != 1 {
+                return Err(std::io::Error::other("Missing initial AVC configuration"));
+            }
+            self.config = config.to_vec()
+        }
+        self.v.push(self.pos, bytes.len());
+        self.pos += bytes.len() as u64;
+        if sync {
+            self.v.sync.push(self.frames() as u32)
+        }
+        o.write_all(bytes)
+    }
     pub fn video(&mut self, o: &mut impl Write, nal: &[u8], sync: bool) -> Result<()> {
         let size = nal.len() + 4;
         self.v.push(self.pos, size);

@@ -17,7 +17,9 @@ fn main() {
         cc.args(["-arch", arch, "-fobjc-arc", "src/apple.m"]);
         for f in [
             "Foundation",
+            "CoreFoundation",
             "AVFoundation",
+            "VideoToolbox",
             "CoreMedia",
             "CoreVideo",
             "AudioToolbox",

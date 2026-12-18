@@ -119,16 +119,21 @@ export async function check({ root, invoke, page }) {
     captions: true,
     normalize: false,
   };
-  for (const ext of ["mp4", "webm"]) {
-    const dest = join(root, "render." + ext);
+  for (const name of ["mp4", "portable", "webm"]) {
+    const ext = name === "portable" ? "mp4" : name;
+    const dest = join(root, name + "." + ext);
     const then = Date.now();
-    const render = invoke("export_project", { ...args, path: dest });
-    if (ext === "mp4") {
+    const render = invoke("export_project", {
+      ...args,
+      path: dest,
+      portable: name === "portable",
+    });
+    if (name === "mp4") {
       await pause(100);
       await page.locator(".asset3").first().click();
     }
     await render;
-    console.log(ext, "export ms", Date.now() - then);
+    console.log(name, "export ms", Date.now() - then);
     const info = JSON.parse(
       execFileSync(
         resolve(".tools/ffprobe.exe"),
@@ -155,6 +160,54 @@ export async function check({ root, invoke, page }) {
     (await invoke("load_project")).project.tracks[0].clips.length,
     2,
   );
+  await page.locator(".asset3").first().dblclick();
+  await expect(page.getByLabel("Source position")).toBeVisible();
+  await page.keyboard.press("i");
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Program preview")).toBeVisible();
+  await page.locator(".nle-clip").first().click();
+  await page
+    .getByRole("button", { name: "Video", exact: true })
+    .first()
+    .click();
+  await page.locator(".graph8 summary").first().click();
+  await page.getByRole("button", { name: "Add key", exact: true }).click();
+  await page.getByLabel("Interpolation").selectOption("Continuous Bezier");
+  await expect(
+    page.getByRole("button", { name: "Remove key", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Color", exact: true })
+    .first()
+    .click();
+  await expect(page.locator(".wheel8")).toHaveCount(3);
+  await page
+    .locator(".wheel8")
+    .first()
+    .click({ position: { x: 14, y: 14 } });
+  await pause(900);
+  const modified = (await invoke("load_project")).project;
+  assert.equal(modified.tracks[0].clips.length, 2);
+  assert(
+    modified.tracks[0].clips.some((c) => c.wheels && c.curves?.scale?.length),
+  );
+  const line = page.getByLabel("Green cached, yellow real time, red effect");
+  const greens = () =>
+    line.evaluate((el) => {
+      const data = el.getContext("2d").getImageData(0, 0, el.width, 1).data;
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4)
+        if (data[i + 1] > data[i] && data[i + 1] > data[i + 2]) n++;
+      return n;
+    });
+  const cold = await greens();
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  await pause(400);
+  console.log("Cache green pixels before/after undo", cold, await greens());
+  assert((await greens()) > cold);
+  console.log("PASS source, curves, wheels and cached undo");
   const canceled = join(root, "canceled.mp4");
   const result = invoke("export_project", {
     ...args,

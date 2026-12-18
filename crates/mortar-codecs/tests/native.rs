@@ -1,5 +1,4 @@
 #[test]
-#[cfg(windows)]
 fn roundtrip() {
     for ext in ["mp4"] {
         let p = std::env::temp_dir().join(format!("mortar-{}-test.{ext}", std::process::id()));
