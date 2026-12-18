@@ -9,6 +9,27 @@ export async function check({ root, ff, invoke, page }) {
       maxBuffer: 8000000,
     });
   const { project } = await invoke("load_project");
+  await page.evaluate(() => {
+    const original = AudioParam.prototype.linearRampToValueAtTime;
+    window.ramps = [];
+    AudioParam.prototype.linearRampToValueAtTime = function (v, t) {
+      window.ramps.push(v);
+      return original.call(this, v, t);
+    };
+  });
+  for (let i = 0; i < 2; i++) {
+    await page.getByLabel("Play", { exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.ramps.some((x) => x > 0)))
+      .toBe(true);
+    await page.evaluate(() => (window.ramps = []));
+    await page.getByLabel("Pause", { exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.ramps.at(-1))).toBe(0);
+    await page.evaluate(() => (window.ramps = []));
+  }
+  console.log(
+    "PASS two playback cycles scheduled release to zero and resumed with a gain ramp",
+  );
   const title = page.locator(".nle-clip.titleclip").first();
   await title.click();
   await page.getByLabel("Outline", { exact: true }).check();

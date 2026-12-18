@@ -1,12 +1,25 @@
 # BrickBrick Mortar
 
-Mortar is a local-first video editor for Windows x64. It opens a native desktop window with a layered timeline, a program monitor and an assistant that proposes edits for review.
+Mortar is a local-first video editor for Windows, macOS and Linux. It opens a native desktop window with a layered timeline, a program monitor and an assistant that proposes edits for review.
 
 ## Run Mortar
 
-Download [Mortar 0.6.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.6.0/Mortar-0.6.0-windows-x64.exe) and double-click the portable executable. The portable executable has no Windows Authenticode signature. Mortar authenticates future updates with a signed release manifest. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.6.0/SHA256SUMS.txt).
+Download [Mortar 0.7.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.7.0/Mortar-0.7.0-windows-x64.exe) and double-click the portable executable. The portable executable has no Windows Authenticode signature. Mortar authenticates future updates with a signed release manifest. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.7.0/SHA256SUMS.txt).
 
-Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it, install the [Microsoft runtime](https://developer.microsoft.com/microsoft-edge/webview2/). On first launch the editor opens while Mortar downloads and verifies the pinned Gyan FFmpeg essentials archive. The setup notice shows download progress and offers a blank project. You can retry a failed setup or close the window while it runs. For an offline first launch, place compatible Windows x64 `ffmpeg.exe` and `ffprobe.exe` in a `media-tools` folder beside Mortar. Once cached, editing and export run offline. External AI requests require a configured provider.
+On Windows, Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it, install the [Microsoft runtime](https://developer.microsoft.com/microsoft-edge/webview2/). On first launch the editor opens while Mortar downloads and verifies the pinned Gyan FFmpeg essentials archive. The setup notice shows download progress and offers a blank project. You can retry a failed setup or close the window while it runs. For an offline first launch, place compatible Windows x64 `ffmpeg.exe` and `ffprobe.exe` in a `media-tools` folder beside Mortar. Once cached, editing and export run offline. External AI requests require a configured provider.
+
+Find [all desktop downloads and checksums](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.7.0) for Windows x64 and ARM64, universal Mac and Linux x64 and ARM64. Windows ARM64 uses x64 emulation for downloaded media tools. Mac and Linux require FFmpeg with FFprobe, drawtext and H.264 support, and whisper-cli for speech. Mac builds lack Apple signing and notarization. Linux needs WebKitGTK 4.1 with GStreamer codecs and a Secret Service provider. Update Mac and Linux manually from Releases.
+
+## Editing in 0.7
+
+Open **Assistant > Director**. Select video shots and add music with audible transients. Without a visual selection the recipe uses the first unlocked picture track. Select an audio clip to choose the rhythm source. Review the proposed cut times before applying. Split visuals detach from linked sound so the song keeps its timing.
+
+- **TikTok** and **Anime / AMV** alternate available shots, add motion keys and place flashes and whip transitions. Adjust impact and the number of beats per cut. Half beats use the midpoint between adjacent attacks.
+- **Talking head** and **Cinematic** leave more space between edits. **Sync to beat** makes straight splits. Existing shot boundaries remain. Remove transitions before recutting.
+- **Speed ramp** samples a cubic curve into eight editable sections and a 1x tail. Select a forward 1x video with at least 24 frames and no fades or transitions.
+- **Check my edit** marks gaps, static shots, quiet passages, peaks and loose cuts. **Fix peaks** lowers hot sources. Estimates use waveform bins and timeline edits.
+- **Clip > Precision trim** offers roll, ripple, slip, slide and rate stretch. Q ripple-trims the head to the playhead. W ripple-trims the tail.
+- Drag the upper corners of a visual clip to fade. **Clip > Video** controls black and transparent fades, stroke and rounded backgrounds. **Clip > Audio > Voice master** creates a copy with EQ, compression, limiting and integrated loudness measurement.
 
 ## Edit a sequence
 
@@ -44,7 +57,7 @@ Click a marker pin to edit its label or color. Keyboard editing shortcuts yield 
 
 Managed mode opens Google sign-in in the system browser. Text and timeline requests use DeepSeek. Frame inspection uses Gemini Flash, and Gemini Pro reasoning is available in Settings. These operations share the account's monthly allowance. Windows DPAPI protects the desktop session.
 
-Click the microphone or hold V outside a text field to dictate at the current playhead. Select a timeline clip and generate captions to create word-timed captions. Review suggested filler and pause edits before applying them. On first use Mortar downloads a verified whisper.cpp CPU runtime and the selected English model. Settings defaults to tiny.en (78 MB) and offers base.en (148 MB). After setup, both dictation and captions run offline and use zero managed credits. In BYOK mode you can explicitly select paid OpenAI Whisper or Deepgram transcription.
+Click the microphone or hold V outside a text field to dictate at the current playhead. Select a timeline clip and generate captions to create word-timed captions. Review suggested filler and pause edits before applying them. On first use Mortar downloads the selected English model. Windows also downloads a verified whisper.cpp CPU runtime. Settings defaults to tiny.en (78 MB) and offers base.en (148 MB). After setup, both dictation and captions run offline and use zero managed credits. In BYOK mode you can explicitly select paid OpenAI Whisper or Deepgram transcription.
 
 ## Build and verify
 
@@ -57,8 +70,20 @@ pnpm test
 pnpm test:e2e
 ```
 
-`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.6.0/`. Run `node tests/startup-close.mjs` for native shutdown with a stalled download and a running FFmpeg child. Run `node scripts/smoke-desktop.mjs --studio6` for font, proxy, adjustment, transition and fade checks. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --rhythm` to verify local beat detection, dialogue ducking, assistant review and on-beat preview frames. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
+`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.7.0/`. Run `node tests/startup-close.mjs` for native shutdown with a stalled download and a running FFmpeg child. Run `node scripts/smoke-desktop.mjs --studio6` for font, proxy, adjustment, transition and fade checks. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --rhythm` to verify local beat detection, dialogue ducking, assistant review and on-beat preview frames. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
 
 See [architecture](ARCHITECTURE.md), [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY.md). Mortar is MIT licensed.
 
 See [RELEASING.md](RELEASING.md) for Windows updater signing and verification.
+
+## Engine and headless tools
+
+The Rust workspace is under crates. The Tauri host has a separate lockfile. Both use the same engine model, integer ticks, validation, session snapshots and trim commands. The editor mirrors its optimistic snapshots into native history. Many gestures still use TypeScript and decimal seconds at the project boundary. The autosave journal retains pending snapshots for recovery.
+
+Run `mortar-cli commands` to see the parameter schemas. `mortar-cli exec trim.slip '{"id":"shot","delta":2}'` reads a plain project from stdin and prints the edited timeline. For MCP, run `mortar-cli mcp` and call `timeline.replace` with a project object to initialize the in-memory session. The WebAssembly command module needs matching wasm-bindgen glue.
+
+Run `mortar-cli movie 1920 1080 30 output.mov` with RGB24 frames on stdin to encode a silent Motion JPEG intermediate. Desktop playback uses Canvas and Web Audio. Desktop MP4 and WebM exports use FFmpeg. MP4 probes hardware codecs with software fallback. The linear-light wgpu compositor is a separate library with CPU comparison tests.
+
+The Director works locally. The provider loop sends a compact timeline brief and can request scoped clip details or audio energy within a four-call budget. Frame inspection is a separate action. The brief uses timeline cuts. It cannot infer scenes inside uncut footage. Peak estimates use individual sources.
+
+Run `cargo test --release --manifest-path crates/Cargo.toml --features gpu` for GPU parity and `node scripts/smoke-desktop.mjs --studio7` for packaged Windows checks. See [FilmCraft architecture](https://github.com/storytold/filmcraft/blob/main/docs/architecture.md) and [context engineering guidance](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents) for design references.
