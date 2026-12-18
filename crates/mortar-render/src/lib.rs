@@ -1,4 +1,5 @@
-//! Straight-alpha linear-light pixels. Convert to sRGB only at the display boundary.
+pub mod reference;
+/// Straight-alpha linear-light pixels. Convert to sRGB only at the display boundary.
 pub type Pixel = [f32; 4];
 #[derive(Clone, Copy)]
 pub enum Blend {
@@ -233,6 +234,42 @@ pub mod gpu {
             .chunks_exact(4)
             .all(|x| (x[0] as i32 - 188).abs() <= 1));
         println!("{}", gpu.adapter);
+        let bg = [25, 13, 201, 255].repeat(48 * 36);
+        let fg = (0..32 * 18 * 4)
+            .map(|x| ((x * 37 + 9) % 251) as u8)
+            .collect::<Vec<_>>();
+        for yuv in [0., 1.] {
+            for mask in 0..6 {
+                let mut params = vec![
+                    48.,
+                    36.,
+                    32.,
+                    18.,
+                    0.47,
+                    0.53,
+                    1.43,
+                    0.21,
+                    0.78,
+                    2.,
+                    mask as f32,
+                    0.37,
+                    0.04,
+                    1.,
+                    yuv,
+                    0.,
+                ];
+                for k in 0..8 {
+                    params.extend([
+                        (k % 2) as f32 * 0.7,
+                        (k / 2 % 2) as f32,
+                        (k / 4) as f32 * 0.85,
+                    ])
+                }
+                let expected = reference::layer(&bg, &fg, &params).unwrap();
+                let actual = gpu.layer(&bg, &fg, &params).unwrap();
+                assert!(expected.iter().zip(actual).all(|(a, b)| a.abs_diff(b) <= 2));
+            }
+        }
         let a = vec![[0.3, 0.4, 0.5, 0.8]; 4097];
         let b = vec![[0.2, 0.7, 0.9, 0.4]; 4097];
         for mode in [Blend::Normal, Blend::Screen, Blend::Multiply] {

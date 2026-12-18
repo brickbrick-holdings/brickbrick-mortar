@@ -352,6 +352,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
     [format, F] = useState("mp4"),
     [cap, C] = useState(true),
     [normalize, N] = useState(false),
+    [portable, SetPortable] = useState(false),
     [progress, P] = useState(-1),
     [dest, D] = useState(""),
     [err, E] = useState("");
@@ -401,6 +402,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
           height: size,
           captions: cap,
           normalize,
+          portable,
         })
           .then(() => ui({ status: "Exported " + path }))
           .catch((e) => ui({ status: String(e) }))
@@ -510,9 +512,21 @@ function Export({ close, p }: { close: () => void; p: Project }) {
           Format
           <select value={format} onChange={(e) => F(e.target.value)}>
             <option value="mp4">MP4 / H.264</option>
-            <option value="webm">{useUI.getState().legacy?"WebM / VP9":"WebM / VP8 + Opus"}</option>
+            <option value="webm">
+              {useUI.getState().legacy ? "WebM / VP9" : "WebM / VP8 + Opus"}
+            </option>
           </select>
         </label>
+        {!useUI.getState().legacy && format === "mp4" && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={portable}
+              onChange={(e) => SetPortable(e.target.checked)}
+            />
+            Mortar software encoder (high bitrate, large files)
+          </label>
+        )}
         <label className="check">
           <input
             type="checkbox"

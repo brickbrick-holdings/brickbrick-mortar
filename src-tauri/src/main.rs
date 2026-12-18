@@ -421,6 +421,7 @@ async fn export_project(
     height: u32,
     captions: bool,
     normalize: bool,
+    portable: Option<bool>,
 ) -> R<()> {
     let _lock = st
         .render
@@ -438,6 +439,7 @@ async fn export_project(
                 height,
                 captions,
                 normalize,
+                portable.unwrap_or(false),
             )
         })
         .await

@@ -290,7 +290,10 @@ impl Scene {
                 };
                 let mut params = params(c, &t, w, h, img.width(), img.height(), grade);
                 params[14] = if yuv { 1. } else { 0. };
-                canvas = gpu()?.layer(&canvas, img, &params)?;
+                canvas = match gpu().and_then(|g| g.layer(&canvas, img, &params)) {
+                    Ok(data) => data,
+                    Err(_) => mortar_render::reference::layer(&canvas, img, &params)?,
+                };
             }
         }
         Ok(canvas)
@@ -389,6 +392,15 @@ pub async fn preview_frame(
     width: u32,
     height: u32,
 ) -> R<tauri::ipc::Response> {
+    if project.tracks.iter().flat_map(|t| &t.clips).any(|c| {
+        !(1..=648000).contains(&c.duration)
+            || !(0..=648000).contains(&c.start)
+            || !c.title_style.valid()
+            || !mortar_engine::curves::valid(c)
+            || c.text.as_ref().is_some_and(|t| t.len() > 65536)
+    }) {
+        return Err("Invalid preview clip".into());
+    }
     if width == 0 || height == 0 || width.max(height) > 1920 {
         return Err("Invalid preview dimensions".into());
     }
@@ -437,6 +449,7 @@ pub fn export(
     height: u32,
     captions: bool,
     normalize: bool,
+    portable: bool,
 ) -> R<()> {
     p.validate()?;
     let n = p.end();
@@ -501,9 +514,12 @@ pub fn export(
         file.persist(&path).map_err(msg)?;
         return Ok(());
     }
-    let mut writer = match mortar_codecs::Writer::new(&file, w, h, p.fps) {
-        Ok(writer) => Ok(writer),
-        Err(_) => Err(mortar_codecs::software::Writer::new(&file, w, h, p.fps)?),
+    let mut writer = match (!portable)
+        .then(|| mortar_codecs::Writer::new(&file, w, h, p.fps))
+        .transpose()
+    {
+        Ok(Some(writer)) => Ok(writer),
+        _ => Err(mortar_codecs::software::Writer::new(&file, w, h, p.fps)?),
     };
     for f in 0..n {
         canceled()?;
