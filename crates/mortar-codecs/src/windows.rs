@@ -208,6 +208,7 @@ pub struct Reader {
     r: IMFSourceReader,
     image: image::RgbaImage,
     ts: i64,
+    origin: Option<i64>,
     period: i64,
     stride: i32,
     pub yuv: bool,
@@ -252,6 +253,7 @@ impl Reader {
                 r,
                 image: image::RgbaImage::new(w, h),
                 ts: -1,
+                origin: None,
                 period,
                 stride,
                 yuv,
@@ -261,6 +263,12 @@ impl Reader {
     }
     pub fn at(&mut self, t: f64) -> Result<&image::RgbaImage> {
         let goal = (t * CLOCK).round() as i64;
+        // Media Foundation can present H.264 frame zero with a positive
+        // timestamp equal to the B-frame reorder delay. Anchor only once,
+        // before any seek, so repeated or reverse reads keep the same grid.
+        if self.origin.is_none() && goal > 10_000_000 {
+            self.at(0.)?;
+        }
         if self.ts >= 0 && (goal + self.period / 2 < self.ts || goal - self.ts > 10_000_000) {
             seek(&self.r, goal)?;
             self.ts = -1;
@@ -272,6 +280,7 @@ impl Reader {
             let Some((ts, data)) = next(&self.r, V)? else {
                 break;
             };
+            let ts = ts.saturating_sub(*self.origin.get_or_insert(ts));
             let (w, h) = (self.image.width() as usize, self.image.height() as usize);
             if self.yuv {
                 let media = unsafe { self.r.GetCurrentMediaType(V).map_err(msg)? };

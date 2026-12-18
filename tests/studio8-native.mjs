@@ -7,6 +7,130 @@ import { execFileSync } from "node:child_process";
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function check({ root, invoke, page }) {
   assert.equal(await invoke("legacy_media"), false);
+  if (process.argv.includes("--shots")) {
+    const path = join(root, "shots.mp4");
+    execFileSync(
+      resolve(".tools/ffmpeg.exe"),
+      [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=black:s=640x360:r=30:d=4,drawbox=color=white:t=fill:enable='between(t,1,1.99)+gte(t,3)'",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=4:sample_rate=48000",
+        "-ac",
+        "2",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        path,
+      ],
+      { windowsHide: true },
+    );
+    const asset = await invoke("import_media", { path });
+    const { project, revision } = await invoke("load_project");
+    project.assets = [asset];
+    await invoke("save_project", { project, revision });
+    await page.reload();
+    await page.locator(".asset3").first().click();
+    await pause(1400);
+    const state = await invoke("load_project");
+    const shots = await invoke("index_shots", {
+      id: asset.id,
+      fps: 30,
+      semantic: false,
+    });
+    console.log(
+      "Cut grid (seconds)",
+      shots.map((s) => [s.start / 254016000000, s.end / 254016000000]),
+    );
+    assert.deepEqual(
+      shots.map((s) => [s.start, s.end]),
+      [0, 1, 2, 3].map((sec) => [sec * 254016000000, (sec + 1) * 254016000000]),
+    );
+    // Pre-tag the fixture so this cache test never sends footage to a provider.
+    const tags = shots.map((s, i) => ({
+      ...s,
+      subject: "test",
+      action: "cut",
+      framing: i === 1 ? "wide" : "close-up",
+      lighting: "test",
+      motion_direction: "static",
+      quality_score: 0.85,
+    }));
+    const p = state.project;
+    p.shotIndex = { [asset.id]: tags };
+    p.markers = [
+      { id: "chorus", label: "Chorus", frame: 15, color: "#cc5522" },
+    ];
+    const song = p.tracks.find((t) => t.kind === "audio" && t.clips.length)
+      .clips[0];
+    song.beats = [0, 15, 30, 45, 60, 75, 90, 105];
+    await invoke("save_project", { project: p, revision: state.revision });
+    const loaded = (await invoke("load_project")).project;
+    const restored = await invoke("index_shots", {
+      id: asset.id,
+      fps: 30,
+      semantic: true,
+      existing: loaded.shotIndex[asset.id],
+    });
+    assert.deepEqual(restored, tags);
+    const result = await invoke("director", {
+      project: loaded,
+      ids: [],
+      recipe: "assemble",
+      strength: 0.6,
+      stride: 1,
+      half: false,
+      prompt:
+        "Find every close-up, cut on the chorus beats, ramp into each drop and grade moody",
+    });
+    const cuts = result.project.tracks.find((t) =>
+      t.id.startsWith("assembly_"),
+    ).clips;
+    console.log(
+      "cached tags and beat fixture",
+      result.summary,
+      result.passes,
+      cuts.map((c) => [
+        c.sourceIn,
+        c.start,
+        c.duration,
+        c.look,
+        c.curves?.speed?.length,
+      ]),
+    );
+    assert.deepEqual(
+      cuts.map((c) => c.start),
+      [15, 30, 45],
+    );
+    assert(
+      cuts.every(
+        (c) =>
+          c.curves.speed.length === 3 &&
+          c.look === "cool" &&
+          c.duration === 15 &&
+          c.sourceIn !== 1,
+      ),
+    );
+    assert.equal(result.project.transitions.length, 2);
+    assert.equal(
+      (await invoke("load_project")).project.tracks.length,
+      loaded.tracks.length,
+    );
+    console.log(
+      "PASS saved semantic cache, close-up filtering, chorus assembly, ramps, grade and review isolation",
+    );
+
+    return;
+  }
   if (process.argv.includes("--uhd")) {
     // Let pool threads retire after preview, then require a fresh export
     // immediately after WebM. A completed file alone can hide a stuck lock.
