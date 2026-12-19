@@ -107,11 +107,14 @@ function heightDB(db: number) {
     Math.min(0.97, db >= 0 ? (24 - db) / 96 : 0.25 + (-db / 60) * 0.72),
   );
 }
-// Share raster data between repeated cuts without retaining a canvas and
-// a GPU surface per clip. The weak key releases images with the asset.
-type Raster = { users: number; ready: Promise<HTMLImageElement> };
-const waveImages = new WeakMap<Asset, Map<string, Raster>>();
+// Cache the actual samples in memory. Repeated cuts do not need a second
+// decoder or an image element, even when displayed on different tracks.
+const waveImages = new WeakMap<Asset, Map<string, HTMLCanvasElement>>();
 function raster(a: Asset, c: Clip, fps: number) {
+  const key = [c.sourceIn, c.duration, c.speed, c.reverse, fps].join("/");
+  const atlas = waveImages.get(a) ?? new Map<string, HTMLCanvasElement>();
+  const prior = atlas.get(key);
+  if (prior) return prior;
   const el = document.createElement("canvas"),
     h = 128,
     w = 512;
@@ -149,68 +152,166 @@ function raster(a: Asset, c: Clip, fps: number) {
       ctx.fillRect(c.reverse ? w - 1 - i : i, h / 2 - d, 1, d * 2);
     }
   }
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    el.toBlob((blob) => {
-      if (!blob) return reject(Error("Could not draw waveform"));
-      const image = new Image();
-      image.src = URL.createObjectURL(blob);
-      image.decode().then(
-        () => resolve(image),
-        (e) => {
-          URL.revokeObjectURL(image.src);
-          reject(e);
-        },
-      );
-    });
-  });
+  if (atlas.size >= 16) atlas.delete(atlas.keys().next().value!);
+  atlas.set(key, el);
+  waveImages.set(a, atlas);
+  return el;
 }
-const Wave = memo(function Wave({
-  a,
-  c,
-  fps,
-}: {
-  a: Asset;
+
+type LanePaint = {
+  asset: Asset;
   c: Clip;
-  fps: number;
-}) {
-  const ref = useRef<HTMLImageElement>(null);
-  useEffect(() => {
-    const image = ref.current!;
-    const key = [c.sourceIn, c.duration, c.speed, c.reverse, fps].join("/");
-    const atlas = waveImages.get(a) ?? new Map<string, Raster>();
-    waveImages.set(a, atlas);
-    const entry = atlas.get(key) ?? { users: 0, ready: raster(a, c, fps) };
-    atlas.set(key, entry);
-    entry.users++;
-    let active = true;
-    entry.ready.then(
-      (decoded) => {
-        if (active) image.src = decoded.src;
-      },
-      () => {
-        if (active) image.removeAttribute("src");
-      },
-    );
-    return () => {
-      active = false;
-      if (--entry.users === 0) {
-        atlas.delete(key);
-        void entry.ready.then(
-          (decoded) => URL.revokeObjectURL(decoded.src),
-          () => {},
-        );
+  x: number;
+  w: number;
+  thumb?: string;
+};
+const stills = new WeakMap<Asset, { url: string; image: HTMLImageElement }>();
+const LaneRaster = memo(
+  function LaneRaster({
+    items,
+    track,
+    origin,
+    ppf,
+    zooming,
+    sound,
+    width,
+    height,
+    fps,
+  }: {
+    items: LanePaint[];
+    track: Track;
+    origin: number;
+    ppf: number;
+    zooming: boolean;
+    sound: boolean;
+    width: number;
+    height: number;
+    fps: number;
+  }) {
+    const ref = useRef<HTMLCanvasElement>(null);
+    const previous = useRef<{
+      origin: number;
+      ppf: number;
+      track: Track;
+      width: number;
+      height: number;
+      ratio: number;
+    } | null>(null);
+    const ratio = Math.min(devicePixelRatio, 2);
+    layoutEffect(() => {
+      const el = ref.current!;
+      const prior = previous.current;
+      // Reuse the existing raster only while it covers every new pixel.
+      // Clip hit targets and the playhead always use the new frame geometry.
+      if (
+        zooming &&
+        prior &&
+        prior.track === track &&
+        prior.width === width &&
+        prior.height === height &&
+        prior.ratio === ratio
+      ) {
+        const factor = ppf / prior.ppf;
+        const shift = prior.origin * factor - origin;
+        if (shift <= 0 && shift + prior.width * factor >= width) {
+          el.style.transform =
+            "translateX(" + shift + "px) scaleX(" + factor + ")";
+          return;
+        }
       }
-    };
-  }, [a, c.sourceIn, c.duration, c.speed, c.reverse, fps]);
-  return (
-    <img
-      className="waveform"
-      ref={ref}
-      draggable={false}
-      alt={"Waveform for " + c.name}
-    />
-  );
-});
+      el.style.removeProperty("transform");
+      previous.current = { origin, ppf, track, width, height, ratio };
+      const ctx = el.getContext("2d", { willReadFrequently: true })!;
+      const pending = new Set<HTMLImageElement>();
+      const paint = () => {
+        const base = getComputedStyle(
+          document.documentElement,
+        ).getPropertyValue(sound ? "--clip-audio" : "--clip-video");
+        ctx.setTransform(el.width / width, 0, 0, el.height / height, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+        for (const { asset, c, x, w, thumb } of items) {
+          const left = x,
+            right = x + Math.max(3, w);
+          if (right <= 0 || left >= width) continue;
+          ctx.save();
+          ctx.globalAlpha = c.disabled ? 0.48 : 1;
+          ctx.fillStyle = base;
+          ctx.fillRect(left, 0, right - left, height);
+          if (sound) {
+            ctx.drawImage(raster(asset, c, fps), left, 0, right - left, height);
+          } else if (thumb) {
+            let cached = stills.get(asset);
+            if (cached?.url !== thumb) {
+              const image = new Image();
+              image.src = thumb;
+              cached = { url: thumb, image };
+              stills.set(asset, cached);
+            }
+            const img = cached.image;
+            if (!img.complete) {
+              img.addEventListener("load", paint, { once: true });
+              pending.add(img);
+            } else if (img.naturalWidth && img.naturalHeight) {
+              const step = Math.max(
+                1,
+                (height * img.naturalWidth) / img.naturalHeight,
+              );
+              ctx.beginPath();
+              ctx.rect(left, 0, right - left, height);
+              ctx.clip();
+              ctx.globalAlpha *= 0.8;
+              // Start at the first visible repeat, including on hour-long clips.
+              const from = left + Math.max(0, Math.floor(-left / step)) * step;
+              for (let x = from; x < Math.min(width, right); x += step)
+                ctx.drawImage(img, x, 0, step, height);
+            }
+          }
+          ctx.restore();
+        }
+      };
+      paint();
+      const palette = new MutationObserver(paint);
+      palette.observe(document.documentElement, {
+        attributeFilter: ["data-theme"],
+      });
+      return () => {
+        palette.disconnect();
+        for (const img of pending) img.removeEventListener("load", paint);
+      };
+    }, [items, sound, width, height, fps, ratio, track, origin, ppf, zooming]);
+    return (
+      <canvas
+        ref={ref}
+        aria-hidden
+        className={sound ? "lane-paint waveform" : "lane-paint thumbstrip"}
+        width={Math.ceil(width * ratio)}
+        height={Math.ceil(height * ratio)}
+        style={{ width, height }}
+      />
+    );
+  },
+  (a, b) =>
+    a.track === b.track &&
+    a.origin === b.origin &&
+    a.ppf === b.ppf &&
+    a.zooming === b.zooming &&
+    a.width === b.width &&
+    a.height === b.height &&
+    a.sound === b.sound &&
+    a.fps === b.fps &&
+    a.items.length === b.items.length &&
+    a.items.every((x, i) => {
+      const y = b.items[i];
+      return (
+        x.asset === y.asset &&
+        x.c === y.c &&
+        x.x === y.x &&
+        x.w === y.w &&
+        x.thumb === y.thumb
+      );
+    }),
+);
+
 export function removeSelected() {
   const s = useUI.getState();
   if (s.marker)
@@ -394,7 +495,7 @@ export function Timeline() {
   const content = useRef<HTMLDivElement>(null);
   // Track tiles include the visible area and the same overscan as clip culling.
   const tileLeft = Math.max(0, offset - 200);
-  const tileWidth = offset + view + 328 - tileLeft;
+  const tileWidth = view + 528;
   const fit = useMemo(() => Math.max(p.fps * 12, end(p) + p.fps * 2), [p]);
   const previous = useRef({ fit, id: p.projectId });
   // A drop in empty space must stay under the pointer when the cut grows.
@@ -903,6 +1004,7 @@ export function Timeline() {
   }
   function row(t: Track, n: number) {
     const sound = t.kind === "audio";
+    const paint: LanePaint[] = [];
     return (
       <div className="nle-row" style={{ height: s.row }} key={t.id}>
         <div className="track-head" onContextMenu={(e) => trackMenu(e, t.id)}>
@@ -1049,6 +1151,16 @@ export function Timeline() {
                     : ghost && movingIds.has(c.id)
                       ? { ...c, start: c.start + ghost.start - ghost.base }
                       : c;
+              const thumb = a && s.paths[a.id]?.thumb;
+              const painted = !!a && (sound || !!thumb);
+              if (a && painted)
+                paint.push({
+                  asset: a,
+                  c,
+                  x: show.start * ppf - tileLeft,
+                  w: show.duration * ppf,
+                  thumb: thumb || undefined,
+                });
               const displayGain = own?.mode === "gain" ? own.db : c.gainDb;
               const fadeIn = own?.mode === "fadeIn" ? own.duration : c.fadeIn,
                 fadeOut = own?.mode === "fadeOut" ? own.duration : c.fadeOut;
@@ -1083,6 +1195,7 @@ export function Timeline() {
                     (c.disabled ? " disabled-clip" : "")
                   }
                   style={{
+                    backgroundColor: painted ? "transparent" : undefined,
                     left: show.start * ppf - tileLeft,
                     width: show.duration * ppf,
                     minWidth: 3,
@@ -1129,17 +1242,6 @@ export function Timeline() {
                     G(null);
                   }}
                 >
-                  {sound && a ? (
-                    <Wave a={a} c={c} fps={p.fps} />
-                  ) : a && s.paths[a.id]?.thumb ? (
-                    <span
-                      className="thumbstrip"
-                      style={{
-                        backgroundImage:
-                          "url(" + JSON.stringify(s.paths[a.id].thumb) + ")",
-                      }}
-                    />
-                  ) : null}
                   {detail && (
                     <span className="nle-name">{c.text ?? c.name}</span>
                   )}
@@ -1340,6 +1442,19 @@ export function Timeline() {
                 </div>
               );
             })}
+            {paint.length > 0 && (
+              <LaneRaster
+                sound={sound}
+                items={paint}
+                track={t}
+                origin={tileLeft}
+                ppf={ppf}
+                zooming={gestureStart.current !== null && !ghost}
+                width={tileWidth}
+                height={s.row - 9}
+                fps={p.fps}
+              />
+            )}
             {p.transitions.map((j) => {
               const c = t.clips.find((c) => c.id === j.right);
               if (!c) return null;

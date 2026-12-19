@@ -486,9 +486,13 @@
 .nle-clip[data-overview] {
   border-radius: 0;
 }
-.nle-clip[data-overview] .thumbstrip {
-  opacity: 1;
-}
-.nle-clip[data-overview] :is(.waveform, .thumbstrip) {
-  image-rendering: pixelated;
+
+.track-window .lane-paint {
+  position: absolute;
+  left: 0;
+  top: 4px;
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+  z-index: -1;
 }

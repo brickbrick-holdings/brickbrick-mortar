@@ -287,26 +287,46 @@ export async function check({ page, invoke, root }) {
     });
     console.log("Dense sequence measurements", JSON.stringify(perf));
     const waveforms = await page.evaluate(() => {
-      const images = [
-        ...document.querySelectorAll(".nle-clip.sound .waveform"),
-      ];
-      return {
-        count: images.length,
-        distinct: new Set(images.map((i) => i.currentSrc)).size,
-        ready: images.every(
-          (i) =>
-            i.complete &&
-            i.currentSrc.startsWith("blob:") &&
-            i.naturalWidth === 512,
-        ),
-      };
+      const lanes = [...document.querySelectorAll(".nle-lane")].filter((lane) =>
+        lane.querySelector(".nle-clip.sound"),
+      );
+      return lanes.map((lane) => {
+        const canvases = lane.querySelectorAll("canvas.waveform");
+        const canvas = canvases[0];
+        const ctx = canvas.getContext("2d");
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const reds = new Set();
+        for (let i = 0; i < pixels.length; i += 4)
+          if (pixels[i + 3] === 255) reds.add(pixels[i]);
+        return {
+          count: canvases.length,
+          signal: reds.size,
+          width: canvas.offsetWidth,
+        };
+      });
     });
-    assert(waveforms.count > 0 && waveforms.ready);
-    assert.equal(waveforms.distinct, 1);
+    assert.equal(waveforms.length, 5);
+    for (const lane of waveforms) {
+      assert.equal(lane.count, 1);
+      assert(
+        lane.signal >= 3 && lane.width <= perf.tileLimit,
+        "Expected a bounded lane with visible peak and RMS data",
+      );
+    }
     console.log(
-      "PASS repeated audio reuses a single decoded waveform",
-      waveforms.count,
+      "PASS repeated audio renders peak and RMS data in five bounded canvases",
     );
+    // After the wheel stream, full-resolution canvases replace the temporarily scaled view.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            Array.from(
+              document.querySelectorAll(".track-window, .lane-paint"),
+            ).filter((el) => el.style.transform).length,
+        ),
+      )
+      .toBe(0);
     assert.equal(finished - start, 0);
     assert.equal(perf.initial, 500);
     assert(perf.zoomed < 100);
