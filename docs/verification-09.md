@@ -1,6 +1,6 @@
-# Mortar 0.9 development report
+# Mortar 0.9 release report
 
-**Release candidate [f56e128](https://github.com/brickbrick-holdings/brickbrick-mortar/commit/f56e1284a7ecca02987ee54f3267edfffd23ce0f).** The Windows measurements below use local release builds on an Intel Arc 140T. The public packages are built independently by [eight CI jobs](https://github.com/brickbrick-holdings/brickbrick-mortar/actions/runs/50458634714). All eight passed. The package inventory contains 24 files including the SHA-256 list and both Ed25519 updater manifests.
+**Stable release [f56e128](https://github.com/brickbrick-holdings/brickbrick-mortar/commit/f56e1284a7ecca02987ee54f3267edfffd23ce0f).** The Windows measurements below use local release builds on an Intel Arc 140T. The public packages are built independently by [eight CI jobs](https://github.com/brickbrick-holdings/brickbrick-mortar/actions/runs/50458634714). All eight passed. The package inventory contains 24 files including the SHA-256 list and both Ed25519 updater manifests.
 
 ## Gate status
 
@@ -106,7 +106,9 @@ Both packages are local development builds. The portable executable was launched
 
 Desktop jobs built Windows x64 and ARM64, universal macOS and Linux x64 and ARM64 packages. A separate job built WebAssembly. RISC-V Linux and FreeBSD compiled the portable engine and context libraries without native desktop dependencies. The library-only mixer reads 48 kHz stereo float WAV files. The desktop packages keep platform decoding enabled. The portable-only unit suite passed eight tests including frame-range PCM reads.
 
-The CI portable Windows x64 SHA-256 is <code>0bbb4cc9cdd5cd126028495fa63eb1163ead26455ac56b12264645074f1b6678</code>. For Windows ARM64 it is <code>4ff48b472b66c55879bbb03b219afefd40899ecc08230308c13cdce4ddcda516</code>. Both updater signatures verified against the embedded public key. The checksum file covers the other 23 files.
+The CI portable Windows x64 SHA-256 is <code>0bbb4cc9cdd5cd126028495fa63eb1163ead26455ac56b12264645074f1b6678</code>. For Windows ARM64 it is <code>4ff48b472b66c55879bbb03b219afefd40899ecc08230308c13cdce4ddcda516</code>. Both updater signatures verified against the embedded public key. The checksum file covers the other 23 files. All 24 [published assets](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.9.0) matched the CI files in both byte count and SHA-256.
+
+The Windows x64 updater test launched an isolated 0.8.0 copy, added a visual track, changed the theme, then used Update & Restart against the public channel. The replacement matched the x64 digest above, reopened the same project ID with the extra track and theme, reported no further update and removed its staging files. The fresh 0.8.0 profile starts with Untitled sequence. The test now expects this instead of the old bundled example.
 
 ## Director and integrations
 

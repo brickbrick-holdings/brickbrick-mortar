@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, link, mkdir, mkdtemp, readdir } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir } from "node:fs/promises";
 import { spawn, execFileSync } from "node:child_process";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -16,10 +16,8 @@ if (!previous || !expected)
 const root = await mkdtemp(join(tmpdir(), "mortar-update-")),
   exe = join(root, "Mortar.exe");
 await copyFile(resolve(previous), exe);
-const tools = join(root, "tools", "ffmpeg-9.1");
-await mkdir(tools, { recursive: true });
-for (const file of ["ffmpeg.exe", "ffprobe.exe"])
-  await link(resolve(".tools", file), join(tools, file));
+// Since 0.8, a fresh native profile starts with an empty sequence.
+const title = "Untitled sequence";
 const hash = async (p) => {
   const h = createHash("sha256");
   for await (const chunk of createReadStream(p)) h.update(chunk);
@@ -63,11 +61,19 @@ const exit = new Promise((done) => initial.once("exit", done));
 let browser, page;
 try {
   [browser, page] = await connect();
-  await expect(page.getByLabel("Project title")).toHaveText(
-    "Lunar field study",
-    { timeout: 60000 },
-  );
+  await expect(page.getByLabel("Project title")).toHaveText(title, {
+    timeout: 60000,
+  });
+  const projectId = () =>
+    page.evaluate(
+      async () =>
+        (await window.__TAURI__.core.invoke("load_project")).project.projectId,
+    );
+  const id = await projectId();
+  assert.ok(id);
+  const before = await page.locator(".nle-lane").count();
   await page.getByLabel("Add visual track").click();
+  await expect(page.locator(".nle-lane")).toHaveCount(before + 1);
   const tracks = await page.locator(".nle-lane").count();
   await page.getByLabel("Toggle theme").click();
   const theme = await page.locator("html").getAttribute("data-theme");
@@ -78,9 +84,8 @@ try {
   await exit;
   await expect.poll(() => hash(exe), { timeout: 20000 }).toBe(digest);
   [browser, page] = await connect();
-  await expect(page.getByLabel("Project title")).toHaveText(
-    "Lunar field study",
-  );
+  await expect(page.getByLabel("Project title")).toHaveText(title);
+  assert.equal(await projectId(), id);
   await expect(page.locator(".nle-lane")).toHaveCount(tracks);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   assert.equal(
@@ -105,7 +110,7 @@ try {
   if (initial.exitCode === null) initial.kill();
   // The replacement is a new process. Match its exact private QA path before closing it.
   const script =
-    "$target=$env:MORTAR_QA_UPDATE_EXE; Get-Process -Name Mortar -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $target} | ForEach-Object { [void]$_.CloseMainWindow(); if(-not $_.WaitForExit(3000)){$_.Kill()} }";
+    "$target=$env:MORTAR_QA_UPDATE_EXE; Get-Process -Name Mortar -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $target} | ForEach-Object { [void]$_.CloseMainWindow(); if(-not $_.WaitForExit(3000)){$_.Kill()} }; exit 0";
   execFileSync("powershell.exe", ["-NoProfile", "-Command", script], {
     env: { ...process.env, MORTAR_QA_UPDATE_EXE: exe },
     windowsHide: true,
