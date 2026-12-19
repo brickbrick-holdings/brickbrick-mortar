@@ -64,6 +64,13 @@ impl Reader {
         }
         Self::open(path)
     }
+    #[cfg(windows)]
+    pub fn frame_clock(&self) -> Option<(f64, f64)> {
+        self.data
+            .as_ref()
+            .filter(|r| r.yuv)
+            .map(|r| r.frame_clock())
+    }
     pub fn frame_surface(&mut self, seconds: f64) -> Result<FrameSurface<'_>> {
         if !seconds.is_finite() || seconds < 0. {
             return Err("Invalid seek time".into());
@@ -71,8 +78,7 @@ impl Reader {
         #[cfg(windows)]
         if self.is_yuv() {
             let r = self.data.as_mut().unwrap();
-            let format = r.matrix;
-            let (bytes, width, height) = r.at_nv12(seconds)?;
+            let (bytes, width, height, format) = r.at_nv12(seconds)?;
             return Ok(FrameSurface {
                 bytes,
                 width,

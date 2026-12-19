@@ -14,11 +14,7 @@ const cache = new Map<string, Cached>();
 let bytes = 0;
 // Only present cache coverage for the current resolution and compare view.
 let activeView = "";
-// Retain recent and upcoming pictures under one memory budget. Chromium
-// reports coarse memory tiers, and unknown or lower tiers get the smaller cap.
-const memory =
-  (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-const limit = (memory >= 8 ? 256 : 128) * 1024 * 1024;
+const limit = 128 * 1024 * 1024;
 const digests = new WeakMap<Clip, string>();
 function hash(c: Clip) {
   let id = digests.get(c);
@@ -184,7 +180,7 @@ export function presenter(
       const token = revision;
       const shuttle = playing ? state.shuttle : 0;
       // Spend idle transfer slots on a nearby scrub window at reduced quality.
-      // Keep at least a quarter of the browser cache for recent history.
+      // Keep at least half of the browser cache for recent history.
       const fill =
         pool &&
         playing &&
@@ -194,8 +190,8 @@ export function presenter(
         width * height <= 960 * 540;
       const ahead = fill
         ? Math.min(
-            Math.ceil(p.fps * 8),
-            Math.floor(limit / (width * height * 2)),
+            Math.ceil(p.fps * 3),
+            Math.floor(limit / (width * height * 3)),
           )
         : 2;
       if (!fill || horizon < f || horizon > f + ahead) horizon = f;

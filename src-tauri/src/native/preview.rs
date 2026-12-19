@@ -61,11 +61,35 @@ fn bypass(tracks: &mut [mortar_engine::model::Track]) {
     }
 }
 #[tauri::command]
-pub async fn sync_preview_project(revision: String, project: Project) -> R<()> {
+pub async fn sync_preview_project(app: AppHandle, revision: String, project: Project) -> R<()> {
     if revision.is_empty() || revision.len() > 96 {
         return Err("Invalid revision".into());
     }
     project.validate()?;
+    #[cfg(windows)]
+    {
+        let st = app.state::<Studio>();
+        for c in project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == "visual" && !t.muted)
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.start == 0)
+            .take(2)
+        {
+            if let Some(a) = project
+                .assets
+                .iter()
+                .find(|a| Some(&a.id) == c.asset_id.as_ref())
+            {
+                if let Ok(path) = st.source(&a.id) {
+                    super::scrub::schedule(a, path, c.source_in);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
     *lock() = Timeline {
         revision,
         edits: Some(Arc::new(project)),

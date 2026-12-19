@@ -267,6 +267,8 @@ impl Scene {
                 }
                 let at = self.bus.source(c, t.frame, p.fps);
                 let surface;
+                #[cfg(windows)]
+                let quick;
 
                 let mut identity = String::new();
                 let img = if let Some(id) = &c.asset_id {
@@ -281,25 +283,45 @@ impl Scene {
                     } else {
                         None
                     };
-                    let key = if let Some(path) = &proxy {
-                        format!("{id}:{}", path.display())
+                    #[cfg(windows)]
+                    let quick_frame = if self.preview
+                        && proxy.is_none()
+                        && w.max(h) <= 960
+                        && c.scale <= 1.
+                        && c.curves.get("scale").is_none_or(Vec::is_empty)
+                        && c.motion.is_empty()
+                    {
+                        quick = scrub::read(id, at, w, h);
+                        quick.as_ref().map(|sample| sample.surface())
                     } else {
-                        id.clone()
+                        None
                     };
-                    if !self.readers.contains_key(&key) {
-                        let path = if let Some(path) = proxy {
-                            path
+                    #[cfg(not(windows))]
+                    let quick_frame: Option<FrameSurface<'_>> = None;
+                    if let Some(sample) = quick_frame {
+                        identity = format!("scrub:{id}:{}", at.to_bits());
+                        sample
+                    } else {
+                        let key = if let Some(path) = &proxy {
+                            format!("{id}:{}", path.display())
                         } else {
-                            st.source(id)?
+                            id.clone()
                         };
-                        self.readers
-                            .insert(key.clone(), mortar_codecs::Reader::surface(&path)?);
-                    }
-                    let reader = self.readers.get_mut(&key).unwrap();
+                        if !self.readers.contains_key(&key) {
+                            let path = if let Some(path) = proxy {
+                                path
+                            } else {
+                                st.source(id)?
+                            };
+                            self.readers
+                                .insert(key.clone(), mortar_codecs::Reader::surface(&path)?);
+                        }
+                        let reader = self.readers.get_mut(&key).unwrap();
 
-                    let still = p.assets.iter().any(|a| a.id == *id && a.kind == "image");
-                    identity = format!("asset:{key}:{}", if still { 0 } else { at.to_bits() });
-                    reader.frame_surface(at)?
+                        let still = p.assets.iter().any(|a| a.id == *id && a.kind == "image");
+                        identity = format!("asset:{key}:{}", if still { 0 } else { at.to_bits() });
+                        reader.frame_surface(at)?
+                    }
                 } else if let Some(slot) = &c.placeholder {
                     let key = format!("slot:{w}:{h}:{}:{}", slot.index, slot.label);
                     if !self.titles.contains_key(&key) {
@@ -504,6 +526,8 @@ fn preview_queue() -> R<&'static std::sync::mpsc::SyncSender<PreviewJob>> {
         .map_err(Clone::clone)
 }
 pub mod preview;
+#[cfg(windows)]
+pub mod scrub;
 #[tauri::command]
 pub async fn graphics_driver() -> R<String> {
     tokio::task::spawn_blocking(|| gpu().map(|g| g.adapter.clone()))

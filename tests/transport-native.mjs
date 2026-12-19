@@ -48,7 +48,7 @@ export async function check({ root, page, invoke }) {
     const play = HTMLMediaElement.prototype.play;
     const nodes = new WeakMap();
     // Measure the editor's own fixture at the master bus, before the OS mixer.
-    // The tap outputs silence and never opens a microphone or stores audio.
+    // Only aggregate measurements of the synthetic sine are retained.
     const connect = AudioNode.prototype.connect;
     const stats = (window.fixtureSignal = {
       worklet: false,
@@ -61,34 +61,47 @@ export async function check({ root, page, invoke }) {
       const result = connect.call(this, target, ...options);
       if (this instanceof AudioWorkletNode) stats.worklet = true;
       if (target === this.context.destination && this instanceof GainNode) {
-        const tap = this.context.createScriptProcessor(4096, 1, 1);
+        // ScriptProcessor can discard entire 4096-frame blocks on a UI stall.
+        // Drain the audio stream instead. The tap has no speakers or microphone.
+        const tap = this.context.createMediaStreamDestination();
+        tap.channelCount = 1;
+        connect.call(this, tap);
+        const track = tap.stream.getAudioTracks()[0];
+        const processor = new MediaStreamTrackProcessor({
+          track,
+          maxBufferSize: 100,
+        });
+        const reader = processor.readable.getReader();
         let last = 0,
           quiet = 4800;
-        tap.onaudioprocess = (event) => {
-          let i = 0;
-          for (const sample of event.inputBuffer.getChannelData(0)) {
-            i++;
-            const value = Math.abs(sample);
-            if (Math.abs(sample - last) > 0.02 && stats.jumps.length < 8) {
-              stats.jumps.push([
-                last.toFixed(4),
-                sample.toFixed(4),
-                stats.segments,
-                quiet,
-                i,
-              ]);
+        stats.blocks = 0;
+        void (async () => {
+          for (;;) {
+            const { value: packet, done } = await reader.read();
+            if (done) return;
+            try {
+              const data = new Float32Array(packet.numberOfFrames);
+              packet.copyTo(data, { planeIndex: 0, format: "f32-planar" });
+              for (const [i, v] of data.entries()) {
+                const step = Math.abs(v - last);
+                if (step > 0.02 && stats.jumps.length < 8)
+                  stats.jumps.push([last, v, stats.segments, quiet, i]);
+                stats.peak = Math.max(stats.peak, Math.abs(v));
+                stats.step = Math.max(stats.step, step);
+                if (Math.abs(v) > 0.002) {
+                  if (quiet > packet.sampleRate * 0.03) stats.segments++;
+                  quiet = 0;
+                } else quiet++;
+                last = v;
+              }
+              stats.blocks++;
+            } finally {
+              packet.close();
             }
-            stats.peak = Math.max(stats.peak, value);
-            stats.step = Math.max(stats.step, Math.abs(sample - last));
-            if (value > 0.002) {
-              if (quiet > this.context.sampleRate * 0.03) stats.segments++;
-              quiet = 0;
-            } else quiet++;
-            last = sample;
           }
-        };
-        connect.call(this, tap);
-        connect.call(tap, target);
+        })().catch(() => {
+          stats.failed = true;
+        });
       }
       return result;
     };
@@ -143,6 +156,10 @@ export async function check({ root, page, invoke }) {
   await delay(220);
   const signal = await page.evaluate(() => window.fixtureSignal);
   console.log("Master sine measurement", JSON.stringify(signal));
+  assert.ok(
+    !signal.failed && signal.blocks > 0,
+    "Audio meter failed to initialize",
+  );
   assert(signal.worklet, "Transport worklet was not active");
   assert.equal(signal.segments, 3);
   assert(

@@ -308,9 +308,17 @@ impl Reader {
         }
         Ok(&self.image)
     }
-    pub fn at_nv12(&mut self, t: f64) -> Result<(&[u8], u32, u32)> {
+    pub fn frame_clock(&self) -> (f64, f64) {
+        (self.ts as f64 / CLOCK, self.period as f64 / CLOCK)
+    }
+    pub fn at_nv12(&mut self, t: f64) -> Result<(&[u8], u32, u32, f32)> {
         self.decode(t)?;
-        Ok((&self.packed, self.image.width(), self.image.height()))
+        Ok((
+            &self.packed,
+            self.image.width(),
+            self.image.height(),
+            self.matrix,
+        ))
     }
     fn decode(&mut self, t: f64) -> Result<()> {
         let goal = (t * CLOCK).round() as i64;

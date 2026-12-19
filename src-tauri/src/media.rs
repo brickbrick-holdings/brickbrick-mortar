@@ -370,7 +370,11 @@ async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
                 serde_json::to_vec(&a).map_err(msg)?,
             )
             .map_err(msg)?;
+            #[cfg(windows)]
+            let indexed = dest.join(file.file_name().ok_or("Invalid source name")?);
             std::fs::rename(temp.path(), dest).map_err(msg)?;
+            #[cfg(windows)]
+            crate::native::scrub::schedule(&a, indexed, 0.);
             Ok(a)
         })
         .await

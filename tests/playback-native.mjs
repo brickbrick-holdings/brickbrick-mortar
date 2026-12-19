@@ -97,6 +97,53 @@ export async function playback({ page, root, invoke }) {
       p,
     });
   if (process.argv.includes("--polish")) return polish();
+  async function jumps() {
+    const results = [];
+    const region = await page.locator('[data-clip-id="h264"]').boundingBox();
+    const ruler = await page.locator(".ticks").boundingBox();
+    for (const f of [127, 162, 139, 254, 221, 279]) {
+      await page.evaluate(() => {
+        const c = document.querySelector('[aria-label="Program preview"]');
+        window.seekResult = null;
+        document.querySelector(".ticks").addEventListener(
+          "pointerdown",
+          () => {
+            const t = performance.now(),
+              old = c.dataset.frame;
+            const done = () => {
+              if (c.dataset.frame !== old) {
+                window.seekResult = {
+                  cache: c.dataset.cache,
+                  frame: Number(c.dataset.frame),
+                  ms: performance.now() - t,
+                };
+                window.removeEventListener("mortar-frame", done);
+              }
+            };
+            window.addEventListener("mortar-frame", done);
+          },
+          { once: true, capture: true },
+        );
+      });
+      await page.mouse.click(ruler.x + (region.width * f) / 300, ruler.y + 10);
+      await page.waitForFunction(() => window.seekResult !== null, null, {
+        timeout: 3000,
+      });
+      const seek = await page.evaluate(() => window.seekResult);
+      assert.ok(
+        Math.abs(seek.frame - f) <= 1,
+        "Expected " + f + " but received " + seek.frame,
+      );
+      results.push(seek);
+    }
+
+    return results;
+  }
+  assert.ok(
+    (await page.evaluate(() => window.commits)) > 0,
+    "React commit counter did not initialize",
+  );
+  const cold = process.argv.includes("--cold-seeks");
   const all = [];
   for (const [quality, width, height] of [
     ["1", 1920, 1080],
@@ -109,6 +156,21 @@ export async function playback({ page, root, invoke }) {
       .poll(() => canvas.evaluate((c) => [c.width, c.height, c.dataset.frame]))
       .toEqual([width, height, "0"]);
     await page.waitForTimeout(400);
+    if (cold) {
+      if (width === 1920) continue;
+      const seeks = await jumps();
+      assert.ok(
+        seeks.every((v) => v.cache === "render"),
+        "Expected new monitor renders before playback",
+      );
+      console.log(
+        "Native presentation first-use",
+        width,
+        JSON.stringify(seeks),
+      );
+      all.push({ width, seeks });
+      continue;
+    }
     const trace = await page.evaluate(async () => {
       const c = document.querySelector('[aria-label="Program preview"]');
       const frames = [];
@@ -146,58 +208,28 @@ export async function playback({ page, root, invoke }) {
       seeks: [],
     };
     await page.waitForTimeout(340);
-    const region = await page.locator('[data-clip-id="h264"]').boundingBox();
-    const ruler = await page.locator(".ticks").boundingBox();
-    for (const f of [127, 162, 139, 254, 221, 279]) {
-      await page.evaluate(() => {
-        const c = document.querySelector('[aria-label="Program preview"]');
-        window.seekResult = null;
-        document.querySelector(".ticks").addEventListener(
-          "pointerdown",
-          () => {
-            const t = performance.now(),
-              old = c.dataset.frame;
-            const done = () => {
-              if (c.dataset.frame !== old) {
-                window.seekResult = {
-                  cache: c.dataset.cache,
-                  frame: Number(c.dataset.frame),
-                  ms: performance.now() - t,
-                };
-                window.removeEventListener("mortar-frame", done);
-              }
-            };
-            window.addEventListener("mortar-frame", done);
-          },
-          { once: true, capture: true },
-        );
-      });
-      await page.mouse.click(ruler.x + (region.width * f) / 300, ruler.y + 10);
-      await page.waitForFunction(() => window.seekResult !== null, null, {
-        timeout: 3000,
-      });
-      const seek = await page.evaluate(() => window.seekResult);
-      assert.ok(
-        Math.abs(seek.frame - f) <= 1,
-        "Expected " + f + " but received " + seek.frame,
-      );
-      sample.seeks.push(seek);
-    }
+    sample.seeks = await jumps();
     console.log("Native presentation", JSON.stringify(sample));
     all.push(sample);
   }
   for (const report of all) {
-    assert.equal(report.commits, 0);
-    assert.ok(
-      report.fps >= (report.width === 1920 ? 28 : 30),
-      "Playback gate failed at " + report.width,
-    );
+    if (!cold) {
+      assert.equal(report.commits, 0);
+      assert.ok(
+        report.fps >= (report.width === 1920 ? 28 : 30),
+        "Playback gate failed at " + report.width,
+      );
+    }
     if (report.width < 1920)
       assert.ok(
         report.seeks.every((s) => s.ms <= 25),
         "Seek gate failed at " + report.width,
       );
   }
-  console.log("PASS 90-frame native monitor and random seek gates");
+  console.log(
+    cold
+      ? "PASS indexed source, uncached monitor, reduced-resolution first frame"
+      : "PASS 90-frame native monitor and random seek gates",
+  );
   if (process.argv.includes("--dialogs")) await polish();
 }
