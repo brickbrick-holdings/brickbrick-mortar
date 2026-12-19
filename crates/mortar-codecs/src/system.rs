@@ -62,6 +62,8 @@ pub fn inspect(p: &Path) -> Result<Info> {
 pub struct Reader {
     track: Track,
     image: image::RgbaImage,
+    #[cfg(target_os = "macos")]
+    rgba: image::RgbaImage,
 }
 impl Reader {
     pub fn open(p: &Path) -> Result<Self> {
@@ -69,9 +71,24 @@ impl Reader {
         Ok(Self {
             track,
             image: image::RgbaImage::new(i.width, i.height),
+            #[cfg(target_os = "macos")]
+            rgba: image::RgbaImage::new(0, 0),
         })
     }
     pub fn at(&mut self, t: f64) -> Result<&image::RgbaImage> {
+        #[cfg(target_os = "macos")]
+        {
+            self.native_at(t)?;
+            self.rgba.clone_from(&self.image);
+            for px in self.rgba.pixels_mut() {
+                px.0.swap(0, 2);
+            }
+            Ok(&self.rgba)
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.native_at(t)
+    }
+    pub fn native_at(&mut self, t: f64) -> Result<&image::RgbaImage> {
         if self.track.read(t, self.image.as_mut())? != self.image.as_raw().len() {
             return Err("No image at the requested time".into());
         }

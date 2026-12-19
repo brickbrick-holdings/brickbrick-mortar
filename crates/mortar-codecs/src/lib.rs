@@ -42,7 +42,7 @@ pub fn float_wave(
 #[cfg(feature = "system-media")]
 mod native;
 #[cfg(feature = "system-media")]
-pub use native::{decode_pcm, inspect, pcm, Info, Reader, Writer};
+pub use native::{decode_pcm, inspect, pcm, FrameSurface, Info, Reader, Writer};
 #[cfg(not(feature = "system-media"))]
 pub use software::Writer;
 

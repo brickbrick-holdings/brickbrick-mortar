@@ -82,6 +82,7 @@ export type Clip = {
   matte?: Matte;
   curves?: Partial<Record<Axis | string, CurveKey[]>>;
   wheels?: number[][];
+  blur?: number;
   id: string;
   name: string;
   assetId: string | null;

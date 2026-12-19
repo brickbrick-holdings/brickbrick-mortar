@@ -53,11 +53,16 @@ unsafe fn attributes(hardware: bool) -> Win<IMFAttributes> {
     Ok(a)
 }
 fn source(p: &Path) -> Result<IMFSourceReader> {
+    source_mode(p, false)
+}
+fn source_mode(p: &Path, packed: bool) -> Result<IMFSourceReader> {
     let path = wide(p);
     unsafe {
         let a = attributes(true).map_err(msg)?;
-        a.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
-            .map_err(msg)?;
+        if !packed {
+            a.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
+                .map_err(msg)?;
+        }
         MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), &a).map_err(msg)
     }
 }
@@ -228,6 +233,9 @@ pub struct Reader {
     period: i64,
     stride: i32,
     pub yuv: bool,
+    packed: Vec<u8>,
+    rows: usize,
+    pub matrix: f32,
     _apartment: Apartment,
 }
 impl Reader {
@@ -236,7 +244,7 @@ impl Reader {
     }
     pub fn format(path: &Path, yuv: bool) -> Result<Self> {
         let _apartment = apartment()?;
-        let r = source(path)?;
+        let r = source_mode(path, yuv).or_else(|_| source(path))?;
         unsafe {
             select(
                 &r,
@@ -258,10 +266,13 @@ impl Reader {
             if w == 0 || h == 0 || w as u64 * h as u64 > 64_000_000 {
                 return Err("Invalid frame size".into());
             }
+            if yuv && (w | h) & 1 != 0 {
+                return Err("NV12 requires even dimensions".into());
+            }
             let stride = t
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                 .map(|s| s as i32)
-                .unwrap_or(-(w as i32) * 4);
+                .unwrap_or(if yuv { w as i32 } else { -(w as i32) * 4 });
             let rate = t.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30 << 32 | 1);
             let period =
                 (CLOCK * (rate as u32) as f64 / ((rate >> 32).max(1) as f64)).round() as i64;
@@ -273,84 +284,150 @@ impl Reader {
                 period,
                 stride,
                 yuv,
+                packed: Vec::new(),
+                rows: h as usize,
+                matrix: match t.GetUINT32(&MF_MT_YUV_MATRIX) {
+                    Ok(1) => 2.,
+                    Ok(2) => 1.,
+                    _ if h >= 720 => 2.,
+                    _ => 1.,
+                },
                 _apartment,
             })
         }
     }
     pub fn at(&mut self, t: f64) -> Result<&image::RgbaImage> {
-        let goal = (t * CLOCK).round() as i64;
-        // Media Foundation can present H.264 frame zero with a positive
-        // timestamp equal to the B-frame reorder delay. Anchor only once,
-        // before any seek, so repeated or reverse reads keep the same grid.
-        if self.origin.is_none() && goal > 10_000_000 {
-            self.at(0.)?;
+        self.decode(t)?;
+        if self.yuv {
+            let w = self.image.width() as usize;
+            let n = w * self.image.height() as usize;
+            for (i, px) in self.image.as_mut().chunks_exact_mut(4).enumerate() {
+                let uv = n + i / w / 2 * w + (i % w & !1);
+                px.copy_from_slice(&[self.packed[i], self.packed[uv], self.packed[uv + 1], 255]);
+            }
         }
-        if self.ts >= 0 && (goal + self.period / 2 < self.ts || goal - self.ts > 10_000_000) {
+        Ok(&self.image)
+    }
+    pub fn at_nv12(&mut self, t: f64) -> Result<(&[u8], u32, u32)> {
+        self.decode(t)?;
+        Ok((&self.packed, self.image.width(), self.image.height()))
+    }
+    fn decode(&mut self, t: f64) -> Result<()> {
+        let goal = (t * CLOCK).round() as i64;
+        if self.origin.is_none() && goal > 10_000_000 {
+            self.decode(0.)?;
+        }
+        // Stay sequential for nearby cuts. Flushing the decoder for a small
+        // forward hop costs more than discarding timestamps in the current GOP.
+        if self.ts >= 0 && (goal - self.ts < -self.period / 2 || goal - self.ts > 10_000_000) {
             seek(&self.r, goal)?;
             self.ts = -1;
         }
+        if self.ts >= 0 && goal - self.ts < self.period / 2 {
+            return Ok(());
+        }
+        let (w, h) = (self.image.width() as usize, self.image.height() as usize);
+        let mut last = None;
         for _ in 0..4096 {
-            if self.ts >= 0 && goal < self.ts + self.period / 2 {
-                break;
-            }
-            let Some((ts, data)) = next(&self.r, V)? else {
-                break;
-            };
-            let ts = ts.saturating_sub(*self.origin.get_or_insert(ts));
-            let (w, h) = (self.image.width() as usize, self.image.height() as usize);
-            if self.yuv {
-                let media = unsafe { self.r.GetCurrentMediaType(V).map_err(msg)? };
-                let size = unsafe { media.GetUINT64(&MF_MT_FRAME_SIZE).map_err(msg)? };
-                let stride = unsafe {
-                    media
-                        .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                        .unwrap_or((size >> 32) as u32)
-                } as usize;
-                let rows = (size as u32) as usize;
-                if rows < h
-                    || stride < w.next_multiple_of(2)
-                    || stride > 65536
-                    || rows > 65536
-                    || data.len() < stride * (rows + h.div_ceil(2))
-                {
-                    return Err("Truncated NV12 surface".into());
+            let (mut flags, mut stamp, mut sample) = (0, 0, None);
+            unsafe {
+                self.r
+                    .ReadSample(
+                        V,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        Some(&mut stamp),
+                        Some(&mut sample),
+                    )
+                    .map_err(msg)?;
+                if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                    return Err("Media decode failed".into());
                 }
-                for (y, row) in self.image.as_mut().chunks_exact_mut(w * 4).enumerate() {
-                    let uv = (rows + y / 2) * stride;
-                    for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
-                        pixel.copy_from_slice(&[
-                            data[y * stride + x],
-                            data[uv + (x & !1)],
-                            data[uv + (x & !1) + 1],
-                            255,
-                        ]);
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0
+                    || (self.origin.is_none() && sample.is_some())
+                {
+                    let media = self.r.GetCurrentMediaType(V).map_err(msg)?;
+                    let size = media.GetUINT64(&MF_MT_FRAME_SIZE).map_err(msg)?;
+                    self.stride = media
+                        .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                        .map(|x| x as i32)
+                        .unwrap_or(self.stride);
+                    self.rows = size as u32 as usize;
+                    match media.GetUINT32(&MF_MT_YUV_MATRIX) {
+                        Ok(1) => self.matrix = 2.,
+                        Ok(2) => self.matrix = 1.,
+                        _ => {}
                     }
                 }
-                self.ts = ts.max(0);
-                continue;
             }
-            // Some hardware decoders report macroblock-aligned storage only after the first sample.
-            if data.len() != self.stride.unsigned_abs() as usize * h {
-                let current = unsafe { self.r.GetCurrentMediaType(V).map_err(msg)? };
-                self.stride =
-                    unsafe { current.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_err(msg)? } as i32;
-            }
-            let stride = self.stride.unsigned_abs() as usize;
-            if stride < w * 4 || data.len() < stride * h {
-                return Err("Truncated video surface".into());
-            }
-            for (y, row) in self.image.as_mut().chunks_exact_mut(4 * w).enumerate() {
-                let offset = if self.stride < 0 { h - 1 - y } else { y } * stride;
-                for (dst, src) in row.chunks_exact_mut(4).zip(data[offset..].chunks_exact(4)) {
-                    dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+            let eos = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+            if let Some(s) = sample {
+                let ts = stamp.saturating_sub(*self.origin.get_or_insert(stamp));
+                // Keep a COM reference for the last short frame at EOF. No skipped pixels are mapped.
+                last = Some((ts.max(0), s));
+                if ts >= goal - self.period / 2 {
+                    break;
                 }
             }
-            self.ts = ts.max(0);
+            if eos {
+                break;
+            }
         }
-        if self.ts < 0 {
-            return Err("No decoded frame at this timestamp".into());
+        let Some((ts, sample)) = last else {
+            return if self.ts >= 0 {
+                Ok(())
+            } else {
+                Err("No decoded frame at this timestamp".into())
+            };
+        };
+        let stride = self.stride.unsigned_abs() as usize;
+        unsafe {
+            let buf = sample.ConvertToContiguousBuffer().map_err(msg)?;
+            let (mut ptr, mut len) = (std::ptr::null_mut(), 0);
+            buf.Lock(&mut ptr, None, Some(&mut len)).map_err(msg)?;
+            let copied = (|| -> Result<()> {
+                if ptr.is_null() || len == 0 {
+                    return Err("Empty video surface".into());
+                }
+                let data = std::slice::from_raw_parts(ptr, len as usize);
+                if self.yuv {
+                    if self.rows < h
+                        || stride < w
+                        || stride > 65536
+                        || self.rows > 65536
+                        || data.len() < stride * (self.rows + h / 2)
+                    {
+                        return Err("Truncated NV12 surface".into());
+                    }
+                    let n = w * h;
+                    self.packed.resize(n * 3 / 2, 0);
+                    if stride == w && self.rows == h {
+                        self.packed.copy_from_slice(&data[..n * 3 / 2]);
+                    } else {
+                        for (y, row) in self.packed.chunks_exact_mut(w).enumerate() {
+                            let start = if y < h { y } else { self.rows + y - h } * stride;
+                            row.copy_from_slice(&data[start..start + w]);
+                        }
+                    }
+                } else {
+                    if stride < w * 4 || data.len() < stride * h {
+                        return Err("Truncated video surface".into());
+                    }
+                    for (y, row) in self.image.as_mut().chunks_exact_mut(4 * w).enumerate() {
+                        let off = if self.stride < 0 { h - 1 - y } else { y } * stride;
+                        for (to, from) in row.chunks_exact_mut(4).zip(data[off..].chunks_exact(4)) {
+                            to.copy_from_slice(&[from[2], from[1], from[0], 255]);
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            buf.Unlock().map_err(msg)?;
+            copied?;
         }
-        Ok(&self.image)
+        self.ts = ts;
+        Ok(())
     }
 }
 

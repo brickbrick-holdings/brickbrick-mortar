@@ -16,14 +16,92 @@ fn srgb(x: f32) -> f32 {
         1.055 * x.powf(1. / 2.4) - 0.055
     }
 }
-fn grade(p: &[f32], color: [f32; 3]) -> [f32; 3] {
+// Seven equally spaced offsets per spline. Hue wraps across the red boundary.
+fn spline(knots: &[f32; 7], t: f32, cyclic: bool) -> f32 {
+    let u = t.clamp(0., 1.) * 6.;
+    let i = (u.floor() as i32).min(5);
+    let x = u - i as f32;
+    let [a, b, c, d] = [i - 1, i, i + 1, i + 2].map(|k| {
+        knots[if cyclic {
+            k.rem_euclid(6)
+        } else {
+            k.clamp(0, 6)
+        } as usize]
+    });
+    b + 0.5 * x * (c - a + x * (2. * a - 5. * b + 4. * c - d + x * (3. * (b - c) + d - a)))
+}
+fn secondary(rgb: [f32; 3], s: &[f32]) -> [f32; 3] {
+    let [r, g, b] = rgb.map(|x| x.clamp(0., 1.));
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let chroma = max - min;
+    let light = (max + min) * 0.5;
+    let sat = chroma / (1. - (2. * light - 1.).abs()).max(1e-6);
+    let hue = if chroma < 1e-6 {
+        0.
+    } else if r == max {
+        ((g - b) / chroma).rem_euclid(6.) / 6.
+    } else if g == max {
+        ((b - r) / chroma + 2.) / 6.
+    } else {
+        ((r - g) / chroma + 4.) / 6.
+    };
+    let delta = (hue - s[1]).abs();
+    let fade = |v: f32| (v * 24. + 0.5).clamp(0., 1.);
+    let weight = if s[0] != 0. {
+        fade(s[2] * 0.5 - delta.min(1. - delta))
+            * fade(sat - s[3])
+            * fade(light - s[4])
+            * fade(s[5] - light)
+    } else {
+        1.
+    };
+    let k: [[f32; 7]; 7] = std::array::from_fn(|i| std::array::from_fn(|j| s[6 + i * 7 + j]));
+    let h = (hue + spline(&k[4], hue, true)).rem_euclid(1.) * 6.;
+    let saturation = (sat + spline(&k[5], hue, true)).clamp(0., 1.);
+    let l = (light + spline(&k[6], hue, true)).clamp(0., 1.);
+    let ch = (1. - (2. * l - 1.).abs()) * saturation;
+    let mid = ch * (1. - (h.rem_euclid(2.) - 1.).abs());
+    let raw = match h as u32 {
+        0 => [ch, mid, 0.],
+        1 => [mid, ch, 0.],
+        2 => [0., ch, mid],
+        3 => [0., mid, ch],
+        4 => [mid, 0., ch],
+        _ => [ch, 0., mid],
+    };
+    let lum = spline(&k[0], r * 0.2126 + g * 0.7152 + b * 0.0722, false);
+    std::array::from_fn(|i| {
+        let v = raw[i] + l - ch * 0.5;
+        rgb[i] + weight * (v + lum + spline(&k[i + 1], v, false) - rgb[i])
+    })
+}
+fn grade(p: &[f32], mut color: [f32; 3]) -> [f32; 3] {
     let n = p[9] as usize;
-    if n < 2 {
-        if p.len() >= 33 {
-            let v = color.map(|x| (x * p[29].exp2() - 0.5) * p[30] + 0.5);
-            let l = v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
-            return std::array::from_fn(|i| mix(l, v[i], p[31]) + [0.15, 0., -0.15][i] * p[32]);
+    let start = 29 + 3 * n.pow(3);
+    if p.len() >= start + 4 {
+        let a = &p[start..];
+        let rgb = color.map(|v| (v * a[0].exp2() - 0.5) * a[1] + 0.5);
+        let l = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+        color = std::array::from_fn(|i| mix(l, rgb[i], a[2]) + [0.15, 0., -0.15][i] * a[3]);
+        if a.len() >= 13 {
+            let t = l.clamp(0., 1.);
+            for (wheel, weight) in
+                a[4..13]
+                    .chunks_exact(3)
+                    .zip([(1. - t).powi(2), 2. * t * (1. - t), t * t])
+            {
+                let (x, y) = (wheel[0], wheel[1] * 0.866);
+                for (v, d) in color.iter_mut().zip([x, -0.5 * x - y, -0.5 * x + y]) {
+                    *v += weight * (0.32 * d + wheel[2] * 0.5);
+                }
+            }
         }
+        if a.len() >= 68 {
+            color = secondary(color, &a[13..]);
+        }
+    }
+    if n < 2 {
         return color;
     }
     let pos = color.map(|v| v.clamp(0., 1.) * (n - 1) as f32);
@@ -121,12 +199,22 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
         return Err("Invalid layer".into());
     }
     let [w, h, sw, sh] = [p[0], p[1], p[2], p[3]].map(|v| v as usize);
-    if bg.len() != w * h * 4 || src.len() != sw * sh * 4 {
+    let packed = p[14] > 0. && (sw | sh) & 1 == 0 && src.len() == sw * sh * 3 / 2;
+    if bg.len() != w * h * 4 || (!packed && src.len() != sw * sh * 4) {
         return Err("Invalid surfaces".into());
     }
     let sample = |x: f32, y: f32| {
         let k = 4 * ((y as usize).min(sh - 1) * sw + (x as usize).min(sw - 1));
-        let v: [f32; 4] = std::array::from_fn(|i| src[k + i] as f32 / 255.);
+        let v: [f32; 4] = if packed {
+            let n = k / 4;
+            let uv = sw * sh + n / sw / 2 * sw + (n % sw & !1);
+            [src[n], src[uv], src[uv + 1], 255].map(|v| v as f32 / 255.)
+        } else {
+            std::array::from_fn(|i| src[k + i] as f32 / 255.)
+        };
+        if p[14] < 0. {
+            return [v[2], v[1], v[0], 1.];
+        }
         if p[14] == 0. {
             return v;
         }

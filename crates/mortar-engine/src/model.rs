@@ -129,6 +129,8 @@ pub struct Clip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wheels: Option<[[f32; 3]; 3]>,
     #[serde(default)]
+    pub blur: f64,
+    #[serde(default)]
     pub beats: Vec<i64>,
     pub markers: Vec<Marker>,
     pub link: Option<String>,

@@ -28,14 +28,71 @@ fn lut(pt:vec3u)->vec3f{
  let k=16u+3u*(pt.x+n*(pt.y+n*pt.z));
  return vec3f(params[start+k],params[start+k+1],params[start+k+2]);
 }
-fn grade(color:vec3f)->vec3f{
- if(params[start+9]<2.0){
-  if(u32(params[5u+layerIndex*3u])<33u){return color;}
-  let base=start+29u;
+fn splineIndex(i:i32,cyclic:bool)->u32{
+ return u32(select(clamp(i,0,6),(i+6)%6,cyclic));
+}
+fn spline(k:u32,t:f32,cyclic:bool)->f32{
+ let u=clamp(t,0.,1.)*6.;
+ let i=min(5,i32(u));
+ let x=u-f32(i);
+ let a=params[k+splineIndex(i-1,cyclic)];
+ let b=params[k+splineIndex(i,cyclic)];
+ let c=params[k+splineIndex(i+1,cyclic)];
+ let d=params[k+splineIndex(i+2,cyclic)];
+ return b+0.5*x*(c-a+x*(2.*a-5.*b+4.*c-d+x*(3.*(b-c)+d-a)));
+}
+fn secondary(rgb:vec3f,k:u32)->vec3f{
+ let v=clamp(rgb,vec3f(0),vec3f(1));
+ let high=max(max(v.r,v.g),v.b);
+ let low=min(min(v.r,v.g),v.b);
+ let chroma=high-low;
+ let light=(high+low)*0.5;
+ let sat=chroma/max(1e-6,1.-abs(2.*light-1.));
+ var hue=0.;
+ if(chroma>=1e-6){
+  if(high==v.x){hue=fract((v.y-v.z)/chroma/6.);}
+  else if(high==v.y){hue=((v.z-v.x)/chroma+2.)/6.;}
+  else{hue=((v.x-v.y)/chroma+4.)/6.;}
+ }
+ var weight=1.;
+ if(params[k]>0.){
+  let delta=abs(hue-params[k+1u]);
+  let distance=vec4f(params[k+2u]*0.5-min(delta,1.-delta),sat-params[k+3u],light-params[k+4u],params[k+5u]-light);
+  let f=clamp(distance*24.+0.5,vec4f(0.),vec4f(1.));
+  weight=f.x*f.y*f.z*f.w;
+ }
+ let base=k+6u;
+ let h=fract(hue+spline(base+28u,hue,true));
+ let s=clamp(sat+spline(base+35u,hue,true),0.,1.);
+ let l=clamp(light+spline(base+42u,hue,true),0.,1.);
+ let ramp=clamp(abs(fract(vec3f(h)+vec3f(0.,2./3.,1./3.))*6.-3.)-1.,vec3f(0),vec3f(1));
+ let adjusted=l+(ramp-0.5)*((1.-abs(2.*l-1.))*s);
+ let lum=spline(base,dot(v,vec3f(0.2126,0.7152,0.0722)),false);
+ let channels=vec3f(spline(base+7u,adjusted.r,false),spline(base+14u,adjusted.g,false),spline(base+21u,adjusted.b,false));
+ return mix(rgb,adjusted+lum+channels,weight);
+}
+fn grade(inputColor:vec3f)->vec3f{
+ var color=inputColor;
+ let n=u32(params[start+9u]);
+ let offset=29u+3u*n*n*n;
+ let len=u32(params[5u+layerIndex*3u]);
+ if(len>=offset+4u){
+  let base=start+offset;
   let primaries=(color*exp2(params[base])-0.5)*params[base+1u]+0.5;
   let l=dot(primaries,vec3f(0.2126,0.7152,0.0722));
-  return mix(vec3f(l),primaries,params[base+2u])+vec3f(0.15,0.0,-0.15)*params[base+3u];
+  color=mix(vec3f(l),primaries,params[base+2u])+vec3f(0.15,0.0,-0.15)*params[base+3u];
+  if(len>=offset+13u){
+   let t=clamp(l,0.,1.);
+   let weight=vec3f((1.-t)*(1.-t),2.*t*(1.-t),t*t);
+   for(var j=0u;j<3u;j++){
+    let i=base+4u+j*3u;
+    let x=params[i];let y=params[i+1u]*0.866;
+    color+=weight[j]*(vec3f(x,-0.5*x-y,-0.5*x+y)*0.32+params[i+2u]*0.5);
+   }
+  }
+  if(len>=offset+68u){color=secondary(color,base+13u);}
  }
+ if(n<2u){return color;}
  let c=clamp(color,vec3f(0),vec3f(1))*(params[start+9]-1.0);
  let a=vec3u(floor(c));let b=vec3u(ceil(c));let t=fract(c);
  return mix(
@@ -51,6 +108,7 @@ fn tex(pos:vec2f,size:vec2f)->vec4f{
    let uv=stride*u32(size.y)+(q.y/2u)*stride+(q.x&~1u);
    c=vec4f(sample8(off),sample8(uv),sample8(uv+1u),1.0);
  }else{c=unpack4x8unorm(pixel(off));}
+ if(params[start+14]<0.0){return vec4f(c.bgr,1.0);}
  if(params[start+14]>0.0){
  let v=c.xyz-vec3f(16.0,128.0,128.0)/255.0;
  if(params[start+14]==2.0){return vec4f(1.164*v.x+vec3f(1.793*v.z,-0.213*v.y-0.533*v.z,2.112*v.y),1);}
@@ -113,7 +171,10 @@ fn applyLayer(i:u32,bottom:vec3f)->vec3f{
  default:{}
  }
  let base=floor(s-0.5);let t=fract(s-0.5);
- var src=mix(mix(tex(base,size),tex(base+vec2f(1,0),size),t.x),mix(tex(base+vec2f(0,1),size),tex(base+1.0,size),t.x),t.y);
+ var src=tex(base,size);
+ if(any(t!=vec2f(0.))){
+    src=mix(mix(src,tex(base+vec2f(1,0),size),t.x),mix(tex(base+vec2f(0,1),size),tex(base+1.0,size),t.x),t.y);
+ }
  if(params[start+15]>0.0){src=verticalGaussian(s,size,params[start+15]);}
  let old=srgb(bottom);
  let col=composite(old,clamp(mix(grade(src.xyz),vec3f(params[start+13]),params[start+12]),vec3f(0),vec3f(1)),mode);

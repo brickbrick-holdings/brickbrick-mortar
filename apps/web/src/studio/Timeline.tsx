@@ -1878,12 +1878,17 @@ export function Timeline() {
                       return;
                     e.preventDefault();
                     e.currentTarget.setPointerCapture(e.pointerId);
-                    ui({ playing: false, join: "", marker: "" });
-                    scrub(
-                      (e.clientX -
-                        e.currentTarget.getBoundingClientRect().left) /
-                        ppf,
+                    cancelAnimationFrame(seekAnimation.current);
+                    seekAnimation.current = 0;
+                    const frame = Math.max(
+                      0,
+                      Math.round(
+                        (e.clientX -
+                          e.currentTarget.getBoundingClientRect().left) /
+                          ppf,
+                      ),
                     );
+                    ui({ playing: false, join: "", marker: "", frame });
                   }}
                   onPointerMove={(e) => {
                     if (

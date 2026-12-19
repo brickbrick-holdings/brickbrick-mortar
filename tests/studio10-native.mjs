@@ -4,6 +4,12 @@ import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 export async function check({ root, invoke, page, pid }) {
+  if (process.argv.includes("--playback") || process.argv.includes("--polish"))
+    return (await import("./playback-native.mjs")).playback({
+      root,
+      invoke,
+      page,
+    });
   const dialog = (name) =>
     execFileSync(
       "powershell.exe",
@@ -33,7 +39,7 @@ export async function check({ root, invoke, page, pid }) {
       "-f",
       "lavfi",
       "-i",
-      "color=black:s=640x360:r=30:d=4,drawbox=color=white:t=fill:enable='between(t,1,1.99)+gte(t,3)'",
+      "color=black:s=640x360:r=30:d=4,drawbox=color=white:t=fill:enable='between(t,1,1.99)+gte(t,3)',drawbox=x=44:y=46:w=44:h=44:color=red:t=fill:enable='between(t,2.2,2.4)'",
       "-f",
       "lavfi",
       "-i",
@@ -140,6 +146,9 @@ export async function check({ root, invoke, page, pid }) {
   const { project, revision } = await invoke("load_project");
   project.assets = [a];
   await invoke("save_project", { project, revision });
+  const verifyGrade = await (
+    await import("./grade-native.mjs")
+  ).localGrade(invoke);
   await page.reload();
   const media = page.locator(".asset3").first();
   await media.waitFor();
@@ -327,6 +336,11 @@ export async function check({ root, invoke, page, pid }) {
   await btn("Match Reference Frame").click();
   await wait(1200);
   assert.equal(track(await state()).clips[0].look?.length, 64);
+  await verifyGrade({
+    page,
+    btn,
+    current: async () => track(await state()).clips[0],
+  });
   await btn("A/B").click();
   await expect(page.getByLabel("Comparison wipe")).toBeVisible();
   await page.screenshot({ path: join(root, "matched.png") });
@@ -408,5 +422,8 @@ export async function check({ root, invoke, page, pid }) {
       console.log("PASS photo grade and single undo", ext);
     }
     console.log("PASS 4913 LUT entries, PNG, JPEG and WebP via native pickers");
+    await (
+      await import("./playback-native.mjs")
+    ).playback({ root, invoke, page });
   }
 }

@@ -573,6 +573,53 @@ pub mod gpu {
         }
     }
     #[test]
+    fn spline_gradient_and_animated_mask() {
+        let gpu = pollster::block_on(Compositor::new()).unwrap();
+        let bg = [0, 0, 0, 255].repeat(256);
+        let ramp = (0..=255u8).flat_map(|v| [v, v, v, 255]).collect::<Vec<_>>();
+        let mut p = vec![
+            256., 1., 256., 1., 0.5, 0.5, 1., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            0.5, 0.5, 1., 1., 0., 0., 1., 1., 1., 0., 1., 1., 0.,
+        ];
+        p.resize(97, 0.);
+        p[48..55].copy_from_slice(&[0., 0.01, 0.025, 0.04, 0.025, 0.01, 0.]);
+        let pixels = gpu.layer(&bg, &ramp, &p).unwrap();
+        let expected = reference::layer(&bg, &ramp, &p).unwrap();
+        assert!(pixels.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1));
+        let curve = pixels.chunks_exact(4).map(|x| x[0]).collect::<Vec<_>>();
+        assert!(curve[128] > 135 && curve.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] <= 2));
+        assert!(curve.iter().collect::<std::collections::HashSet<_>>().len() > 230);
+        let rgb = (0..=255u8)
+            .flat_map(|x| [x, 90, 40, 255])
+            .collect::<Vec<_>>();
+        p[42..48].copy_from_slice(&[1., 0.08, 0.32, 0.2, 0.1, 0.8]);
+        p[76..83].fill(0.125);
+        let expected = reference::layer(&bg, &rgb, &p).unwrap();
+        let pixels = gpu.layer(&bg, &rgb, &p).unwrap();
+        assert!(pixels.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2));
+        assert_ne!(pixels, rgb);
+        p[17] = 1.;
+        p[22] = 0.35;
+        let white = [255, 255, 255, 255].repeat(256);
+        for i in 0..=4 {
+            let t = i as f32 / 4.;
+            p[19] = 0.05 + t * 0.65;
+            p[20] = 0.25 + 0.5 * t;
+            let pixels = gpu.layer(&bg, &white, &p).unwrap();
+            let cpu = reference::layer(&bg, &white, &p).unwrap();
+            assert!(pixels.iter().zip(cpu).all(|(a, b)| a.abs_diff(b) <= 2));
+            assert_eq!(pixels[(64 + i * 32) * 4], 255);
+            assert_eq!(pixels[0], 0);
+            assert!(
+                pixels
+                    .chunks_exact(4)
+                    .filter(|v| v[0] > 0 && v[0] < 255)
+                    .count()
+                    >= 3
+            );
+        }
+    }
+    #[test]
     fn parity() {
         let gpu = pollster::block_on(Compositor::new()).unwrap();
         let bg = [0, 0, 0, 255].repeat(177);

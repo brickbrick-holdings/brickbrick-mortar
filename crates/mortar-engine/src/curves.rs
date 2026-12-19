@@ -22,7 +22,8 @@ impl Key {
     }
 }
 pub fn valid(c: &Clip) -> bool {
-    c.color_curves.as_ref().is_none_or(|v| v.valid())
+    (0.0..=100.).contains(&c.blur)
+        && c.color_curves.as_ref().is_none_or(|v| v.valid())
         && c.matte.as_ref().is_none_or(|m| m.valid())
         && c.wheels
             .is_none_or(|w| w.iter().flatten().all(|v| v.abs() <= 1.))
@@ -39,6 +40,10 @@ pub fn valid(c: &Clip) -> bool {
                     | "contrast"
                     | "temperature"
                     | "saturation"
+                    | "liftY"
+                    | "gammaY"
+                    | "gainY"
+                    | "blur"
                     | "intensity"
                     | "feather"
                     | "maskX"
@@ -54,6 +59,13 @@ pub fn valid(c: &Clip) -> bool {
                 && keys.iter().all(|k| {
                     k.frame >= 0
                         && k.value.abs() <= 100000.
+                        && match name.as_str() {
+                            "liftY" | "gammaY" | "gainY" => k.value.abs() <= 1.,
+                            "blur" => (0.0..=100.).contains(&k.value),
+                            "maskX" | "maskY" | "feather" => (0.0..=1.).contains(&k.value),
+                            "maskWidth" | "maskHeight" => (0.001..=1.).contains(&k.value),
+                            _ => true,
+                        }
                         && (!matches!(name.as_str(), "scale" | "stretchY")
                             || (0.05..=8.).contains(&k.value))
                         && (name != "speed" || (0.05..=16.).contains(&k.value))

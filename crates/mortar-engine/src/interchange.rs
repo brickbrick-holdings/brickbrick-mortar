@@ -161,13 +161,33 @@ pub fn otio(p: &Project) -> R<Value> {
             } else {
                 json!({"OTIO_SCHEMA":"MissingReference.1"})
             };
-            children.push(json!({"OTIO_SCHEMA":"Clip.2","name":c.name,"source_range":range(c.source_in*p.fps,c.duration,p.fps),"enabled":!c.disabled,"media_references":{"DEFAULT_MEDIA":reference},"active_media_reference_key":"DEFAULT_MEDIA","metadata":{"mortar_clip":c}}));
+            if let Some(d) = p
+                .transitions
+                .iter()
+                .find(|d| d.right == c.id && d.kind == "fade")
+            {
+                let half = d.duration / 2;
+                children.push(json!({"OTIO_SCHEMA":"Transition.1","name":"Dissolve","transition_type":"SMPTE_Dissolve","in_offset":time(half as f64,p.fps),"out_offset":time((d.duration-half) as f64,p.fps),"metadata":{"mortar_id":d.id}}));
+            }
+            let mut effects = vec![];
+            if c.speed != 1. || c.reverse {
+                effects.push(json!({"OTIO_SCHEMA":"LinearTimeWarp.1","name":"Speed","effect_name":"LinearTimeWarp","time_scalar":if c.reverse{-c.speed}else{c.speed}}));
+            }
+            if c.opacity != 1. {
+                effects.push(json!({"OTIO_SCHEMA":"Effect.1","name":"Opacity","effect_name":"Opacity","metadata":{"opacity":c.opacity}}));
+            }
+            children.push(json!({"OTIO_SCHEMA":"Clip.2","effects":effects,"name":c.name,"source_range":range(c.source_in*p.fps,c.duration,p.fps),"enabled":!c.disabled,"media_references":{"DEFAULT_MEDIA":reference},"active_media_reference_key":"DEFAULT_MEDIA","metadata":{"mortar_clip":c}}));
             previous = c.start + c.duration;
         }
         tracks.push(json!({"OTIO_SCHEMA":"Track.1","name":t.id,"kind":if t.kind=="audio"{"Audio"}else{"Video"},"enabled":!t.muted,"children":children,"metadata":{"mortar_mix":t.mix}}));
     }
     let mut metadata = serde_json::to_value(p).map_err(|e| e.to_string())?;
     metadata["tracks"] = json!([]);
+    metadata["transitions"] = json!(p
+        .transitions
+        .iter()
+        .filter(|tr| tr.kind != "fade")
+        .collect::<Vec<_>>());
     Ok(
         json!({"OTIO_SCHEMA":"Timeline.1","name":p.name,"metadata":{"mortar":metadata},"global_start_time":time(0.,p.fps),"tracks":{"OTIO_SCHEMA":"Stack.1","children":tracks}}),
     )
@@ -219,10 +239,36 @@ pub fn read_otio(v: &Value, default_rate: f64) -> R<Project> {
         }
         track.muted = t["enabled"] == false;
         let mut start = 0i64;
+        let mut seam = None;
         for node in t["children"].as_array().ok_or("Expected a track")? {
+            if node["OTIO_SCHEMA"] == "Transition.1" {
+                if node["transition_type"] != "SMPTE_Dissolve"
+                    || track.kind != "visual"
+                    || seam.is_some()
+                {
+                    return Err("Unsupported OTIO transition".into());
+                }
+                let left = track
+                    .clips
+                    .last()
+                    .filter(|c| c.start + c.duration == start)
+                    .ok_or("Dissolve needs a left clip")?;
+                let duration = ((seconds(&node["in_offset"])? + seconds(&node["out_offset"])?)
+                    * fps)
+                    .round() as i64;
+                let id = node["metadata"]["mortar_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("dissolve{serial}"));
+                seam = Some((left.id.clone(), duration, id));
+                continue;
+            }
             let r = &node["source_range"];
             let len = (seconds(&r["duration"])? * fps).round() as i64;
             if node["OTIO_SCHEMA"] == "Gap.1" {
+                if seam.is_some() {
+                    return Err("Dissolve cannot join a gap".into());
+                }
                 start += len;
                 continue;
             }
@@ -231,6 +277,30 @@ pub fn read_otio(v: &Value, default_rate: f64) -> R<Project> {
             }
             serial += 1;
             let name = node["name"].as_str().unwrap_or("Untitled");
+            let mut speed = None;
+            let mut opacity = None;
+            for effect in node["effects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["enabled"] != false)
+            {
+                if effect["OTIO_SCHEMA"] == "LinearTimeWarp.1" {
+                    speed = Some(
+                        effect["time_scalar"]
+                            .as_f64()
+                            .filter(|v| (0.05..=16.).contains(&v.abs()))
+                            .ok_or("Unsupported time scalar")?,
+                    );
+                } else if effect["effect_name"] == "Opacity" {
+                    opacity = Some(
+                        effect["metadata"]["opacity"]
+                            .as_f64()
+                            .filter(|v| (0.0..=1.).contains(v))
+                            .ok_or("Invalid opacity")?,
+                    );
+                }
+            }
             let mut c = if !node["metadata"]["mortar_clip"].is_null() {
                 serde_json::from_value(node["metadata"]["mortar_clip"].clone())
                     .map_err(|e| e.to_string())?
@@ -258,13 +328,30 @@ pub fn read_otio(v: &Value, default_rate: f64) -> R<Project> {
                     width: 0,
                     height: 0,
                     has_audio: track.kind == "audio",
-                    duration_sec: seconds(&r["start_time"])? + len as f64 / fps,
+                    duration_sec: seconds(&r["start_time"])?
+                        + len as f64 * speed.unwrap_or(1.).abs() / fps,
                     peaks: vec![],
                     rms: vec![],
                 });
                 c.asset_id = Some(id);
                 c
             };
+            if let Some(v) = speed {
+                c.speed = v.abs();
+                c.reverse = v < 0.;
+            }
+            if let Some(v) = opacity {
+                c.opacity = v;
+            }
+            if let Some((left, duration, id)) = seam.take() {
+                p.transitions.push(Transition {
+                    id,
+                    left,
+                    right: c.id.clone(),
+                    kind: "fade".into(),
+                    duration,
+                });
+            }
             c.name = name.to_owned();
             c.start = start;
             c.duration = len;
@@ -273,6 +360,9 @@ pub fn read_otio(v: &Value, default_rate: f64) -> R<Project> {
             track.clips.push(c);
             start += len;
         }
+        if seam.is_some() {
+            return Err("Dissolve needs a right clip".into());
+        }
         p.tracks.push(track)
     }
     finish(p)
@@ -280,6 +370,40 @@ pub fn read_otio(v: &Value, default_rate: f64) -> R<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effects_and_odd_dissolve_without_private_clip_data() {
+        let clip = |v: f64| json!({"OTIO_SCHEMA":"Clip.1","name":"A","media_reference":{"target_url":"file:///offline.mov"},"source_range":range(15.,60,30.),"effects":[{"OTIO_SCHEMA":"LinearTimeWarp.1","time_scalar":v},{"OTIO_SCHEMA":"Effect.1","effect_name":"Opacity","metadata":{"opacity":0.7}}]});
+        let src = json!({"OTIO_SCHEMA":"Timeline.1","tracks":{"children":[{"kind":"Video","children":[clip(1.5),{"OTIO_SCHEMA":"Transition.1","transition_type":"SMPTE_Dissolve","in_offset":time(4.,30.),"out_offset":time(5.,30.)},clip(-0.75)]}]}});
+        let first = read_otio(&src, 30.).unwrap();
+        let saved = otio(&first).unwrap();
+        for external in [false, true] {
+            let mut file = saved.clone();
+            if external {
+                file["metadata"] = json!({});
+                for c in file["tracks"]["children"][0]["children"]
+                    .as_array_mut()
+                    .unwrap()
+                {
+                    c["metadata"] = json!({});
+                }
+            }
+            let p = read_otio(&file, 30.).unwrap();
+            let clips = &p.tracks[0].clips;
+            assert_eq!(
+                (
+                    clips[0].speed,
+                    clips[0].opacity,
+                    clips[1].speed,
+                    clips[1].start,
+                    clips[1].source_in
+                ),
+                (1.5, 0.7, 0.75, 60, 0.5)
+            );
+            assert!(clips[1].reverse);
+            assert_eq!(p.transitions.len(), 1);
+            assert_eq!(p.transitions[0].duration, 9);
+        }
+    }
     #[test]
     fn captions_and_otio() {
         let s="1\n00:00:00,500 --> 00:00:01,500\nA line\nSecond line\n\n2\n00:00:01,000 --> 00:00:02,000\nTwo\n\n";

@@ -907,7 +907,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             legacy_media,
-            native::preview_frame,
+            native::preview::preview_pool,
+            native::preview::preview_frame,
+            native::preview::preview_frame_nv12,
+            native::preview::sync_preview_project,
             native::graphics_driver,
             native::index_shots,
             template_video,

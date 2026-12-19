@@ -10,7 +10,7 @@ type Result = Pick<
   | "wheels"
   | "intensity"
   | "look"
->;
+> & { refinement?: "applied" | "fallback" };
 export function MatchReference({
   c,
   p,
@@ -23,13 +23,28 @@ export function MatchReference({
   const [source, choose] = useState(""),
     [refAt, seek] = useState(0),
     [lut, table] = useState(true),
-    [vision, available] = useState(false),
+    [vision, available] = useState(""),
     [refine, ai] = useState(false),
     [busy, work] = useState(false);
   useEffect(() => {
-    void ipc<{ managed: boolean; configured: string[] }>("get_settings")
-      .then((v) => available(v.managed || v.configured.includes("gemini")))
-      .catch(() => available(false));
+    void ipc<{
+      managed: boolean;
+      configured: string[];
+      provider: string;
+      localUrl: string;
+    }>("get_settings")
+      .then((v) =>
+        available(
+          v.managed
+            ? "Mortar Cloud"
+            : v.provider === "local" && /\/v1beta\/?$/.test(v.localUrl)
+              ? "the local vision endpoint"
+              : v.configured.includes("gemini")
+                ? "Gemini"
+                : "",
+        ),
+      )
+      .catch(() => available(""));
   }, []);
   const other = p.tracks
     .filter((t) => t.kind === "visual")
@@ -45,19 +60,27 @@ export function MatchReference({
         reference: reference ?? null,
         refAt,
         lut,
-        refine: vision && refine,
+        refine: !!vision && refine,
       });
       if (!result) return;
       if (useProject.getState().project !== p)
         throw Error("The timeline changed. Match again on the current clip.");
+      const { refinement, ...values } = result;
       edit((d) => {
         const h = locate(d, c.id);
         if (!h || h.t.locked) throw Error("Unlock this track first");
-        Object.assign(h.c, result, {
+        Object.assign(h.c, values, {
           lookName: result.look ? "Reference · 17³" : "",
         });
       });
-      ui({ status: "Matched grade applied. Use A/B in Program to compare." });
+      ui({
+        status:
+          refinement === "fallback"
+            ? "AI refinement unavailable. Applied the local match."
+            : refinement === "applied"
+              ? "AI refinement applied. Use A/B in Program to compare."
+              : "Matched grade applied. Use A/B in Program to compare.",
+      });
     } catch (e) {
       error(e);
     } finally {
@@ -120,7 +143,7 @@ export function MatchReference({
         </label>
       )}
       {vision && refine && (
-        <p>Send the reference and graded frame to Gemini.</p>
+        <p>Send the reference and graded frame to {vision}.</p>
       )}
       <button onClick={run}>
         {busy

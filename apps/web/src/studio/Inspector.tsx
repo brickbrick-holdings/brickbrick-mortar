@@ -420,7 +420,7 @@ export function Inspector() {
               </button>
             )}
             <ColorSplines c={c} write={field} />
-            <Wheels c={c} write={field} />
+            <Wheels c={c} write={field} frame={relative} />
             {range("Exposure (EV)", "exposure", -3, 3, 0.05)}
             {range("Contrast", "contrast", 0, 3, 0.01)}
             {range("Saturation", "saturation", 0, 3, 0.01)}
@@ -508,6 +508,20 @@ export function Inspector() {
                 />
               );
             })}
+            <AnimatedInput
+              c={c}
+              write={field}
+              frame={relative}
+              axis="blur"
+              label="Gaussian blur"
+              min={0}
+              max={100}
+              step={0.25}
+              unit=" px"
+              reset={0}
+              value={c.blur ?? 0}
+              change={(v) => field("blur", v)}
+            />
             <MatteControls c={c} frame={relative} write={field} />
             <Graph key={c.id} c={c} frame={relative} write={field} />
             {range("Opacity", "opacity", 0, 1, 0.01)}

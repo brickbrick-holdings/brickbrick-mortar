@@ -1,13 +1,24 @@
 import { useEffect, useRef } from "react";
-import { sample, type Project, type Clip } from "./model";
-import { playable } from "./edits";
+import { end, sample, type Project, type Clip } from "./model";
+import { previewPool } from "./PreviewPool";
+import { yuvCanvas } from "./YuvCanvas";
 import { ipc, useUI } from "./session";
 
-const cache = new Map<string, { frame: number; image: ImageBitmap }>();
+type Cached = {
+  frame: number;
+  data: Uint8Array<ArrayBuffer>;
+  raw?: Uint8Array<ArrayBuffer>;
+  split: number;
+};
+const cache = new Map<string, Cached>();
 let bytes = 0;
 // Only present cache coverage for the current resolution and compare view.
 let activeView = "";
-const limit = 128 * 1024 * 1024;
+// Retain recent and upcoming pictures under one memory budget. Chromium
+// reports coarse memory tiers, and unknown or lower tiers get the smaller cap.
+const memory =
+  (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+const limit = (memory >= 8 ? 256 : 128) * 1024 * 1024;
 const digests = new WeakMap<Clip, string>();
 function hash(c: Clip) {
   let id = digests.get(c);
@@ -51,136 +62,239 @@ function key(p: Project, f: number) {
 }
 export function presenter(
   surface: HTMLCanvasElement,
-  screen: CanvasRenderingContext2D,
   fail: (reason: string) => void,
   refresh: () => void,
 ) {
+  const gl = yuvCanvas(surface),
+    pool = gl ? previewPool(surface) : null;
+  const screen = (gl ? document.createElement("canvas") : surface).getContext(
+    "2d",
+  )!;
+  const mode = gl ? "nv12" : "rgba";
+  surface.dataset.transport = mode;
   let alive = true,
-    pending = false,
     last = "",
-    current: Project | undefined;
+    revision = "",
+    current: Project | undefined,
+    proxy = -1,
+    ready = Promise.resolve(),
+    wanted = "",
+    view = "",
+    serial = 0,
+    notice = 0,
+    lastNotify = 0;
+  const running = new Set<string>();
+  let horizon = 0,
+    duration = 0;
   void ipc<string>("graphics_driver")
     .then((name) => (surface.dataset.gpu = name))
     .catch(() => {});
-  const show = (image: ImageBitmap, k: string) => {
-    if (k === last) return;
-    screen.drawImage(image, 0, 0, surface.width, surface.height);
+  function notify() {
+    const emit = () => {
+      window.clearTimeout(notice);
+      notice = 0;
+      lastNotify = performance.now();
+      window.dispatchEvent(new Event("mortar-cache"));
+    };
+    if (!useUI.getState().playing || performance.now() - lastNotify >= 250)
+      emit();
+    else if (!notice)
+      notice = window.setTimeout(emit, 250 - (performance.now() - lastNotify));
+  }
+  const unsubscribe = useUI.subscribe((n, b) => {
+    if (!n.playing && b.playing) notify();
+  });
+  function show(frame: Cached, k: string, split: number) {
+    if (k === last || !alive || k !== wanted) return;
+    const { width: w, height: h } = surface;
+    if (gl) gl.draw(frame.data, frame.raw, split);
+    else {
+      screen.putImageData(
+        new ImageData(new Uint8ClampedArray(frame.data.buffer), w, h),
+        0,
+        0,
+      );
+      if (frame.raw)
+        screen.putImageData(
+          new ImageData(new Uint8ClampedArray(frame.raw.buffer), w, h),
+          0,
+          0,
+          0,
+          0,
+          Math.round(w * split),
+          h,
+        );
+    }
+    last = k;
     surface.dataset.presented = String(
       Number(surface.dataset.presented || 0) + 1,
     );
-    last = k;
+    surface.dataset.frame = String(frame.frame);
     window.dispatchEvent(new Event("mortar-frame"));
-  };
+  }
   return {
+    screen,
+    legacy() {
+      wanted = last = "";
+      gl?.legacy(screen.canvas);
+    },
     close() {
       alive = false;
+      unsubscribe();
+      clearTimeout(notice);
+      pool?.close();
+      gl?.close();
     },
     draw(p: Project, f: number) {
-      current = p;
-      const { compare, wipe, gradeBypass } = useUI.getState();
-      const fraction = gradeBypass ? 1 : compare ? wipe / 100 : 0;
-      const view = "@" + surface.width + "x" + surface.height + "/" + fraction;
-      if (view !== activeView) {
-        activeView = view;
-        window.dispatchEvent(new Event("mortar-cache"));
-      }
-      const k = key(p, f) + view,
-        cached = cache.get(k);
-      if (cached) {
-        cache.delete(k);
-        cache.set(k, cached);
-        show(cached.image, k);
-        return;
-      }
-      if (pending) return;
-      const tracks = p.tracks
-        .filter((t) => t.kind === "visual" && !t.muted)
-        .map((t) => ({ ...t, clips: t.clips.filter((c) => sample(p, c, f)) }));
-      const width = surface.width,
+      const state = useUI.getState(),
+        { compare, wipe, gradeBypass, playing, proxyRevision } = state;
+      const fraction = gradeBypass ? 1 : compare ? wipe / 100 : 0,
+        width = surface.width,
         height = surface.height;
-      pending = true;
-      const render = (raw: boolean) =>
-        ipc<ArrayBuffer>("preview_frame", {
-          project: {
-            ...p,
-            assets: [],
-            markers: [],
-            editDna: undefined,
-            shotIndex: undefined,
-            tracks: raw
-              ? tracks.map((t) => ({
-                  ...t,
-                  clips: t.clips.map((c) => ({
-                    ...c,
-                    exposure: 0,
-                    saturation: 1,
-                    temperature: 0,
-                    contrast: 1,
-                    look: "",
-                    wheels: undefined,
-                    colorCurves: undefined,
-                    curves: Object.fromEntries(
-                      Object.entries(c.curves || {}).filter(
-                        ([k]) =>
-                          ![
-                            "exposure",
-                            "temperature",
-                            "saturation",
-                            "contrast",
-                            "intensity",
-                          ].includes(k),
-                      ),
-                    ),
-                  })),
-                }))
-              : tracks,
-          },
-          frame: f,
-          width,
-          height,
-        });
-      void render(fraction === 1)
-        .then(async (data) => {
-          if (fraction > 0 && fraction < 1) {
-            const left = new Uint8Array(await render(true)),
-              target = new Uint8Array(data),
-              n = Math.round(width * fraction) * 4;
-            for (let row = 0; row < height; row++) {
-              const offset = row * width * 4;
-              target.set(left.subarray(offset, offset + n), offset);
-            }
-          }
-          const bitmap = await createImageBitmap(
-            new ImageData(new Uint8ClampedArray(data), width, height),
+      const tag =
+        "@" +
+        mode +
+        width +
+        "x" +
+        height +
+        "/" +
+        (fraction === 1 ? "raw" : fraction > 0 ? "ab" : "color");
+      if (p !== current || proxy !== proxyRevision) {
+        current = p;
+        proxy = proxyRevision;
+        duration = end(p);
+        horizon = 0;
+        revision = crypto.randomUUID();
+        const rev = revision;
+        ready = ready
+          .catch(() => {})
+          .then(() =>
+            alive && rev === revision
+              ? ipc<void>("sync_preview_project", { revision: rev, project: p })
+              : undefined,
           );
-          if (!alive) {
-            bitmap.close();
-            return;
+        last = "";
+      }
+      if (activeView !== tag || view !== tag) {
+        activeView = view = tag;
+        last = "";
+        horizon = 0;
+        notify();
+      }
+      const token = revision;
+      const shuttle = playing ? state.shuttle : 0;
+      // Spend idle transfer slots on a nearby scrub window at reduced quality.
+      // Keep at least a quarter of the browser cache for recent history.
+      const fill =
+        pool &&
+        playing &&
+        state.previewFactor < 1 &&
+        shuttle === 1 &&
+        !compare &&
+        width * height <= 960 * 540;
+      const ahead = fill
+        ? Math.min(
+            Math.ceil(p.fps * 8),
+            Math.floor(limit / (width * height * 2)),
+          )
+        : 2;
+      if (!fill || horizon < f || horizon > f + ahead) horizon = f;
+      for (let i = 0; i <= (playing ? ahead : 0); i++) {
+        if (i === 3) i = Math.max(i, horizon - f);
+        if (i > ahead) break;
+        const at = f + i * shuttle;
+        if (at < 0 || at > 648000 || (i > 0 && at >= duration)) break;
+        if (i > 2 && running.size >= 3) break;
+        if (i > 2) horizon = at + 1;
+        const k = key(p, at) + tag,
+          request = token + k;
+        if (i === 0) wanted = k;
+        const hit = cache.get(k);
+        if (hit) {
+          if (i === 0) {
+            surface.dataset.cache = "hit";
+            if (hit.split !== fraction) {
+              last = "";
+              hit.split = fraction;
+            }
+            cache.delete(k);
+            cache.set(k, hit);
+            show(hit, k, fraction);
           }
-          bytes += width * height * 4;
-          cache.set(k, { frame: f, image: bitmap });
-          while (bytes > limit && cache.size > 1) {
-            const [id, item] = cache.entries().next().value!;
-            bytes -= item.image.width * item.image.height * 4;
-            item.image.close();
-            cache.delete(id);
-          }
-          if (
-            current === p &&
-            view === activeView &&
-            (useUI.getState().playing || useUI.getState().frame === f)
-          ) {
-            show(bitmap, k);
-          }
-          window.dispatchEvent(new Event("mortar-cache"));
-        })
-        .catch((e) => {
-          if (alive) fail(String(e));
-        })
-        .finally(() => {
-          pending = false;
-          if (alive && !useUI.getState().playing) refresh();
-        });
+          continue;
+        }
+        if (running.has(request) || running.size >= 3) continue;
+        running.add(request);
+        const fetchFrame = (rawGrade: boolean) => {
+          const req = {
+            revision: token,
+            frame: at,
+            width,
+            height,
+            rawGrade,
+            shuttle,
+          };
+          return pool
+            ? pool.read(req, width * height * 1.5)
+            : ipc<ArrayBuffer>("preview_frame", req);
+        };
+        const generation = ++serial;
+        void ready
+          .then(async () => {
+            if (
+              !alive ||
+              token !== revision ||
+              view !== tag ||
+              (!useUI.getState().playing && wanted !== k)
+            )
+              return;
+            const [data, raw] = await Promise.all([
+              fetchFrame(fraction === 1),
+              fraction > 0 && fraction < 1 ? fetchFrame(true) : undefined,
+            ]);
+            if (!alive || token !== revision || view !== tag) return;
+            const sample: Cached = {
+              data: new Uint8Array(data),
+              raw: raw ? new Uint8Array(raw) : undefined,
+              frame: at,
+              split: fraction,
+            };
+            if (!cache.has(k)) {
+              bytes += data.byteLength + (raw?.byteLength || 0);
+              cache.set(k, sample);
+              while (bytes > limit && cache.size > 1) {
+                const [id, item] = cache.entries().next().value!;
+                bytes -= item.data.byteLength + (item.raw?.byteLength || 0);
+                cache.delete(id);
+              }
+            }
+            if (wanted === k) {
+              surface.dataset.cache = "render";
+              show(sample, k, fraction);
+            }
+            notify();
+          })
+          .catch((e) => {
+            if (!alive || token !== revision || view !== tag || wanted !== k)
+              return;
+            if (/Preview changed|worker is busy/.test(String(e))) {
+              refresh();
+              return;
+            }
+            fail(String(e));
+          })
+          .finally(() => {
+            running.delete(request);
+            if (
+              alive &&
+              !useUI.getState().playing &&
+              wanted &&
+              last !== wanted &&
+              (!running.size || serial === generation)
+            )
+              refresh();
+          });
+      }
     },
   };
 }

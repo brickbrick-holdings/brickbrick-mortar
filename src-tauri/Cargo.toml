@@ -33,6 +33,9 @@ fontdb = "0.24"
 woff2-patched = "0.4"
 ring = "0.17"
 semver = "1"
+[target.'cfg(windows)'.dependencies]
+webview2-com="0.39"
+windows-core="0.62"
 [target.'cfg(not(windows))'.dependencies]
 keyring={version="3",features=["apple-native","sync-secret-service","crypto-rust"]}
 [features]

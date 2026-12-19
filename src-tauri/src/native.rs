@@ -4,6 +4,7 @@ use crate::{
     model::{Clip, Project},
 };
 use image::RgbaImage;
+use mortar_codecs::FrameSurface;
 use mortar_engine::curves::value;
 use mortar_render::gpu::{Compositor, SurfaceHandle};
 use std::{
@@ -105,7 +106,7 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
         dip as f32,
         white,
         0.,
-        blur as f32,
+        blur.max(value(c, "blur", t.frame, c.blur).clamp(0., 100.)) as f32,
     ];
     p.extend_from_slice(lut);
     if let Some(m) = &c.matte {
@@ -125,8 +126,12 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
             1. - sample("cropBottom", m.bottom),
         ]);
     }
-    let primary = lut.is_empty()
-        && (c.exposure != 0. || c.contrast != 1. || c.saturation != 1. || c.temperature != 0.);
+    let primary = c.wheels.is_some()
+        || c.color_curves.is_some()
+        || c.exposure != 0.
+        || c.contrast != 1.
+        || c.saturation != 1.
+        || c.temperature != 0.;
     if c.curves.contains_key("stretchY") || primary {
         if c.matte.is_none() {
             p.extend([0., 0., 0., 0., 0.5, 0.5, 1., 1., 0., 0., 1., 1.]);
@@ -139,7 +144,21 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
             c.contrast as f32,
             c.saturation as f32,
             c.temperature as f32,
-        ])
+        ]);
+        if c.wheels.is_some() || c.color_curves.is_some() {
+            p.extend(c.wheels.unwrap_or_default().into_iter().flatten());
+        }
+        if let Some(k) = &c.color_curves {
+            p.extend([
+                k.qualify as u8 as f32,
+                k.hue,
+                k.width,
+                k.saturation,
+                k.low,
+                k.high,
+            ]);
+            p.extend(k.knots.iter().flatten().copied());
+        }
     }
     p
 }
@@ -248,7 +267,7 @@ impl Scene {
                 }
                 let at = self.bus.source(c, t.frame, p.fps);
                 let surface;
-                let mut yuv = false;
+
                 let mut identity = String::new();
                 let img = if let Some(id) = &c.asset_id {
                     let proxy = if self.preview {
@@ -277,10 +296,10 @@ impl Scene {
                             .insert(key.clone(), mortar_codecs::Reader::surface(&path)?);
                     }
                     let reader = self.readers.get_mut(&key).unwrap();
-                    yuv = reader.is_yuv();
+
                     let still = p.assets.iter().any(|a| a.id == *id && a.kind == "image");
                     identity = format!("asset:{key}:{}", if still { 0 } else { at.to_bits() });
-                    reader.at(at)?
+                    reader.frame_surface(at)?
                 } else if let Some(slot) = &c.placeholder {
                     let key = format!("slot:{w}:{h}:{}:{}", slot.index, slot.label);
                     if !self.titles.contains_key(&key) {
@@ -304,7 +323,7 @@ impl Scene {
                         self.titles.insert(key.clone(), slate);
                     }
                     identity = key.clone();
-                    &self.titles[&key]
+                    FrameSurface::rgba(&self.titles[&key])
                 } else if let Some(s) = &c.text {
                     let key = format!(
                         "{w}:{h}:{}:{}:{}:{:?}:{s}",
@@ -326,7 +345,7 @@ impl Scene {
                         );
                     }
                     identity = format!("text:{key}");
-                    &self.titles[&key]
+                    FrameSurface::rgba(&self.titles[&key])
                 } else if let Some(group) = c.compound.as_ref() {
                     let child = Project {
                         tracks: group.tracks.clone(),
@@ -338,12 +357,12 @@ impl Scene {
                         self.image(st, &child, (at * p.fps).round() as i64, w, h, captions)?;
                     surface =
                         RgbaImage::from_raw(w, h, rgba).ok_or("Invalid child sequence surface")?;
-                    &surface
+                    FrameSurface::rgba(&surface)
                 } else if c.adjustment {
                     canvas = flatten(canvas, &mut pending)?;
                     surface = RgbaImage::from_raw(w, h, canvas.clone())
                         .ok_or("Invalid adjustment dimensions")?;
-                    &surface
+                    FrameSurface::rgba(&surface)
                 } else {
                     continue;
                 };
@@ -354,6 +373,9 @@ impl Scene {
                     "saturation",
                     "temperature",
                     "intensity",
+                    "liftY",
+                    "gammaY",
+                    "gainY",
                 ]
                 .iter()
                 .any(|k| c.curves.contains_key(*k))
@@ -365,35 +387,39 @@ impl Scene {
                     active.contrast = value(c, "contrast", t.frame, c.contrast).clamp(0., 3.);
                     active.saturation = value(c, "saturation", t.frame, c.saturation).clamp(0., 3.);
                     active.intensity = value(c, "intensity", t.frame, c.intensity).clamp(0., 1.);
+                    for (i, k) in ["liftY", "gammaY", "gainY"].into_iter().enumerate() {
+                        if c.curves.get(k).is_some_and(|v| !v.is_empty()) {
+                            let pt = &mut active.wheels.get_or_insert([[0.; 3]; 3])[i];
+                            pt[2] = value(c, k, t.frame, pt[2] as f64).clamp(-1., 1.) as f32;
+                        }
+                    }
                     animated = active;
                     &animated
                 } else {
                     c
                 };
-                let grade = if !c.look.is_empty() || c.color_curves.is_some() || c.wheels.is_some()
-                {
-                    let key = format!(
-                        "{:?}:{}:{}:{}:{}:{}:{}:{:?}",
-                        c.color_curves,
-                        c.look,
-                        c.intensity,
-                        c.exposure,
-                        c.contrast,
-                        c.saturation,
-                        c.temperature,
-                        c.wheels
-                    );
+                // Only imported cubes use the 3D sampler. Editable adjustments run per pixel.
+                let grade = if !c.look.is_empty() {
+                    let key = format!("{}:{}", c.look, c.intensity);
                     if !self.grades.contains_key(&key) {
-                        self.grades.insert(key.clone(), looks::grade(&st.root, c)?);
+                        let mut table = c.clone();
+                        table.color_curves = None;
+                        table.wheels = None;
+                        table.exposure = 0.;
+                        table.temperature = 0.;
+                        table.contrast = 1.;
+                        table.saturation = 1.;
+                        self.grades
+                            .insert(key.clone(), looks::grade(&st.root, &table)?);
                     }
                     self.grades[&key].as_slice()
                 } else {
                     &[]
                 };
-                let mut params = params(c, &t, w, h, img.width(), img.height(), grade);
-                params[14] = if yuv { 1. } else { 0. };
+                let mut params = params(c, &t, w, h, img.width, img.height, grade);
+                params[14] = img.format;
                 if let Some(g) = device {
-                    let bytes = img.as_raw();
+                    let bytes = img.bytes;
                     let handle = if identity.is_empty() {
                         g.upload_surface(bytes)?
                     } else {
@@ -419,7 +445,7 @@ impl Scene {
                     if canvas.is_empty() {
                         canvas = black()
                     }
-                    canvas = mortar_render::reference::layer(&canvas, img.as_raw(), &params)?;
+                    canvas = mortar_render::reference::layer(&canvas, img.bytes, &params)?;
                 }
             }
         }
@@ -454,7 +480,7 @@ fn preview_queue() -> R<&'static std::sync::mpsc::SyncSender<PreviewJob>> {
     static QUEUE: OnceLock<R<std::sync::mpsc::SyncSender<PreviewJob>>> = OnceLock::new();
     QUEUE
         .get_or_init(|| {
-            let (send, jobs) = sync_channel::<PreviewJob>(2);
+            let (send, jobs) = sync_channel::<PreviewJob>(12);
             std::thread::Builder::new()
                 .name("mortar-preview".into())
                 .spawn(move || {
@@ -477,39 +503,7 @@ fn preview_queue() -> R<&'static std::sync::mpsc::SyncSender<PreviewJob>> {
         .as_ref()
         .map_err(Clone::clone)
 }
-#[tauri::command]
-pub async fn preview_frame(
-    app: AppHandle,
-    project: Project,
-    frame: i64,
-    width: u32,
-    height: u32,
-) -> R<tauri::ipc::Response> {
-    if project.tracks.iter().flat_map(|t| &t.clips).any(|c| {
-        !(1..=648000).contains(&c.duration)
-            || !(0..=648000).contains(&c.start)
-            || !c.title_style.valid()
-            || !mortar_engine::curves::valid(c)
-            || c.text.as_ref().is_some_and(|t| t.len() > 65536)
-    }) {
-        return Err("Invalid preview clip".into());
-    }
-    if width == 0 || height == 0 || width.max(height) > 1920 {
-        return Err("Invalid preview dimensions".into());
-    }
-    let (send, response) = tokio::sync::oneshot::channel();
-    preview_queue()?
-        .try_send(Box::new(move |scene| {
-            use tauri::Manager;
-            if !send.is_closed() {
-                let st = app.state::<Studio>();
-                scene.preview = true;
-                let _ = send.send(scene.image(&st, &project, frame, width, height, true));
-            }
-        }))
-        .map_err(|_| "Preview worker is busy".to_string())?;
-    Ok(tauri::ipc::Response::new(response.await.map_err(msg)??))
-}
+pub mod preview;
 #[tauri::command]
 pub async fn graphics_driver() -> R<String> {
     tokio::task::spawn_blocking(|| gpu().map(|g| g.adapter.clone()))

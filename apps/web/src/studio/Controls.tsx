@@ -1,4 +1,4 @@
-import { ScrubInput } from "./ScrubInput";
+import { AnimatedInput, ScrubInput } from "./ScrubInput";
 import { useState, useRef } from "react";
 import { type Axis, type Clip, type CurveKey, transformAt } from "./model";
 import { at } from "./animation";
@@ -289,7 +289,15 @@ export function Graph({
     </details>
   );
 }
-export function Wheels({ c, write }: { c: Clip; write: Write }) {
+export function Wheels({
+  c,
+  write,
+  frame,
+}: {
+  c: Clip;
+  write: Write;
+  frame: number;
+}) {
   const wheels = c.wheels || [
     [0, 0, 0],
     [0, 0, 0],
@@ -332,19 +340,29 @@ export function Wheels({ c, write }: { c: Clip; write: Write }) {
                   style={{ left: 50 + x * 50 + "%", top: 50 + y * 50 + "%" }}
                 />
               </div>
-              <ScrubInput
-                label={label + " lightness"}
-                min={-1}
-                max={1}
-                step={0.01}
-                reset={0}
-                value={b}
-                change={(v) => change(i, [x, y, v])}
-              />
             </div>
           );
         })}
       </div>
+      {["Shadows", "Midtones", "Highlights"].map((label, i) => {
+        const [x, y, b] = wheels[i];
+        return (
+          <AnimatedInput
+            key={label}
+            c={c}
+            write={write}
+            frame={frame}
+            axis={["liftY", "gammaY", "gainY"][i]}
+            label={label + " lightness"}
+            min={-1}
+            max={1}
+            step={0.01}
+            reset={0}
+            value={b}
+            change={(v) => change(i, [x, y, v])}
+          />
+        );
+      })}
       <button
         onClick={() =>
           void ipc<boolean>("export_grade", { clip: c })

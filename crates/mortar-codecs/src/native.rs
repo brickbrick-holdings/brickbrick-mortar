@@ -30,6 +30,23 @@ pub fn inspect(path: &Path) -> Result<Info> {
     }
     platform::inspect(path)
 }
+pub struct FrameSurface<'a> {
+    pub bytes: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+    // 0 RGBA, 1 limited 601, 2 limited 709, -1 BGRA.
+    pub format: f32,
+}
+impl<'a> FrameSurface<'a> {
+    pub fn rgba(image: &'a image::RgbaImage) -> Self {
+        Self {
+            bytes: image.as_raw(),
+            width: image.width(),
+            height: image.height(),
+            format: 0.,
+        }
+    }
+}
 pub struct Reader {
     data: Option<platform::Reader>,
     still: Option<image::RgbaImage>,
@@ -46,6 +63,39 @@ impl Reader {
             }
         }
         Self::open(path)
+    }
+    pub fn frame_surface(&mut self, seconds: f64) -> Result<FrameSurface<'_>> {
+        if !seconds.is_finite() || seconds < 0. {
+            return Err("Invalid seek time".into());
+        }
+        #[cfg(windows)]
+        if self.is_yuv() {
+            let r = self.data.as_mut().unwrap();
+            let format = r.matrix;
+            let (bytes, width, height) = r.at_nv12(seconds)?;
+            return Ok(FrameSurface {
+                bytes,
+                width,
+                height,
+                format,
+            });
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(r) = &mut self.data {
+            let mut frame = FrameSurface::rgba(r.native_at(seconds)?);
+            frame.format = -1.;
+            return Ok(frame);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Ok(FrameSurface::rgba(
+                self.still.as_ref().ok_or("Missing still")?,
+            ))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(FrameSurface::rgba(self.at(seconds)?))
+        }
     }
     pub fn is_yuv(&self) -> bool {
         #[cfg(windows)]

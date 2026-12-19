@@ -56,10 +56,9 @@ int mort_read(void *raw,double pos,unsigned char *out,int cap){@autoreleasepool{
  if(!image||CVPixelBufferLockBaseAddress(image,kCVPixelBufferLock_ReadOnly)!=0){CFRelease(sample);return -1;}
  size_t w=CVPixelBufferGetWidth(image),h=CVPixelBufferGetHeight(image),step=CVPixelBufferGetBytesPerRow(image);
  unsigned char *src=CVPixelBufferGetBaseAddress(image);
- if(w*h*4==cap)for(size_t y=0;y<h;y++)for(size_t x=0;x<w;x++){
- unsigned char *s=src+y*step+x*4,*t=out+(y*w+x)*4;
- t[0]=s[2];t[1]=s[1];t[2]=s[0];t[3]=255;
- }
+ if(w*h*4==cap&&src&&step>=w*4){
+ for(size_t y=0;y<h;y++)memcpy(out+y*w*4,src+y*step,w*4);
+ }else{CVPixelBufferUnlockBaseAddress(image,kCVPixelBufferLock_ReadOnly);CFRelease(sample);return -1;}
  CVPixelBufferUnlockBaseAddress(image,kCVPixelBufferLock_ReadOnly);CFRelease(sample);return w*h*4==cap?cap:-1;
  }
  return -1;

@@ -160,13 +160,11 @@ export function Monitor() {
     } | null>(null);
   useEffect(() => {
     const surface = canvas.current!,
-      screen = surface.getContext("2d")!,
       layer = document.createElement("canvas"),
       ctx = layer.getContext("2d")!;
     let fallback = false;
     const native = presenter(
       surface,
-      screen,
       (e) => {
         fallback = true;
         previous = null;
@@ -178,6 +176,14 @@ export function Monitor() {
         wake();
       },
     );
+    const screen = native.screen;
+    let fitWidth = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      fitWidth = Math.ceil(entry.contentRect.width * devicePixelRatio);
+      previous = null;
+      wake();
+    });
+    observer.observe(surface.parentElement!);
     let previous: unknown,
       idleFrame = -1,
       idleSelection = "",
@@ -288,9 +294,17 @@ export function Monitor() {
         f = frame === total ? Math.max(0, total - 1) : frame,
         [pw, ph] = dimensions(p),
         useNative = !fallback && !st.legacy && !drag.current,
-        factor = Math.min(1, (useNative ? 1920 : 1280) / Math.max(pw, ph)),
-        w = Math.max(1, Math.round(pw * factor * st.previewFactor)),
-        h = Math.max(1, Math.round(ph * factor * st.previewFactor));
+        fit =
+          surface.parentElement?.dataset.zoom === "0" &&
+          !document.fullscreenElement &&
+          fitWidth > 0,
+        factor = Math.min(
+          1,
+          (useNative ? 1920 : 1280) / Math.max(pw, ph),
+          fit ? fitWidth / pw : 1,
+        ),
+        w = Math.max(4, Math.round((pw * factor * st.previewFactor) / 4) * 4),
+        h = Math.max(2, Math.round((ph * factor * st.previewFactor) / 2) * 2);
       if (
         !playing &&
         !waiting &&
@@ -310,6 +324,10 @@ export function Monitor() {
       if (surface.width !== w || surface.height !== h) {
         surface.width = layer.width = w;
         surface.height = layer.height = h;
+        if (screen.canvas !== surface) {
+          screen.canvas.width = w;
+          screen.canvas.height = h;
+        }
       }
       if (useNative) native.draw(useProject.getState().project, f);
       else {
@@ -433,7 +451,7 @@ export function Monitor() {
             } else if (el.complete && el.naturalWidth) drawable = el;
             else waiting = true;
           }
-          if (c.adjustment) drawable = surface;
+          if (c.adjustment) drawable = screen.canvas;
           if (c.placeholder) {
             ctx.save();
             ctx.fillStyle = "#191a1c";
@@ -687,11 +705,29 @@ export function Monitor() {
           cache.delete(id);
         }
       }
-      if (!useNative) window.dispatchEvent(new Event("mortar-frame"));
+      if (!useNative) {
+        native.legacy();
+        window.dispatchEvent(new Event("mortar-frame"));
+      }
       if (playing || waiting || drag.current) wake();
     }
     const unproject = useProject.subscribe(wake);
     const unUI = useUI.subscribe((next, prev) => {
+      if (
+        !next.playing &&
+        !prev.playing &&
+        next.frame !== prev.frame &&
+        !fallback &&
+        !next.legacy &&
+        !drag.current &&
+        surface.width % 4 === 0 &&
+        surface.height % 2 === 0
+      ) {
+        const p = useProject.getState().project;
+        const f =
+          next.frame === end(p) ? Math.max(0, next.frame - 1) : next.frame;
+        native.draw(p, f);
+      }
       if (next.playing && !prev.playing) {
         last = performance.now();
         carry = 0;
@@ -718,6 +754,7 @@ export function Monitor() {
       unproject();
       unUI();
       cancelAnimationFrame(raf);
+      observer.disconnect();
       native.close();
       looks.close();
       for (const src of cache.values()) {
@@ -840,6 +877,7 @@ export function Monitor() {
       >
         <div
           className="plane10"
+          data-zoom={zoom}
           style={{
             aspectRatio: dimensions(project).join(" / "),
             width: zoom
