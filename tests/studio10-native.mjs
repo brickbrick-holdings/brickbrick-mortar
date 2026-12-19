@@ -3,7 +3,24 @@ import { expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
-export async function check({ root, invoke, page }) {
+export async function check({ root, invoke, page, pid }) {
+  const dialog = (name) =>
+    execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        resolve("tests/save-dialog.ps1"),
+        "-OwnerProcess",
+        String(pid),
+        "-Destination",
+        join(root, name),
+      ],
+      { windowsHide: true, timeout: 30000 },
+    );
   const wait = (ms) => page.waitForTimeout(ms),
     btn = (name) => page.getByRole("button", { name, exact: true });
   const state = async () => (await invoke("load_project")).project;
@@ -179,6 +196,29 @@ export async function check({ root, invoke, page }) {
     slot = page.locator('[data-slot="1"]');
   assert.equal(track(before).clips[0].placeholder.index, 1);
   assert.ok(before.transitions.length);
+  if (process.argv.includes("--dialogs")) {
+    await btn("Save as Template (.mortar-template)").click();
+    dialog("cuts.mortar-template");
+    const saved = join(root, "cuts.mortar-template");
+    await expect.poll(() => existsSync(saved)).toBe(true);
+    const payload = await readFile(saved, "utf8");
+    assert.ok(
+      !payload.includes(a.id) &&
+        !payload.includes(root) &&
+        !payload.includes("rhythm.mp4"),
+    );
+    assert.deepEqual(
+      JSON.parse(payload).slots.map((s) => s.start),
+      [0, 30, 60, 90],
+    );
+    const opening = invoke("template_file", { plan: null });
+    await wait(150);
+    dialog("cuts.mortar-template");
+    assert.deepEqual(await opening, JSON.parse(payload));
+    console.log(
+      "PASS saved and reopened media-free template using native dialogs",
+    );
+  }
   console.log("PASS local template analysis, placeholders and transitions");
   for (const [kind, color] of Object.entries({
     kick: "rgb(245, 197, 66)",
@@ -308,4 +348,65 @@ export async function check({ root, invoke, page }) {
   await expect(btn("Play")).toBeVisible();
   assert.ok(Math.abs((await monitor.boundingBox()).x - bounds.x - 32) < 1);
   console.log("PASS Space-drag pans without toggling playback");
+  if (process.argv.includes("--dialogs")) {
+    await page.getByLabel("Viewport zoom").selectOption("0");
+    await page.getByLabel("Reference source").selectOption("");
+    for (const ext of ["png", "jpg", "webp"]) {
+      const ref = "reference." + ext;
+      execFileSync(
+        resolve(".tools/ffmpeg.exe"),
+        [
+          "-v",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "testsrc2=size=384x216",
+          "-frames:v",
+          "1",
+          join(root, ref),
+        ],
+        { windowsHide: true },
+      );
+      const current = track(await state()).clips[0];
+      await btn("Match Reference Image").click();
+      dialog(ref);
+      await expect
+        .poll(async () => track(await state()).clips[0].look, {
+          timeout: 10000,
+        })
+        .not.toEqual(current.look);
+      const matched = track(await state()).clips[0];
+      assert.equal(matched.look.length, 64);
+      assert.equal(matched.wheels.length, 3);
+      if (ext === "png") {
+        await btn("Export as .cube LUT").click();
+        dialog("match.cube");
+        await expect
+          .poll(() => existsSync(join(root, "match.cube")))
+          .toBe(true);
+        const cube = (await readFile(join(root, "match.cube"), "utf8"))
+          .trim()
+          .split(/\r?\n/);
+        assert.equal(cube[0], "LUT_3D_SIZE 17");
+        assert.equal(cube.length, 3 + 17 ** 3);
+        assert.ok(
+          cube
+            .slice(3)
+            .every((s) =>
+              s
+                .split(" ")
+                .every((v) => Number.isFinite(+v) && +v >= 0 && +v <= 1),
+            ),
+        );
+      }
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press("Control+z");
+      await expect
+        .poll(async () => track(await state()).clips[0].look)
+        .toEqual(current.look);
+      console.log("PASS photo grade and single undo", ext);
+    }
+    console.log("PASS 4913 LUT entries, PNG, JPEG and WebP via native pickers");
+  }
 }

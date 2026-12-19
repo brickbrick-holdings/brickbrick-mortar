@@ -16,8 +16,12 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
+import pkg from "../package.json" with { type: "json" };
 const root = await mkdtemp(join(tmpdir(), "mortar-qa-"));
-const exe = resolve("release/v0.10.0/Mortar-0.10.0-windows-x64.exe");
+const exe = resolve(
+  process.env.MORTAR_QA_EXE ||
+    "release/v" + pkg.version + "/Mortar-" + pkg.version + "-windows-x64.exe",
+);
 const native = process.argv.includes("--native");
 if (!native) await writeFile(join(root, "legacy.enabled"), "1");
 const cache = join(root, "tools", "ffmpeg-9.1");
@@ -111,7 +115,7 @@ try {
   console.log("Ready (ms)", Date.now() - start);
   if (native && process.argv.includes("--studio10")) {
     await import("../tests/studio10-native.mjs").then((m) =>
-      m.check({ root, invoke, page }),
+      m.check({ root, invoke, page, pid: child.pid }),
     );
   } else if (native && process.argv.includes("--transport")) {
     await import("../tests/transport-native.mjs").then((m) =>

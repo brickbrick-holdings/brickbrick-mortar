@@ -2,7 +2,7 @@
 
 Mortar is a local-first video editor for Windows, macOS and Linux. It opens a native desktop window with a layered timeline, a program monitor and an assistant that proposes edits for review.
 
-The [stable 0.9.0 report](docs/verification-09.md) covers release checks, performance and Windows update verification. The main branch develops 0.10.0. The editing instructions below describe that branch.
+The [stable 0.9.0 report](docs/verification-09.md) covers release checks, performance and Windows update verification. Try the [0.10.0 release candidate](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0-rc.1) on a copy of your project. See the [0.10 verification report](docs/verification-010.md) for measured performance and limitations. The editing instructions below describe that branch.
 
 ## Run Mortar
 
