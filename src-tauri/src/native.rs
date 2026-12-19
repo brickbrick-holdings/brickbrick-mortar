@@ -125,11 +125,21 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
             1. - sample("cropBottom", m.bottom),
         ]);
     }
-    if c.curves.contains_key("stretchY") {
+    let primary = lut.is_empty()
+        && (c.exposure != 0. || c.contrast != 1. || c.saturation != 1. || c.temperature != 0.);
+    if c.curves.contains_key("stretchY") || primary {
         if c.matte.is_none() {
             p.extend([0., 0., 0., 0., 0.5, 0.5, 1., 1., 0., 0., 1., 1.]);
         }
         p.push(value(c, "stretchY", t.frame, 1.).clamp(0.05, 8.) as f32);
+    }
+    if primary {
+        p.extend([
+            c.exposure as f32,
+            c.contrast as f32,
+            c.saturation as f32,
+            c.temperature as f32,
+        ])
     }
     p
 }
@@ -360,15 +370,11 @@ impl Scene {
                 } else {
                     c
                 };
-                let grade = if !c.look.is_empty()
-                    || c.temperature != 0.
-                    || c.contrast != 1.
-                    || c.saturation != 1.
-                    || c.exposure != 0.
-                    || c.wheels.is_some()
+                let grade = if !c.look.is_empty() || c.color_curves.is_some() || c.wheels.is_some()
                 {
                     let key = format!(
-                        "{}:{}:{}:{}:{}:{}:{:?}",
+                        "{:?}:{}:{}:{}:{}:{}:{}:{:?}",
+                        c.color_curves,
                         c.look,
                         c.intensity,
                         c.exposure,

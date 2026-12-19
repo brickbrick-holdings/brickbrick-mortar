@@ -22,7 +22,8 @@ impl Key {
     }
 }
 pub fn valid(c: &Clip) -> bool {
-    c.matte.as_ref().is_none_or(|m| m.valid())
+    c.color_curves.as_ref().is_none_or(|v| v.valid())
+        && c.matte.as_ref().is_none_or(|m| m.valid())
         && c.wheels
             .is_none_or(|w| w.iter().flatten().all(|v| v.abs() <= 1.))
         && c.curves.iter().all(|(name, keys)| {

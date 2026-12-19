@@ -19,6 +19,11 @@ fn srgb(x: f32) -> f32 {
 fn grade(p: &[f32], color: [f32; 3]) -> [f32; 3] {
     let n = p[9] as usize;
     if n < 2 {
+        if p.len() >= 33 {
+            let v = color.map(|x| (x * p[29].exp2() - 0.5) * p[30] + 0.5);
+            let l = v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
+            return std::array::from_fn(|i| mix(l, v[i], p[31]) + [0.15, 0., -0.15][i] * p[32]);
+        }
         return color;
     }
     let pos = color.map(|v| v.clamp(0., 1.) * (n - 1) as f32);
@@ -176,11 +181,27 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
         let mut fg: [f32; 4] =
             std::array::from_fn(|i| mix(mix(lt[i], rt[i], a), mix(lb[i], rb[i], a), b));
         if p[15] > 0. {
-            let s = sample(x - p[15], y);
-            let e = sample(x + p[15], y);
-            for k in 0..4 {
-                fg[k] = (fg[k] + s[k] + e[k]) / 3.
+            let mut sum = [0f32; 4];
+            let mut total = 0.;
+            for j in -4..=4 {
+                for i in -4..=4 {
+                    let weight = (-0.125 * ((i * i + j * j) as f32)).exp();
+                    let offset = |v: i32| {
+                        let z = v as f32 * p[15] * 0.5;
+                        z.round_ties_even()
+                    };
+                    let pixel = sample(x + offset(i), y + offset(j));
+                    for k in 0..3 {
+                        sum[k] += linear(pixel[k].clamp(0., 1.)) * pixel[3] * weight
+                    }
+                    sum[3] += pixel[3] * weight;
+                    total += weight;
+                }
             }
+            for k in 0..3 {
+                fg[k] = srgb(sum[k] / sum[3].max(0.00001))
+            }
+            fg[3] = sum[3] / total;
         }
         let fg_rgb = grade(p, [fg[0], fg[1], fg[2]]);
         let rgb = blend(

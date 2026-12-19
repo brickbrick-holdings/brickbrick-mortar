@@ -77,28 +77,30 @@ jobs:
             lipo -create crates/target/release/mortar-cli crates/target/x86_64-apple-darwin/release/mortar-cli -output crates/target/release/universal
           fi
           npx -y @tauri-apps/cli@2 build --target "$TARGET" --bundles "$BUNDLES" --config '{"bundle":{"active":true}}' -- --locked
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" == "$(node -p "require('./src-tauri/tauri.conf.json').version")" ]]
           mkdir out
           base="src-tauri/target/$TARGET/release"
           if [[ "$FLAVOR" == windows* ]]; then
-            cp "$base/mortar.exe" "out/Mortar-0.9.0-$FLAVOR.exe"
-            cp "$base"/bundle/nsis/*0.9.0*.exe "out/Mortar-0.9.0-$FLAVOR-setup.exe"
+            cp "$base/mortar.exe" "out/Mortar-${version}-$FLAVOR.exe"
+            cp "$base"/bundle/nsis/*${version}*.exe "out/Mortar-${version}-$FLAVOR-setup.exe"
             cp crates/target/release/mortar-cli.exe "out/mortar-cli-$FLAVOR.exe"
           else
             cp crates/target/release/mortar-cli "out/mortar-cli-$FLAVOR"
             if [[ "$FLAVOR" == macos ]]; then
-              cp "$base"/bundle/dmg/*0.9.0*.dmg out/Mortar-0.9.0-macos-universal.dmg
+              cp "$base"/bundle/dmg/*${version}*.dmg out/Mortar-${version}-macos-universal.dmg
               cp crates/target/release/universal out/mortar-cli-macos
               if [[ -d "$base/bundle/macos/Mortar.app" ]]; then
-                ditto -c -k --keepParent "$base/bundle/macos/Mortar.app" out/Mortar-0.9.0-macos-universal.app.zip
+                ditto -c -k --keepParent "$base/bundle/macos/Mortar.app" out/Mortar-${version}-macos-universal.app.zip
               else
                 mkdir mount
-                hdiutil attach -readonly -mountpoint "$PWD/mount" out/Mortar-0.9.0-macos-universal.dmg
-                ditto -c -k --keepParent mount/Mortar.app out/Mortar-0.9.0-macos-universal.app.zip
+                hdiutil attach -readonly -mountpoint "$PWD/mount" out/Mortar-${version}-macos-universal.dmg
+                ditto -c -k --keepParent mount/Mortar.app out/Mortar-${version}-macos-universal.app.zip
                 hdiutil detach "$PWD/mount"
               fi
             else
-              for ext in deb rpm AppImage; do cp "$base"/bundle/*/*0.9.0*."$ext" "out/Mortar-0.9.0-$FLAVOR.$ext"; done
-              bash scripts/make-flatpak.sh "$base/mortar" "out/Mortar-0.9.0-$FLAVOR.flatpak"
+              for ext in deb rpm AppImage; do cp "$base"/bundle/*/*${version}*."$ext" "out/Mortar-${version}-$FLAVOR.$ext"; done
+              bash scripts/make-flatpak.sh "$base/mortar" "out/Mortar-${version}-$FLAVOR.flatpak"
             fi
           fi
       - uses: actions/upload-artifact@v4

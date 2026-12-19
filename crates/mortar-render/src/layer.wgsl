@@ -5,6 +5,9 @@
 @group(0) @binding(4) var<storage,read> fg1:array<u32>;
 @group(0) @binding(5) var<storage,read> fg2:array<u32>;
 @group(0) @binding(6) var<storage,read> fg3:array<u32>;
+@group(0) @binding(7) var previousLinear:texture_2d<f32>;
+@group(0) @binding(8) var nextLinear:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(9) var horizontal:texture_2d<f32>;
 // Header stores count, clear flag, fast path and four triples (offset, length, format).
 var<private> layerIndex:u32;
 var<private> start:u32;
@@ -26,7 +29,13 @@ fn lut(pt:vec3u)->vec3f{
  return vec3f(params[start+k],params[start+k+1],params[start+k+2]);
 }
 fn grade(color:vec3f)->vec3f{
- if(params[start+9]<2.0){return color;}
+ if(params[start+9]<2.0){
+  if(u32(params[5u+layerIndex*3u])<33u){return color;}
+  let base=start+29u;
+  let primaries=(color*exp2(params[base])-0.5)*params[base+1u]+0.5;
+  let l=dot(primaries,vec3f(0.2126,0.7152,0.0722));
+  return mix(vec3f(l),primaries,params[base+2u])+vec3f(0.15,0.0,-0.15)*params[base+3u];
+ }
  let c=clamp(color,vec3f(0),vec3f(1))*(params[start+9]-1.0);
  let a=vec3u(floor(c));let b=vec3u(ceil(c));let t=fract(c);
  return mix(
@@ -70,7 +79,7 @@ fn composite(a:vec3f,b:vec3f,mode:u32)->vec3f{
  default:{return b;}
  }
 }
-fn applyLayer(i:u32,bottom:u32)->u32{
+fn applyLayer(i:u32,bottom:vec3f)->vec3f{
  let wh=vec2f(params[start+0],params[start+1]);let size=vec2f(params[start+2],params[start+3]);
  let xy=vec2f(f32(i%u32(params[start+0])),f32(i/u32(params[start+0])))+0.5;
  let uv=xy/wh;let d=xy-vec2f(params[start+4],params[start+5])*wh;
@@ -105,11 +114,10 @@ fn applyLayer(i:u32,bottom:u32)->u32{
  }
  let base=floor(s-0.5);let t=fract(s-0.5);
  var src=mix(mix(tex(base,size),tex(base+vec2f(1,0),size),t.x),mix(tex(base+vec2f(0,1),size),tex(base+1.0,size),t.x),t.y);
- if(params[start+15]>0.0){src=(src+tex(s+vec2f(params[start+15],0),size)+tex(s-vec2f(params[start+15],0),size))/3.0;}
- let old=unpack4x8unorm(bottom);
- let col=composite(old.xyz,clamp(mix(grade(src.xyz),vec3f(params[start+13]),params[start+12]),vec3f(0),vec3f(1)),mode);
- let rgb=mix(linear(old.xyz),linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*params[start+8]*coverage,0.0,1.0));
- return pack4x8unorm(vec4f(srgb(rgb),1.0));
+ if(params[start+15]>0.0){src=verticalGaussian(s,size,params[start+15]);}
+ let old=srgb(bottom);
+ let col=composite(old,clamp(mix(grade(src.xyz),vec3f(params[start+13]),params[start+12]),vec3f(0),vec3f(1)),mode);
+ return mix(bottom,linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*params[start+8]*coverage,0.0,1.0));
 }
 
 fn overNormal(rgb:vec3f,packed:u32,opacity:f32)->vec3f{
@@ -122,15 +130,19 @@ fn layers4(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) l
  let i=block.x*1024u+lane+pos;
  if(i>=arrayLength(&dst)){return;}
  let count=u32(params[0]);
- var color=0xff000000u;
- if(params[1]==0.0){color=bg[i];}
+ let size=u32(params[u32(params[4])]);
+ let pt=vec2i(vec2u(i%size,i/size));
+ var color=vec3f(0);
+ if(params[1]==0.0){color=linear(unpack4x8unorm(bg[i]).rgb);}
+ if(params[1]==2.0){color=textureLoad(previousLinear,pt,0).rgb;}
  for(var j=0u;j<count;j++){
   layerIndex=j;
   start=u32(params[4u+3u*j]);
   planar=params[6u+3u*j]!=0.0;
   color=applyLayer(i,color);
  }
- dst[i]=color;
+ if(params[3]==1.0){dst[i]=pack4x8unorm(vec4f(srgb(color),1.0));}
+ else{textureStore(nextLinear,pt,vec4f(color,1.0));}
  }
 }
 

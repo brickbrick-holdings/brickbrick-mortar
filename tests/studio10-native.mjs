@@ -49,7 +49,21 @@ export async function check({ root, invoke, page }) {
     ),
   );
   for (const mode of ["half", "quarter"]) {
-    await invoke("build_proxy", { id: a.id, mode, fps: 30 });
+    let timer;
+    try {
+      await Promise.race([
+        invoke("build_proxy", { id: a.id, mode, fps: 30 }),
+        new Promise(
+          (_, reject) =>
+            (timer = setTimeout(
+              () => reject(Error("Proxy timed out: " + mode)),
+              30000,
+            )),
+        ),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
     const file = join(root, "assets", a.id, "scrub-" + mode + "-30.mp4");
     const frames = JSON.parse(
       execFileSync(

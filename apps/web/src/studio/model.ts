@@ -67,7 +67,17 @@ export type PlaceholderMeta = {
   framing: string;
   energy: number;
 };
+export type ColorCurves = {
+  knots: number[][];
+  qualify: boolean;
+  hue: number;
+  width: number;
+  saturation: number;
+  low: number;
+  high: number;
+};
 export type Clip = {
+  colorCurves?: ColorCurves;
   placeholder?: PlaceholderMeta;
   matte?: Matte;
   curves?: Partial<Record<Axis | string, CurveKey[]>>;
@@ -86,6 +96,7 @@ export type Clip = {
   opacity: number;
   fadeBlack?: boolean;
   titleStyle?: {
+    shadow?: number;
     outline?: string | null;
     stroke?: number;
     background?: string | null;

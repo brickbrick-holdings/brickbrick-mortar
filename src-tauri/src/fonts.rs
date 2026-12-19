@@ -431,6 +431,40 @@ pub fn glyphs(
         }
     }
     let ratio = h as f64 / 1080.;
+    if style.shadow > 0. {
+        // Blur the antialiased glyph coverage, keeping the ink edges crisp.
+        let step = (ratio * 1.5).round().max(1.) as i32;
+        let mut horizontal = image::GrayImage::new(w, h);
+        let kernel = [1u32, 4, 6, 4, 1];
+        let sample = |m: &image::GrayImage, x: i32, y: i32| {
+            m.get_pixel_checked(x as u32, y as u32)
+                .map_or(0, |p| p[0] as u32)
+        };
+        for y in (t - 2 * step).max(0)..(b + 7 * step).min(h as i32) {
+            for x in (l - 3 * step).max(0)..(r + 6 * step).min(w as i32) {
+                let sum = kernel
+                    .iter()
+                    .enumerate()
+                    .map(|(j, v)| v * sample(&mask, x + (j as i32 - 3) * step, y - 2 * step))
+                    .sum::<u32>();
+                horizontal.put_pixel(x as u32, y as u32, image::Luma([(sum / 16) as u8]));
+            }
+        }
+        for y in (t - 2 * step).max(0)..(b + 7 * step).min(h as i32) {
+            for x in (l - 3 * step).max(0)..(r + 6 * step).min(w as i32) {
+                let sum = kernel
+                    .iter()
+                    .enumerate()
+                    .map(|(j, v)| v * sample(&horizontal, x, y + (j as i32 - 2) * step))
+                    .sum::<u32>();
+                im.put_pixel(
+                    x as u32,
+                    y as u32,
+                    image::Rgba([0, 0, 0, (sum as f64 * style.shadow / 16.) as u8]),
+                );
+            }
+        }
+    }
     if let Some(bg) = &style.background {
         let bg = paint(bg, (style.alpha * 255.) as u8)?;
         let pad = (ratio * style.padding) as i32;

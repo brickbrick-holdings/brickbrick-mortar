@@ -456,9 +456,17 @@ impl Writer {
             let attr = attributes(hardware)?;
             let sink = MFCreateSinkWriterFromURL(PCWSTR(p.as_ptr()), None, &attr)?;
             let v = sink.AddStream(&video(w, h, fps, true)?)?;
-            let a = sink.AddStream(&audio(true)?)?;
+            // Video-only proxies must not register an empty audio stream. The
+            // sink throttles video waiting for interleaving if audio never arrives.
+            let a = if gop.is_none() {
+                Some(sink.AddStream(&audio(true)?)?)
+            } else {
+                None
+            };
             sink.SetInputMediaType(v, &video(w, h, fps, false)?, None)?;
-            sink.SetInputMediaType(a, &audio(false)?, None)?;
+            if let Some(a) = a {
+                sink.SetInputMediaType(a, &audio(false)?, None)?;
+            }
             let configured = tune(
                 &sink,
                 v,
@@ -471,7 +479,7 @@ impl Writer {
                 configured?;
             }
             sink.BeginWriting()?;
-            Win::Ok((sink, v, a))
+            Win::Ok((sink, v, a.unwrap_or(u32::MAX)))
         };
         let (sink, v, a) = open(true).or_else(|_| open(false)).map_err(msg)?;
         Ok(Self {
@@ -510,7 +518,7 @@ impl Writer {
             )
             .map_err(msg)?;
             self.n += 1;
-            if !audio.is_empty() {
+            if self.a != u32::MAX && !audio.is_empty() {
                 let samples = audio
                     .iter()
                     .flat_map(|x| ((x.clamp(-1., 1.) * 32767.) as i16).to_le_bytes())

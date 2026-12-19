@@ -49,6 +49,7 @@ pub mod gpu {
     struct Group {
         ids: [u64; 4],
         fast: bool,
+        blur: Option<(BindGroup, u32, u32)>,
         params: Buffer,
         bind: BindGroup,
     }
@@ -56,6 +57,8 @@ pub mod gpu {
         surfaces: [Buffer; 2],
         cpu: Buffer,
         groups: Vec<Group>,
+        linear: Option<[TextureView; 2]>,
+        dimensions: (u32, u32),
     }
     pub struct Compositor {
         owner: u64,
@@ -64,6 +67,7 @@ pub mod gpu {
         queue: Queue,
         pipeline: ComputePipeline,
         layer: ComputePipeline,
+        blur: ComputePipeline,
         normal: ComputePipeline,
         nv12: ComputePipeline,
         pub adapter: String,
@@ -94,7 +98,16 @@ pub mod gpu {
             });
             let module = device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("Mortar preview"),
-                source: ShaderSource::Wgsl(include_str!("layer.wgsl").into()),
+                source: ShaderSource::Wgsl(
+                    concat!(include_str!("layer.wgsl"), "\n", include_str!("blur.wgsl")).into(),
+                ),
+            });
+            let blur = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("Horizontal Gaussian"),
+                layout: None,
+                module: &module,
+                entry_point: "blurX",
+                compilation_options: Default::default(),
             });
             let layer = device.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: None,
@@ -123,6 +136,7 @@ pub mod gpu {
             });
             Ok(Self {
                 nv12,
+                blur,
                 normal,
                 pool: Default::default(),
                 owner: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -277,13 +291,43 @@ pub mod gpu {
                 })
             };
             let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
-            if cache.as_ref().is_none_or(|pool| pool.cpu.size() != bytes) {
+            let dimensions = (first[0] as u32, first[1] as u32);
+            let make_texture = |w: u32, h: u32| {
+                d.create_texture(&TextureDescriptor {
+                    label: Some("Linear 16-bit layer"),
+                    size: Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rgba16Float,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+            };
+            if dimensions.0.max(dimensions.1) > d.limits().max_texture_dimension_2d
+                || inputs.iter().any(|(_, p)| {
+                    p[15] > 0. && p[2].max(p[3]) > d.limits().max_texture_dimension_2d as f32
+                })
+            {
+                return Err("Exceeds GPU surface limit".into());
+            }
+            if cache
+                .as_ref()
+                .is_none_or(|pool| pool.dimensions != dimensions)
+            {
                 *cache = Some(Pool {
                     surfaces: std::array::from_fn(|_| {
                         make(bytes, storage | BufferUsages::COPY_SRC)
                     }),
                     cpu: make(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ),
                     groups: vec![],
+                    linear: None,
+                    dimensions,
                 })
             }
             let pool = cache.as_mut().unwrap();
@@ -291,12 +335,20 @@ pub mod gpu {
                 self.queue.write_buffer(&pool.surfaces[0], 0, bg)
             }
             let mut encoder = d.create_command_encoder(&Default::default());
-            pool.groups.truncate(inputs.len().div_ceil(4));
-            for (i, batch) in inputs.chunks(4).enumerate() {
+            let batch_size = if inputs.iter().any(|(_, p)| p[15] > 0.) {
+                1
+            } else {
+                4
+            };
+            let batches = inputs.len().div_ceil(batch_size);
+            pool.groups.truncate(batches);
+            for (i, batch) in inputs.chunks(batch_size).enumerate() {
                 let mut meta = vec![0f32; 16];
                 meta[0] = batch.len() as f32;
-                meta[1] = (i == 0 && bg.is_none()) as u8 as f32;
-                meta[2] = 1.;
+                meta[1] = if i > 0 { 2. } else { bg.is_none() as u8 as f32 };
+                meta[2] = (batches == 1) as u8 as f32;
+                meta[3] = (i + 1 == batches) as u8 as f32;
+                let needs_blur = batch[0].1[15] > 0.;
                 let mut ids = [0; 4];
                 for (j, &(h, p)) in batch.iter().enumerate() {
                     ids[j] = h.id;
@@ -317,11 +369,12 @@ pub mod gpu {
                 let fast = meta[2] != 0.;
                 let pipeline = if fast { &self.normal } else { &self.layer };
                 let size = meta.len() as u64 * 4;
-                if pool
-                    .groups
-                    .get(i)
-                    .is_none_or(|g| g.fast != fast || g.ids != ids || g.params.size() != size)
-                {
+                if pool.groups.get(i).is_none_or(|g| {
+                    g.fast != fast
+                        || g.ids != ids
+                        || g.params.size() != size
+                        || g.blur.is_some() != needs_blur
+                }) {
                     let params = make(size, storage);
                     let input = |n: usize| batch.get(n).unwrap_or(&batch[0]).0.buffer.as_ref();
                     let bindings = [
@@ -333,10 +386,52 @@ pub mod gpu {
                         input(2),
                         input(3),
                     ];
-                    let entries = std::array::from_fn::<_, 7, _>(|k| BindGroupEntry {
+                    let mut entries = std::array::from_fn::<_, 7, _>(|k| BindGroupEntry {
                         binding: k as u32,
                         resource: bindings[k].as_entire_binding(),
-                    });
+                    })
+                    .to_vec();
+                    let mut blur = None;
+                    let temp;
+                    if !fast {
+                        let linear = pool.linear.get_or_insert_with(|| {
+                            std::array::from_fn(|_| make_texture(dimensions.0, dimensions.1))
+                        });
+                        let (sw, sh) = if needs_blur {
+                            (batch[0].1[2] as u32, batch[0].1[3] as u32)
+                        } else {
+                            (1, 1)
+                        };
+                        temp = make_texture(sw, sh);
+                        if needs_blur {
+                            let mut bind = entries
+                                .iter()
+                                .filter(|e| matches!(e.binding, 1 | 2 | 4 | 5 | 6))
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            bind.push(BindGroupEntry {
+                                binding: 10,
+                                resource: BindingResource::TextureView(&temp),
+                            });
+                            blur = Some((
+                                d.create_bind_group(&BindGroupDescriptor {
+                                    label: Some("Gaussian source"),
+                                    layout: &self.blur.get_bind_group_layout(0),
+                                    entries: &bind,
+                                }),
+                                sw,
+                                sh,
+                            ));
+                        }
+                        for (binding, view) in
+                            [(7, &linear[i % 2]), (8, &linear[1 - i % 2]), (9, &temp)]
+                        {
+                            entries.push(BindGroupEntry {
+                                binding,
+                                resource: BindingResource::TextureView(view),
+                            });
+                        }
+                    }
                     let bind = d.create_bind_group(&BindGroupDescriptor {
                         label: None,
                         layout: &pipeline.get_bind_group_layout(0),
@@ -344,6 +439,7 @@ pub mod gpu {
                     });
                     let group = Group {
                         fast,
+                        blur,
                         ids,
                         params,
                         bind,
@@ -357,6 +453,12 @@ pub mod gpu {
                 let group = &pool.groups[i];
                 self.queue
                     .write_buffer(&group.params, 0, bytemuck::cast_slice(&meta));
+                if let Some((bind, w, h)) = &group.blur {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&self.blur);
+                    pass.set_bind_group(0, bind, &[]);
+                    pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+                }
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group.bind, &[]);
@@ -516,6 +618,23 @@ pub mod gpu {
             .unwrap();
         assert_eq!(readback.as_ptr(), storage);
         assert_eq!(&readback[..4], &[9, 43, 77, 255]);
+        let mut blurred = params.to_vec();
+        blurred[15] = 2.;
+        let pix = (0..256 * 4)
+            .map(|i| ((i * 37) % 256) as u8)
+            .collect::<Vec<_>>();
+        let base = [17, 23, 101, 255].repeat(256);
+        let before = reference::layer(&base, &pix, &blurred).unwrap();
+        let result = gpu.layer(&base, &pix, &blurred).unwrap();
+        assert!(result.iter().zip(&before).all(|(x, y)| x.abs_diff(*y) <= 2));
+        let mut stacked = params.to_vec();
+        stacked[8] = 0.13;
+        let out = gpu.layers(&base, &[(&pix[..], &stacked[..]); 7]).unwrap();
+        let mut reference = base.clone();
+        for _ in 0..7 {
+            reference = reference::layer(&reference, &pix, &stacked).unwrap()
+        }
+        assert!(out.iter().zip(&reference).all(|(x, y)| x.abs_diff(*y) <= 4));
         let bg = [25, 13, 201, 255].repeat(48 * 36);
         let fg = (0..32 * 18 * 4)
             .map(|x| ((x * 37 + 9) % 251) as u8)

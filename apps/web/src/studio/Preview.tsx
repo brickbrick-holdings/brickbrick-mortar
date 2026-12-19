@@ -118,6 +118,7 @@ export function presenter(
                     contrast: 1,
                     look: "",
                     wheels: undefined,
+                    colorCurves: undefined,
                     curves: Object.fromEntries(
                       Object.entries(c.curves || {}).filter(
                         ([k]) =>

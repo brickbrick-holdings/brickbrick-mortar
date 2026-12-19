@@ -209,6 +209,9 @@ pub fn grade(root: &Path, c: &crate::model::Clip) -> R<Vec<f32>> {
                 *p += wt * (0.32 * k + b * 0.5)
             }
         }
+        if let Some(controls) = &c.color_curves {
+            rgb = secondary(rgb, controls);
+        }
         if let Some(g) = &lut {
             let mapped = sample(g, rgb);
             for (v, t) in rgb.iter_mut().zip(mapped) {
@@ -235,4 +238,81 @@ pub async fn export_grade(st: State<'_, Studio>, clip: crate::model::Clip) -> R<
     }
     crate::media::atomic(path.path(), data.as_bytes())?;
     Ok(true)
+}
+
+// Seven equally spaced offsets per spline. Hue wraps across the red boundary.
+fn spline(knots: &[f32; 7], t: f32, cyclic: bool) -> f32 {
+    let u = t.clamp(0., 1.) * 6.;
+    let i = (u.floor() as i32).min(5);
+    let x = u - i as f32;
+    let [a, b, c, d] = [i - 1, i, i + 1, i + 2].map(|k| {
+        knots[if cyclic {
+            k.rem_euclid(6)
+        } else {
+            k.clamp(0, 6)
+        } as usize]
+    });
+    b + 0.5 * x * (c - a + x * (2. * a - 5. * b + 4. * c - d + x * (3. * (b - c) + d - a)))
+}
+fn secondary(rgb: [f32; 3], s: &crate::model::ColorCurves) -> [f32; 3] {
+    let [r, g, b] = rgb.map(|x| x.clamp(0., 1.));
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let chroma = max - min;
+    let light = (max + min) * 0.5;
+    let sat = chroma / (1. - (2. * light - 1.).abs()).max(1e-6);
+    let hue = if chroma < 1e-6 {
+        0.
+    } else if r == max {
+        ((g - b) / chroma).rem_euclid(6.) / 6.
+    } else if g == max {
+        ((b - r) / chroma + 2.) / 6.
+    } else {
+        ((r - g) / chroma + 4.) / 6.
+    };
+    let delta = (hue - s.hue).abs();
+    let fade = |v: f32| (v * 24. + 0.5).clamp(0., 1.);
+    let weight = if s.qualify {
+        fade(s.width * 0.5 - delta.min(1. - delta))
+            * fade(sat - s.saturation)
+            * fade(light - s.low)
+            * fade(s.high - light)
+    } else {
+        1.
+    };
+    let k = &s.knots;
+    let h = (hue + spline(&k[4], hue, true)).rem_euclid(1.) * 6.;
+    let saturation = (sat + spline(&k[5], hue, true)).clamp(0., 1.);
+    let l = (light + spline(&k[6], hue, true)).clamp(0., 1.);
+    let ch = (1. - (2. * l - 1.).abs()) * saturation;
+    let mid = ch * (1. - (h.rem_euclid(2.) - 1.).abs());
+    let raw = match h as u32 {
+        0 => [ch, mid, 0.],
+        1 => [mid, ch, 0.],
+        2 => [0., ch, mid],
+        3 => [0., mid, ch],
+        4 => [mid, 0., ch],
+        _ => [ch, 0., mid],
+    };
+    let lum = spline(&k[0], r * 0.2126 + g * 0.7152 + b * 0.0722, false);
+    std::array::from_fn(|i| {
+        let v = raw[i] + l - ch * 0.5;
+        rgb[i] + weight * (v + lum + spline(&k[i + 1], v, false) - rgb[i])
+    })
+}
+#[test]
+fn hue_wrap_and_qualifier() {
+    let mut s = crate::model::ColorCurves {
+        knots: [[0.; 7]; 7],
+        qualify: true,
+        hue: 0.,
+        width: 0.25,
+        saturation: 0.2,
+        low: 0.,
+        high: 1.,
+    };
+    s.knots[4][0] = 1. / 3.;
+    assert!(secondary([1., 0., 0.], &s)[1] > 0.99);
+    assert_eq!(secondary([0., 0., 1.], &s), [0., 0., 1.]);
+    assert!((spline(&s.knots[4], 1., true) - spline(&s.knots[4], 0., true)).abs() < 0.001);
 }

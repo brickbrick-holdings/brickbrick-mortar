@@ -59,7 +59,29 @@ pub struct PlaceholderMeta {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct ColorCurves {
+    pub knots: [[f32; 7]; 7],
+    pub qualify: bool,
+    pub hue: f32,
+    pub width: f32,
+    pub saturation: f32,
+    pub low: f32,
+    pub high: f32,
+}
+impl ColorCurves {
+    pub fn valid(&self) -> bool {
+        self.knots.iter().flatten().all(|v| v.abs() <= 0.5)
+            && [self.hue, self.width, self.saturation, self.low, self.high]
+                .iter()
+                .all(|v| (0.0..=1.).contains(v))
+            && self.low <= self.high
+    }
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Clip {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_curves: Option<ColorCurves>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<PlaceholderMeta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -143,6 +165,7 @@ pub struct Compound {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TitleStyle {
+    pub shadow: f64,
     pub outline: Option<String>,
     pub stroke: f64,
     pub background: Option<String>,
@@ -157,6 +180,7 @@ impl TitleStyle {
             .chain(&self.background)
             .all(|s| color(s))
             && (0.0..=12.).contains(&self.stroke)
+            && (0.0..=1.).contains(&self.shadow)
             && (0.0..=1.).contains(&self.alpha)
             && (0.0..=128.).contains(&self.padding)
             && (0.0..=128.).contains(&self.radius)

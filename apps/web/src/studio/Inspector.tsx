@@ -5,7 +5,7 @@ import type { Asset } from "./model";
 import { ScrubInput, AnimatedInput } from "./ScrubInput";
 import { FontPicker } from "./FontPicker";
 import { useState } from "react";
-import { Graph, Wheels } from "./Controls";
+import { Graph, Wheels, ColorSplines } from "./Controls";
 import { locate, transformAt, setTransform, type Clip } from "./model";
 import { retime, expand, linkClips } from "./edits";
 import { edit, error, ipc, ui, useProject, useUI } from "./session";
@@ -103,7 +103,7 @@ export function Inspector() {
     field("titleStyle", { ...style, ...value });
   const slider = (
     label: string,
-    key: "stroke" | "alpha" | "padding" | "radius",
+    key: "stroke" | "alpha" | "padding" | "radius" | "shadow",
     max: number,
     step = 1,
   ) => (
@@ -419,6 +419,7 @@ export function Inspector() {
                 Apply camera shake
               </button>
             )}
+            <ColorSplines c={c} write={field} />
             <Wheels c={c} write={field} />
             {range("Exposure (EV)", "exposure", -3, 3, 0.05)}
             {range("Contrast", "contrast", 0, 3, 0.01)}
@@ -523,6 +524,7 @@ export function Inspector() {
             </label>
             {c.text != null && (
               <>
+                {slider("Drop shadow", "shadow", 1, 0.01)}
                 <label>
                   <input
                     type="checkbox"

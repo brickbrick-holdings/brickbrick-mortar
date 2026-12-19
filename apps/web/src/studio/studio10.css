@@ -313,3 +313,17 @@ button[data-recording="true"]::after {
 .group10 button {
   width: 100%;
 }
+
+.spline10 svg {
+  display: block;
+  width: 100%;
+  background: var(--well);
+  touch-action: none;
+}
+.spline10 circle {
+  cursor: ns-resize;
+}
+.spline10 summary {
+  cursor: pointer;
+  margin: 6px 0;
+}

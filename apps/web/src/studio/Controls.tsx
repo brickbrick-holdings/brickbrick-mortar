@@ -319,10 +319,13 @@ export function Wheels({ c, write }: { c: Clip; write: Write }) {
               <div
                 className="wheel8"
                 onPointerDown={(e) => {
+                  beginTransaction();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   update(e);
                 }}
                 onPointerMove={update}
+                onLostPointerCapture={() => commitTransaction()}
+                onPointerCancel={() => commitTransaction(true)}
                 onDoubleClick={() => change(i, [0, 0, 0])}
               >
                 <i
@@ -354,5 +357,171 @@ export function Wheels({ c, write }: { c: Clip; write: Write }) {
         Export as .cube LUT
       </button>
     </>
+  );
+}
+
+const curveNames = [
+  "Luma",
+  "Red",
+  "Green",
+  "Blue",
+  "Hue vs Hue",
+  "Hue vs Sat",
+  "Hue vs Luma",
+];
+export function ColorSplines({ c, write }: { c: Clip; write: Write }) {
+  const [channel, select] = useState(0),
+    [knot, focus] = useState(3);
+  const dragging = useRef<number | null>(null);
+  const s = c.colorCurves ?? {
+    knots: curveNames.map(() => Array(7).fill(0)),
+    qualify: false,
+    hue: 0,
+    width: 0.2,
+    saturation: 0.15,
+    low: 0,
+    high: 1,
+  };
+  const hue = channel > 3,
+    points = s.knots[channel];
+  const base = (i: number) => (hue ? 0.5 : i / 6);
+  function value(i: number, v: number) {
+    const k = s.knots.map((a) => [...a]);
+    k[channel][i] = Math.max(-0.5, Math.min(0.5, v));
+    if (hue && (i === 0 || i === 6))
+      k[channel][0] = k[channel][6] = k[channel][i];
+    write("colorCurves", { ...s, knots: k });
+  }
+  const axis = (v: number) => 110 - 100 * Math.max(0, Math.min(1, v));
+  const path = Array.from({ length: 121 }, (_, n) => {
+    const i = Math.min(5, Math.floor(n / 20)),
+      x = n / 20 - i;
+    const [a, b, c, d] = [i - 1, i, i + 1, i + 2].map(
+      (j) => points[hue ? (j + 6) % 6 : Math.min(6, Math.max(0, j))],
+    );
+    const y =
+      b +
+      0.5 *
+        x *
+        (c - a + x * (2 * a - 5 * b + 4 * c - d + x * (3 * (b - c) + d - a)));
+    return [10 + n * 2, axis((hue ? 0.5 : n / 120) + y)].join(",");
+  }).join(" ");
+  return (
+    <details className="spline10">
+      <summary>Curves and HSL qualifier</summary>
+      <select
+        aria-label="Color curve"
+        value={channel}
+        onChange={(e) => select(+e.target.value)}
+      >
+        {curveNames.map((v, i) => (
+          <option value={i} key={v}>
+            {v}
+          </option>
+        ))}
+      </select>
+      <svg
+        viewBox="0 0 260 120"
+        onPointerMove={(e) => {
+          if (dragging.current === null) return;
+          const r = e.currentTarget.getBoundingClientRect(),
+            at = dragging.current;
+          value(
+            at,
+            (110 - (120 * (e.clientY - r.top)) / r.height) / 100 - base(at),
+          );
+        }}
+        onLostPointerCapture={() => {
+          dragging.current = null;
+          commitTransaction();
+        }}
+        onPointerCancel={() => {
+          dragging.current = null;
+          commitTransaction(true);
+        }}
+      >
+        <path
+          d="M10 10H250V110H10Z M10 35H250 M10 60H250 M10 85H250 M70 10V110 M130 10V110 M190 10V110"
+          fill="none"
+          stroke="currentColor"
+          opacity=".22"
+        />
+        <polyline
+          points={path}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.5}
+        />
+        {points.map((v, i) => (
+          <circle
+            key={i}
+            cx={10 + 40 * i}
+            cy={axis(base(i) + v)}
+            r={4}
+            fill={i === knot ? "var(--accent)" : "currentColor"}
+            onPointerDown={(e) => {
+              beginTransaction();
+              focus(i);
+              dragging.current = i;
+              e.currentTarget.ownerSVGElement!.setPointerCapture(e.pointerId);
+            }}
+          />
+        ))}
+      </svg>
+      <select
+        aria-label="Curve control point"
+        value={knot}
+        onChange={(e) => focus(+e.target.value)}
+      >
+        {points.map((_, i) => (
+          <option key={i} value={i}>
+            {hue ? 60 * i + "°" : Math.round((i / 6) * 100) + "%"}
+          </option>
+        ))}
+      </select>
+      <ScrubInput
+        label="Offset"
+        min={-0.5}
+        max={0.5}
+        step={0.005}
+        value={points[knot]}
+        reset={0}
+        change={(v) => value(knot, v)}
+      />
+      <label>
+        <input
+          type="checkbox"
+          checked={s.qualify}
+          onChange={(e) =>
+            write("colorCurves", { ...s, qualify: e.target.checked })
+          }
+        />
+        Limit curves to HSL range
+      </label>
+      {s.qualify &&
+        (
+          [
+            ["hue", "Hue", 0],
+            ["width", "Width", 0.2],
+            ["saturation", "Minimum saturation", 0.15],
+            ["low", "Minimum lightness", 0],
+            ["high", "Maximum lightness", 1],
+          ] as const
+        ).map(([key, label, reset]) => (
+          <ScrubInput
+            key={key}
+            label={label}
+            reset={reset}
+            value={s[key]}
+            min={key === "high" ? s.low : 0}
+            max={key === "low" ? s.high : 1}
+            step={0.005}
+            change={(v) => write("colorCurves", { ...s, [key]: v })}
+          />
+        ))}
+      <button onClick={() => write("colorCurves", undefined)}>
+        Reset all curves
+      </button>
+    </details>
   );
 }
