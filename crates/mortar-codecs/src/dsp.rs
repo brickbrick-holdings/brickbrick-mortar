@@ -76,3 +76,45 @@ pub fn master(
     out.finalize().map_err(err)?;
     Ok(meter.loudness_global().ok().filter(|v| v.is_finite()))
 }
+
+/// Stream a complete mix through the integrated loudness meter before rendering.
+pub struct Normalize(EbuR128);
+impl Normalize {
+    pub fn new() -> Result<Self, String> {
+        EbuR128::new(2, 48000, Mode::I | Mode::TRUE_PEAK)
+            .map(Self)
+            .map_err(|e| e.to_string())
+    }
+    pub fn observe(&mut self, pcm: &[f32]) -> Result<(), String> {
+        self.0.add_frames_f32(pcm).map_err(|e| e.to_string())
+    }
+    pub fn gain(&self) -> Result<f32, String> {
+        let lufs = self.0.loudness_global().map_err(|e| e.to_string())?;
+        let peak = self
+            .0
+            .true_peak(0)
+            .map_err(|e| e.to_string())?
+            .max(self.0.true_peak(1).map_err(|e| e.to_string())?);
+        let ratio = if lufs.is_finite() {
+            10f64.powf((-16. - lufs) / 20.)
+        } else {
+            1.
+        };
+        Ok(ratio.min(0.89125094 / peak.max(1e-10)) as f32)
+    }
+}
+#[test]
+fn integrated_mix_at_target() {
+    let mut song = (0..96000)
+        .flat_map(|i| [0.023 * (i as f32 * 440. * std::f32::consts::TAU / 48000.).sin(); 2])
+        .collect::<Vec<_>>();
+    let mut meter = Normalize::new().unwrap();
+    meter.observe(&song).unwrap();
+    let gain = meter.gain().unwrap();
+    for s in &mut song {
+        *s *= gain
+    }
+    let mut check = Normalize::new().unwrap();
+    check.observe(&song).unwrap();
+    assert!((check.0.loudness_global().unwrap() + 16.).abs() < 0.5)
+}

@@ -1,6 +1,6 @@
 {
   "productName": "Mortar",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "identifier": "org.brickbrick.mortar",
   "build": {
     "frontendDist": "../apps/web/dist",
@@ -30,7 +30,7 @@
   "bundle": {
     "active": false,
     "shortDescription": "Local-first video editor",
-    "publisher": "BrickBrick",
+    "publisher": "BrickBrick LLC",
     "category": "Video",
     "linux": {
       "deb": { "depends": ["libgstreamer-plugins-base1.0-0","gstreamer1.0-plugins-good"] },

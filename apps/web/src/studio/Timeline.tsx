@@ -1,3 +1,6 @@
+import { openNest, closeNest } from "./session";
+import { Cursor, TimecodeReadout } from "./Readouts";
+import { useLayoutEffect as layoutEffect } from "react";
 import { CacheLine } from "./Preview";
 import { historyStep } from "./session";
 import { items, moveSelection, expand, removeClips } from "./edits";
@@ -117,11 +120,17 @@ function Wave({
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const el = ref.current!,
-      h = 64,
+      h = Math.max(
+        64,
+        Math.round(el.getBoundingClientRect().height * devicePixelRatio),
+      ),
       w = Math.max(1, Math.min(4096, Math.ceil(width * devicePixelRatio)));
     el.width = w;
     el.height = h;
-    const ctx = el.getContext("2d")!;
+    const ctx = el.getContext("2d")!,
+      colors = getComputedStyle(el);
+    const peakInk = colors.getPropertyValue("--waveform-peak"),
+      rmsInk = colors.getPropertyValue("--waveform-rms");
     for (let i = 0; i < w; i++) {
       const lo =
           ((c.sourceIn + ((i / w) * c.duration * c.speed) / fps) /
@@ -142,8 +151,8 @@ function Wave({
         rms = Math.max(rms, a.rms[j] || 0);
       }
       for (const [level, col] of [
-        [peak, "#8bb4a3"],
-        [rms, "#cfdfcf"],
+        [peak, rmsInk],
+        [rms, peakInk],
       ] as const) {
         const d = Math.max(0.3, Math.sqrt(Math.min(1, level)) * h * 0.48);
         ctx.fillStyle = col;
@@ -267,10 +276,19 @@ export function Timeline() {
       join: "",
     });
   }
+  const [offset, scrollToX] = useState(0);
+  const anchor = useRef<{ at: number; x: number } | null>(null);
   const gutter = 144,
     total = Math.max(p.fps * 12, end(p) + p.fps * 2),
     ppf = Math.max(0.04, ((view - gutter - 5) / total) * s.zoom),
     width = Math.max(view - gutter - 5, total * ppf);
+  layoutEffect(() => {
+    if (anchor.current && scroller.current) {
+      scroller.current.scrollLeft = anchor.current.at * ppf - anchor.current.x;
+      scrollToX(scroller.current.scrollLeft);
+      anchor.current = null;
+    }
+  }, [ppf]);
   const visual = p.tracks.filter((t) => t.kind === "visual"),
     audio = p.tracks.filter((t) => t.kind === "audio");
   useEffect(() => {
@@ -289,10 +307,8 @@ export function Timeline() {
           old = s.zoom,
           next = Math.max(1, Math.min(64, old * Math.exp(-e.deltaY * 0.0025))),
           content = el.scrollLeft + x;
+        if (next !== old) anchor.current = { at: content / ppf, x };
         ui({ zoom: next });
-        requestAnimationFrame(() => {
-          el.scrollLeft = (content * next) / old - x;
-        });
       } else if (e.ctrlKey) el.scrollLeft += e.deltaY || e.deltaX;
       else
         ui({
@@ -773,6 +789,13 @@ export function Timeline() {
           }}
         >
           {t.clips.map((c) => {
+            if (
+              view > 0 &&
+              c.id !== s.selected &&
+              ((c.start + c.duration) * ppf < offset - 200 ||
+                c.start * ppf > offset + view + 200)
+            )
+              return null;
             const a = p.assets.find((a) => a.id === c.assetId),
               own = ghost?.id === c.id ? ghost : null,
               show =
@@ -818,11 +841,7 @@ export function Timeline() {
                   );
                 }}
                 onDoubleClick={() => {
-                  if (c.compound)
-                    edit((doc) => {
-                      const ids = expand(doc, c.id);
-                      ui({ selected: ids[0], multi: ids });
-                    });
+                  if (c.compound) void openNest(c.id);
                 }}
                 onPointerMove={update}
                 onPointerUp={finish}
@@ -1077,7 +1096,14 @@ export function Timeline() {
             }}
           />
         )}
-        <strong>Timeline</strong>
+        {s.nest ? (
+          <div className="nest9">
+            <button onClick={() => void closeNest()}>Parent timeline</button>
+            <b>{s.nest}</b>
+          </div>
+        ) : (
+          <strong>Timeline</strong>
+        )}
         <div className="toolset">
           <button
             aria-label="Selection tool"
@@ -1170,10 +1196,16 @@ export function Timeline() {
           <button onClick={() => ui({ marker: "" })}>Done</button>
         </div>
       )}
-      <div className="nle-scroll" ref={scroller}>
+      <div
+        className="nle-scroll"
+        ref={scroller}
+        onScroll={(e) => scrollToX(e.currentTarget.scrollLeft)}
+      >
         <div className="nle-content" style={{ width: width + gutter }}>
           <div className="nle-row ruler3">
-            <div className="track-head">{time(s.frame, p.fps)}</div>
+            <div className="track-head">
+              <TimecodeReadout fps={p.fps} />
+            </div>
             <div
               className="ticks"
               onPointerDown={(e) => {
@@ -1222,7 +1254,7 @@ export function Timeline() {
           {[...visual].reverse().map((t, i) => row(t, visual.length - i))}
           <div className="av-divider" />
           {audio.map((t, i) => row(t, i + 1))}
-          <i className="playhead3" style={{ left: gutter + s.frame * ppf }} />
+          <Cursor ppf={ppf} left={gutter} />
         </div>
       </div>
     </section>

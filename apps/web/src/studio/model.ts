@@ -46,8 +46,23 @@ export type CurveKey = {
   outgoing?: [number, number] | null;
 };
 export type Axis = "x" | "y" | "rotation" | "scale" | "opacity" | "speed";
+export type Matte = {
+  shape: number;
+  invert: boolean;
+  feather: number;
+  blend: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+};
 export type Clip = {
-  curves?: Partial<Record<Axis, CurveKey[]>>;
+  matte?: Matte;
+  curves?: Partial<Record<Axis | string, CurveKey[]>>;
   wheels?: number[][];
   id: string;
   name: string;
@@ -96,9 +111,17 @@ export type Clip = {
   contrast: number;
   saturation: number;
   temperature: number;
-  compound?: { tracks: Track[]; transitions: Join[] };
+  compound?: { tracks: Track[]; transitions: Join[]; markers?: Marker[] };
+};
+export type Strip = {
+  db: number;
+  pan: number;
+  eq: boolean;
+  compressor: boolean;
+  mute?: boolean;
 };
 export type Track = {
+  mix?: Strip;
   id: string;
   kind: Kind;
   locked: boolean;
@@ -136,6 +159,7 @@ export type Join = {
   duration: number;
 };
 export type Project = {
+  master?: Strip;
   editDna?: Record<string, string | number>;
   shotIndex?: Record<string, Shot[]>;
   version: 3;

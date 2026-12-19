@@ -1,13 +1,14 @@
-import { Source } from "./Source";
+import { WorkspaceButtons, Deck, Splitter } from "./WorkspaceLayout";
 import { webm } from "./webm";
 import { historyStep } from "./session";
 import { proTrim } from "./session";
 import { locate as trimTarget } from "./model";
 import { Projects, ProjectButton, rateList } from "./Projects";
 import { ClipMenu, clipShortcut } from "./ClipMenu";
-import { clone, conform, dimensions, playable } from "./edits";
+import { clone, conform, dimensions, renderProject, playable } from "./edits";
 import { useEffect, useRef, useState } from "react";
 import {
+  Layers,
   Film,
   Type,
   Blend,
@@ -52,7 +53,6 @@ import {
 } from "./session";
 import { Monitor, play, toggle } from "./Monitor";
 import { Timeline, dropPosition, markHere, removeSelected } from "./Timeline";
-import { Inspector } from "./Inspector";
 import { Keys, Assistant } from "./Assistant";
 const tabs = {
   Media: Film,
@@ -61,56 +61,6 @@ const tabs = {
   Transitions: Blend,
   Clip: SlidersHorizontal,
 };
-function TimelineSplitter() {
-  const bar = useRef<HTMLDivElement>(null);
-  function resize(px: number) {
-    const h = Math.round(Math.max(170, Math.min(innerHeight - 215, px)));
-    bar.current?.parentElement?.style.setProperty(
-      "--timeline-height",
-      h + "px",
-    );
-    bar.current?.setAttribute("aria-valuenow", String(h));
-    localStorage.setItem("mortar-timeline-height", String(h));
-  }
-  useEffect(() => {
-    const apply = () =>
-      resize(
-        Number(localStorage.getItem("mortar-timeline-height")) ||
-          innerHeight * 0.44,
-      );
-    apply();
-    window.addEventListener("resize", apply);
-    return () => window.removeEventListener("resize", apply);
-  }, []);
-  return (
-    <div
-      ref={bar}
-      role="separator"
-      tabIndex={0}
-      aria-label="Resize timeline"
-      aria-orientation="horizontal"
-      className="timeline-splitter"
-      onKeyDown={(e) => {
-        if (["ArrowUp", "ArrowDown"].includes(e.key)) {
-          e.preventDefault();
-          e.stopPropagation();
-          resize(
-            innerHeight -
-              e.currentTarget.getBoundingClientRect().bottom +
-              (e.key === "ArrowUp" ? 20 : -20),
-          );
-        }
-      }}
-      onPointerDown={(e) => {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        if (e.currentTarget.hasPointerCapture(e.pointerId))
-          resize(innerHeight - e.clientY);
-      }}
-    />
-  );
-}
 function Library() {
   const append = useRef<number | undefined>(undefined);
   useEffect(() => () => clearTimeout(append.current), []);
@@ -132,7 +82,11 @@ function Library() {
           <button
             key={name}
             aria-label={name + " panel"}
-            aria-pressed={s.panel === name}
+            aria-pressed={
+              name === "Clip"
+                ? s.dock === "Inspector" && !s.rightHidden
+                : s.bin === name
+            }
             onClick={() => ui({ panel: name })}
           >
             <Icon />
@@ -141,10 +95,10 @@ function Library() {
         ))}
       </nav>
       <div className="library-body">
-        {s.panel === "Media" ? (
+        {s.bin === "Media" ? (
           <>
             <header>
-              <h2>Your media</h2>
+              <h2>Media</h2>
               <button
                 aria-label="Add adjustment layer"
                 title="Add or drag an adjustment layer"
@@ -156,7 +110,7 @@ function Library() {
                   })
                 }
               >
-                + Adjustment Layer
+                <Layers />
               </button>
               <button
                 className="outline"
@@ -181,6 +135,7 @@ function Library() {
               {["All", "Video", "Audio", "Images"].map((k) => (
                 <button
                   key={k}
+                  aria-label={"Filter " + k.toLowerCase()}
                   aria-pressed={filter === k}
                   onClick={() => F(k)}
                 >
@@ -283,9 +238,7 @@ function Library() {
                 ))}
             </div>
           </>
-        ) : s.panel === "Clip" ? (
-          <Inspector />
-        ) : s.panel === "Transitions" ? (
+        ) : s.bin === "Transitions" ? (
           <>
             <h2>Transitions</h2>
             <p className="hint3">
@@ -308,15 +261,15 @@ function Library() {
           </>
         ) : (
           <>
-            <h2>{s.panel}</h2>
+            <h2>{s.bin}</h2>
             <button
               className="outline"
-              onClick={() => addText(s.panel === "Captions")}
+              onClick={() => addText(s.bin === "Captions")}
             >
               <Plus />
-              {s.panel === "Captions" ? "Add caption" : "Add title"}
+              {s.bin === "Captions" ? "Add caption" : "Add title"}
             </button>
-            {s.panel === "Captions" && (
+            {s.bin === "Captions" && (
               <>
                 <button
                   onClick={() =>
@@ -352,6 +305,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
     [format, F] = useState("mp4"),
     [cap, C] = useState(true),
     [normalize, N] = useState(false),
+    [quality, SetQuality] = useState("Balanced"),
     [portable, SetPortable] = useState(false),
     [progress, P] = useState(-1),
     [dest, D] = useState(""),
@@ -397,12 +351,13 @@ function Export({ close, p }: { close: () => void; p: Project }) {
         ui({ renderPct: 0 });
         close();
         void ipc("export_project", {
-          project: playable(out),
+          project: renderProject(out),
           path,
           height: size,
           captions: cap,
           normalize,
           portable,
+          quality,
         })
           .then(() => ui({ status: "Exported " + path }))
           .catch((e) => ui({ status: String(e) }))
@@ -524,7 +479,20 @@ function Export({ close, p }: { close: () => void; p: Project }) {
               checked={portable}
               onChange={(e) => SetPortable(e.target.checked)}
             />
-            Mortar software encoder (high bitrate, large files)
+            Mortar software encoder
+          </label>
+        )}
+        {portable && format === "mp4" && !useUI.getState().legacy && (
+          <label>
+            Quality
+            <select
+              value={quality}
+              onChange={(e) => SetQuality(e.target.value)}
+            >
+              {["Draft", "Balanced", "High", "Archival"].map((q) => (
+                <option key={q}>{q}</option>
+              ))}
+            </select>
           </label>
         )}
         <label className="check">
@@ -541,7 +509,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
             checked={normalize}
             onChange={(e) => N(e.target.checked)}
           />
-          Normalize audio
+          Normalize audio to -16 LUFS (limit -1 dBTP)
         </label>
       </fieldset>
       {progress >= 0 && (
@@ -567,7 +535,7 @@ export default function Studio() {
     s = useUI(),
     [modal, M] = useState(""),
     [selection, Selection] = useState<Project | null>(null),
-    [theme, H] = useState(localStorage.getItem("mortar-theme") || "dark"),
+    [theme, H] = useState(document.documentElement.dataset.theme || "dark"),
     started = useRef(false);
   useEffect(() => {
     const webmListener = window.__TAURI__.event.listen<
@@ -596,6 +564,9 @@ export default function Studio() {
   }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", theme === "light" ? "#eceae6" : "#191a1c");
     localStorage.setItem("mortar-theme", theme);
   }, [theme]);
   useEffect(() => {
@@ -765,8 +736,20 @@ export default function Studio() {
             Export {Math.floor(s.renderPct * 100)}% · Cancel
           </button>
         )}
-        <ProjectButton name={p.name} open={() => M("sequence")} />
-        <div className="spacer" />
+        {s.nest ? (
+          <b>{s.nest}</b>
+        ) : (
+          <ProjectButton name={p.name} open={() => M("sequence")} />
+        )}
+        <WorkspaceButtons
+          settings={() => M("keys")}
+          exportMovie={() => {
+            if (s.renderPct < 0) {
+              Selection(null);
+              M("export");
+            }
+          }}
+        />
         <button
           aria-label="Toggle theme"
           onClick={() => H(theme === "dark" ? "light" : "dark")}
@@ -788,16 +771,8 @@ export default function Studio() {
           Export
         </button>
       </header>
-      <div className="upper3">
-        <Library />
-        {s.source && p.assets.some((a) => a.id === s.source) ? (
-          <Source key={s.source} a={p.assets.find((a) => a.id === s.source)!} />
-        ) : (
-          <Monitor />
-        )}
-        <Assistant settings={() => M("keys")} />
-      </div>
-      <TimelineSplitter />
+      <Deck bin={<Library />} settings={() => M("keys")} />
+      <Splitter side="h" />
       <Timeline />
       <ClipMenu />
       {s.setup && (

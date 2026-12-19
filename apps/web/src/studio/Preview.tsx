@@ -59,6 +59,7 @@ export function presenter(
       Number(surface.dataset.presented || 0) + 1,
     );
     last = k;
+    window.dispatchEvent(new Event("mortar-frame"));
   };
   return {
     close() {
@@ -139,7 +140,7 @@ export function CacheLine({
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    const p = playable(project),
+    const p = project,
       el = ref.current!,
       ctx = el.getContext("2d")!;
     const size = Math.min(16384, Math.ceil(width)),

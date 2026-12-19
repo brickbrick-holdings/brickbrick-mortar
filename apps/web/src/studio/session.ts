@@ -45,8 +45,36 @@ export const ipc = <T>(cmd: string, args?: object) =>
 export const useProject = create<{ project: Project }>()(
   temporal(() => ({ project: blank() }), { limit: 80 }),
 );
+export const usePlayhead = create(() => ({ frame: 0 }));
+let transaction: Project | undefined;
+export function beginTransaction() {
+  if (transaction) return;
+  transaction = useProject.getState().project;
+  useProject.temporal.getState().pause();
+}
+export function previewEdit(fn: (p: Project) => void) {
+  beginTransaction();
+  return edit(fn);
+}
+export function commitTransaction(cancel = false) {
+  if (!transaction) return;
+  const base = transaction,
+    result = useProject.getState().project;
+  if (base !== result) useProject.setState({ project: base });
+  useProject.temporal.getState().resume();
+  transaction = undefined;
+  if (base !== result && !cancel) useProject.setState({ project: result });
+}
 export const useUI = create(() => ({
   source: "",
+  dock: "Assistant",
+  bin: "Media",
+  dirty: false,
+  workspace: "Edit",
+  nest: "",
+  rightHidden: false,
+  leftHidden: false,
+  dual: false,
   legacy: false,
   renderPct: -1,
   frame: 0,
@@ -80,6 +108,17 @@ export const ui = (
     useUI.setState(update);
     return;
   }
+  if (update.panel === "Clip")
+    update = { ...update, dock: "Inspector", rightHidden: false };
+  else if (update.panel)
+    update = { ...update, bin: update.panel, leftHidden: false };
+  if (
+    update.playing === false &&
+    update.frame === undefined &&
+    useUI.getState().playing
+  )
+    update = { ...update, frame: usePlayhead.getState().frame };
+  if (update.frame !== undefined) usePlayhead.setState({ frame: update.frame });
   useUI.setState(
     "selected" in update && !("multi" in update)
       ? { ...update, multi: [] }
@@ -138,17 +177,23 @@ let rev = 0,
   pending: Promise<void> | undefined,
   timer: ReturnType<typeof setTimeout>;
 export async function flush() {
+  if (transaction) return;
   if (pending) return pending;
   pending = (async () => {
-    while (written !== useProject.getState().project) {
+    while (!transaction && written !== useProject.getState().project) {
       const p = useProject.getState().project;
       await committed;
       if (p !== useProject.getState().project) continue;
       if (invalid) throw invalid;
-      rev = await ipc<number>("save_project", { revision: rev, project: p });
+      rev = await ipc<number>("save_project", {
+        revision: rev,
+        project: rootProject(p),
+      });
       written = p;
-      if (useProject.getState().project === p)
+      if (useProject.getState().project === p) {
+        ui({ dirty: false });
         await ipc("set_dirty", { dirty: false });
+      }
     }
   })().finally(() => {
     pending = undefined;
@@ -192,6 +237,115 @@ export async function paths(assets: Asset[]) {
       })
       .catch(error);
 }
+// The timeline in focus can be a child. Saves always serialize the complete root.
+type Nest = {
+  parent: Project;
+  id: string;
+  child: Project;
+  frame: number;
+  past: ReturnType<typeof useProject.temporal.getState>["pastStates"];
+  future: ReturnType<typeof useProject.temporal.getState>["futureStates"];
+};
+const stack: Nest[] = [];
+function joinNested(child: Project, n: Nest): Project {
+  if (n.child === child) return n.parent;
+  return produce(n.parent, (p) => {
+    const h = p.tracks.flatMap((t) => t.clips).find((c) => c.id === n.id)!;
+    const span = end(child) - Math.round(h.sourceIn * p.fps);
+    if (span < 1)
+      throw Error(
+        "A nested sequence needs at least one visible frame. Undo or restore its content.",
+      );
+    h.duration = Math.min(h.duration, span);
+    h.fadeIn = Math.min(h.fadeIn, h.duration);
+    h.fadeOut = Math.min(h.fadeOut, h.duration);
+    h.compound = {
+      tracks: child.tracks,
+      transitions: child.transitions,
+      markers: child.markers,
+    };
+    p.assets = child.assets;
+    p.shotIndex = child.shotIndex;
+  });
+}
+export function rootProject(child: Project) {
+  return stack.reduceRight(joinNested, child);
+}
+function focusSequence(project: Project, frame: number, selected: string) {
+  unsubscribe?.();
+  const temporal = useProject.temporal.getState();
+  temporal.pause();
+  useProject.setState({ project });
+  temporal.clear();
+  temporal.resume();
+  written = project;
+  subscribeSave();
+  ui({
+    playing: false,
+    frame,
+    selected,
+    source: "",
+    join: "",
+    marker: "",
+    nest: stack.length ? project.name : "",
+  });
+}
+export async function openNest(id: string) {
+  try {
+    await flush();
+    const parent = useProject.getState().project,
+      t = parent.tracks.find((t) => t.clips.some((c) => c.id === id)),
+      c = t?.clips.find((c) => c.id === id);
+    if (!c?.compound || !t) return;
+    if (t.locked) throw Error("Unlock the parent track first");
+    const tracks = c.compound.tracks.slice();
+    for (const kind of ["audio", "visual"] as const)
+      if (!tracks.some((t) => t.kind === kind)) tracks.push(track(kind));
+    const child = {
+      ...parent,
+      name: c.name,
+      master: undefined,
+      tracks,
+      transitions: c.compound.transitions,
+      markers: c.compound.markers || [],
+    };
+    const { pastStates: past, futureStates: future } =
+      useProject.temporal.getState();
+    const frame = usePlayhead.getState().frame;
+    stack.push({ parent, id, frame, child, past, future });
+    focusSequence(
+      child,
+      Math.max(
+        0,
+        Math.min(
+          end(child) - 1,
+          frame - c.start + Math.round(c.sourceIn * child.fps),
+        ),
+      ),
+      "",
+    );
+  } catch (e) {
+    error(e);
+  }
+}
+export async function closeNest() {
+  const n = stack.at(-1);
+  if (!n) return;
+  try {
+    await flush();
+    if (n !== stack.at(-1)) return;
+    const parent = joinNested(useProject.getState().project, n);
+    stack.pop();
+    focusSequence(n.parent, n.frame, n.id);
+    useProject.temporal.setState({
+      pastStates: n.past,
+      futureStates: n.future,
+    });
+    if (parent !== n.parent) useProject.setState({ project: parent });
+  } catch (e) {
+    error(e);
+  }
+}
 let generation = 0;
 let unsubscribe: (() => void) | undefined;
 // Preserve synchronous drawing and gesture feedback. Serialize authoritative validation
@@ -231,6 +385,8 @@ function subscribeSave() {
   unsubscribe?.();
   nativeCommit(useProject.getState().project, "timeline.open");
   unsubscribe = useProject.subscribe(({ project }, { project: old }) => {
+    if (transaction) return;
+    if (!useUI.getState().dirty) ui({ dirty: true });
     nativeCommit(
       project,
       project.projectId !== old.projectId
@@ -383,6 +539,8 @@ export async function resolveMedia(doc: Project) {
   return p;
 }
 export async function switchProject(doc: Project) {
+  if (stack.length)
+    throw Error("Return to the parent timeline before switching projects");
   await flush();
   const project = await resolveMedia(migrate(doc));
   useProject.setState({ project });

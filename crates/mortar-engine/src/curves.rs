@@ -22,12 +22,25 @@ impl Key {
     }
 }
 pub fn valid(c: &Clip) -> bool {
-    c.wheels
-        .is_none_or(|w| w.iter().flatten().all(|v| v.abs() <= 1.))
+    c.matte.as_ref().is_none_or(|m| m.valid())
+        && c.wheels
+            .is_none_or(|w| w.iter().flatten().all(|v| v.abs() <= 1.))
         && c.curves.iter().all(|(name, keys)| {
             matches!(
                 name.as_str(),
-                "x" | "y" | "rotation" | "scale" | "opacity" | "speed"
+                "x" | "y"
+                    | "rotation"
+                    | "scale"
+                    | "opacity"
+                    | "speed"
+                    | "maskX"
+                    | "maskY"
+                    | "maskWidth"
+                    | "maskHeight"
+                    | "cropLeft"
+                    | "cropRight"
+                    | "cropTop"
+                    | "cropBottom"
             ) && keys.len() <= 4096
                 && keys.windows(2).all(|w| w[0].frame < w[1].frame)
                 && keys.iter().all(|k| {

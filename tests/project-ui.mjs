@@ -18,7 +18,12 @@ export async function projectUI({ page, invoke, root, dialog, probe }) {
   const group = page.getByLabel("Select clip Compound clip");
   await expect(group).toHaveCount(1);
   await group.dblclick();
+  await expect(btn("Parent timeline")).toBeVisible();
+  await btn("Parent timeline").click();
+  await group.click();
+  await btn("Expand compound clip").click();
   await expect(group).toHaveCount(0);
+  await expect.poll(async()=> (await invoke("load_project")).project.tracks.flatMap(t=>t.clips).some(c=>c.compound)).toBe(false);
   await clip.click({ button: "right" });
   const expected = await clip.getAttribute("aria-label");
   const project = (await invoke("load_project")).project;

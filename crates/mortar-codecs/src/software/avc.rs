@@ -1,18 +1,114 @@
+//! Mortar AVC encoder. Independent row slices share a reconstructed picture.
 use super::Bits;
+mod cavlc;
+mod me;
+mod predict;
+mod rc;
+mod transform;
+pub use rc::Quality;
+type Mb = [u8; 384];
+type Counts = [u8; 24];
+const P_CBP: [usize; 48] = [
+    0, 16, 1, 2, 4, 8, 32, 3, 5, 10, 12, 15, 47, 7, 11, 13, 14, 6, 9, 31, 35, 37, 42, 44, 33, 34,
+    36, 40, 39, 43, 45, 46, 17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41,
+];
+const ORDER: [usize; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
+fn nc(cnt: &[Counts], i: usize, w: usize, k: usize) -> usize {
+    let (base, n) = if k < 16 { (0, 4) } else { (k & !3, 2) };
+    let a = if (k - base) % n > 0 {
+        Some(cnt[i][k - 1])
+    } else if i % w != 0 {
+        Some(cnt[i - 1][k + n - 1])
+    } else {
+        None
+    };
+    let b = if k - base >= n {
+        Some(cnt[i][k - n])
+    } else if i >= w {
+        Some(cnt[i - w][k + n * n - n])
+    } else {
+        None
+    };
+    match (a, b) {
+        (Some(a), Some(b)) => ((a + b + 1) / 2) as usize,
+        _ => a.or(b).unwrap_or(0) as usize,
+    }
+}
+fn write_coeff(
+    b: &mut Bits,
+    v: &transform::Coeff,
+    cnt: &mut [Counts],
+    i: usize,
+    w: usize,
+    idr: bool,
+) {
+    if idr {
+        cavlc::block(b, &v.dc[0], nc(cnt, i, w, 0));
+    }
+    for (j, k) in ORDER.into_iter().enumerate() {
+        if v.cbp & (1 << (j / 4)) != 0 {
+            cnt[i][k] = cavlc::block(b, &v.ac[k][idr as usize..], nc(cnt, i, w, k))
+        }
+    }
+    if v.cbp >= 16 {
+        for ch in [1, 2] {
+            cavlc::block(b, &v.dc[ch][..4], 0);
+        }
+    }
+    if v.cbp >= 32 {
+        for k in 16..24 {
+            cnt[i][k] = cavlc::block(b, &v.ac[k][1..], nc(cnt, i, w, k))
+        }
+    }
+}
+#[derive(Default)]
 pub struct Stream {
     pub w: usize,
     pub h: usize,
+    fps: f64,
+    level: usize,
+    age: usize,
+    id: usize,
+    prev: Vec<Mb>,
+    previous_input: Vec<Mb>,
+    motion: Vec<me::Vector>,
+    avg: f64,
+    pressure: f64,
+    pub quality: Quality,
 }
 impl Stream {
+    pub fn new(w: usize, h: usize, fps: f64) -> Result<Self, String> {
+        let fs = w.div_ceil(16) * h.div_ceil(16);
+        let rate = fs as f64 * fps;
+        let level = if fs <= 8192 && rate <= 245760. {
+            41
+        } else if fs <= 8704 && rate <= 522240. {
+            42
+        } else if fs <= 36864 && rate <= 983040. {
+            51
+        } else if fs <= 36864 && rate <= 2073600. {
+            52
+        } else {
+            return Err("The requested frame rate or size exceeds AVC Level 5.2".into());
+        };
+        Ok(Self {
+            w,
+            h,
+            fps,
+            level,
+            ..Default::default()
+        })
+    }
     pub fn config(&self) -> Vec<u8> {
         let mut s = Bits::default();
-        s.push(66, 8);
-        s.push(0xc0, 8);
-        s.push(52, 8);
+        s.push(77, 8);
+        s.push(0, 8);
+        s.push(self.level, 8);
         s.ue(0);
-        s.ue(1); // 5 bit frame_num
+        s.ue(4);
+        s.ue(0);
+        s.ue(6);
         s.ue(2);
-        s.ue(1);
         s.push(0, 1);
         s.ue(self.w.div_ceil(16) - 1);
         s.ue(self.h.div_ceil(16) - 1);
@@ -23,9 +119,16 @@ impl Stream {
             s.ue(0);
             s.ue((16 - self.w % 16) % 16 / 2);
             s.ue(0);
-            s.ue((16 - self.h % 16) % 16 / 2)
+            s.ue((16 - self.h % 16) % 16 / 2);
         }
-        s.push(0, 1);
+        s.push(1, 1);
+        s.push(1, 3);
+        s.push(5, 3);
+        s.push(1, 2);
+        for _ in 0..3 {
+            s.push(if self.h >= 720 { 1 } else { 6 }, 8)
+        }
+        s.push(0, 6);
         let s = s.rbsp(0x67);
         let mut p = Bits::default();
         p.ue(0);
@@ -46,62 +149,155 @@ impl Stream {
         data.extend(p);
         data
     }
-    fn same(&self, x: usize, y: usize, a: &[u8], b: &[u8]) -> bool {
-        let n = (self.w - x).min(16);
-        (0..16.min(self.h - y)).all(|j| {
-            let k = (y + j) * self.w + x;
-            let c = self.w * self.h + (y + j) / 2 * self.w + x;
-            a[k..k + n] == b[k..k + n] && (j % 2 != 0 || a[c..c + n] == b[c..c + n])
-        })
-    }
-    pub fn slice(&self, data: &[u8], prev: &[u8], i: usize) -> Vec<u8> {
+    fn band(
+        &self,
+        first: usize,
+        src: &[Mb],
+        dst: &mut [Mb],
+        vectors: &mut [me::Vector],
+        q: usize,
+    ) -> Vec<u8> {
         let mut b = Bits::default();
-        let idr = i % 30 == 0;
-        b.ue(0);
+        let idr = self.age == 0;
+        b.ue(first);
         b.ue(if idr { 2 } else { 0 });
         b.ue(0);
-        b.push(i % 30, 5);
+        b.push(self.age, 8);
         if idr {
-            b.ue((i / 30) % 2);
-            b.push(0, 2)
-        } else {
-            b.push(0, 3)
+            b.ue(self.id & 1)
         }
-        b.ue(0);
+        b.push(self.age * 2, 10);
+        b.push(0, if idr { 2 } else { 3 });
+        b.se(q as i32 - 26);
         b.ue(1);
-        let mut run = 0;
-        for y in (0..self.h).step_by(16) {
-            for x in (0..self.w).step_by(16) {
-                if !idr {
-                    if self.same(x, y, data, prev) {
-                        run += 1;
-                        continue;
-                    }
-                    b.ue(run);
-                    run = 0;
+        let w = self.w.div_ceil(16);
+        let mut cnt = vec![[0u8; 24]; src.len()];
+        let mut skip = 0;
+        for (i, m) in src.iter().enumerate() {
+            let k = i + first;
+            let (mut recon, luma, chroma) = if idr {
+                predict::intra(m, &dst[..i], w)
+            } else {
+                let (pmv, sk) = me::predict(&vectors[..i], w);
+                let same = self.previous_input[k] == *m;
+                let limit = 384 * ((q as i32 - 12) / 6).max(1);
+                if sk == [0, 0] && (same || me::sad(m, &self.prev[k]) < limit) {
+                    dst[i] = self.prev[k];
+                    skip += 1;
+                    continue;
                 }
-                b.ue(if idr { 25 } else { 30 });
-                b.align();
-                for j in 0..16 {
-                    let k = (y + j).min(self.h - 1) * self.w + x;
-                    let n = (self.w - x).min(16);
-                    b.data.extend_from_slice(&data[k..k + n]);
-                    b.data.resize(b.data.len() + 16 - n, data[k + n - 1]);
+                let (mv, block) = if same {
+                    ([0; 2], self.prev[k])
+                } else {
+                    me::search(m, &self.prev, k, w, pmv, self.motion[k], q)
+                };
+                vectors[i] = mv;
+                if mv == sk && me::sad(m, &block) < limit {
+                    dst[i] = block;
+                    skip += 1;
+                    continue;
                 }
-                for c in 0..2 {
-                    for j in 0..8 {
-                        let k = self.w * self.h + (y / 2 + j).min(self.h / 2 - 1) * self.w;
-                        for col in 0..8 {
-                            b.data.push(data[k + (x + col * 2).min(self.w - 2) + c])
-                        }
-                    }
-                }
-                b.len = b.data.len() * 8;
+                b.ue(skip);
+                skip = 0;
+                b.ue(0);
+                b.se((mv[0] - pmv[0]) * 4);
+                b.se((mv[1] - pmv[1]) * 4);
+                (block, 0, 0)
+            };
+            let v = transform::residual(m, &mut recon, q, idr);
+            if idr {
+                b.ue(1 + luma + 4 * (v.cbp >> 4) + 12 * usize::from(v.cbp & 15 != 0));
+                b.ue(chroma)
+            } else {
+                b.ue(P_CBP.iter().position(|c| *c == v.cbp).unwrap())
             }
+            if idr || v.cbp != 0 {
+                b.se(0);
+                write_coeff(&mut b, &v, &mut cnt, i, w, idr)
+            }
+            dst[i] = recon;
         }
-        if run > 0 {
-            b.ue(run)
+        if skip != 0 {
+            b.ue(skip)
         }
         b.rbsp(if idr { 0x65 } else { 0x41 })
+    }
+    pub fn encode(&mut self, nv: &[u8]) -> (Vec<u8>, bool) {
+        let (w, h) = (self.w, self.h);
+        let (cols, rows) = (w.div_ceil(16), h.div_ceil(16));
+        let mut src = vec![[0; 384]; cols * rows];
+        for (i, m) in src.iter_mut().enumerate() {
+            let (x, y) = (i % cols * 16, i / cols * 16);
+            let n = (w - x).min(16);
+            for j in 0..16 {
+                let p = (y + j).min(h - 1) * w + x;
+                m[j * 16..j * 16 + n].copy_from_slice(&nv[p..p + n]);
+                if n < 16 {
+                    m[j * 16 + n..j * 16 + 16].fill(nv[p + n - 1]);
+                }
+            }
+            for j in 0..8 {
+                let p = w * h + (y / 2 + j).min(h / 2 - 1) * w + x;
+                for r in 0..8 {
+                    let a = p + (2 * r).min(n - 2);
+                    m[256 + 8 * j + r] = nv[a];
+                    m[320 + 8 * j + r] = nv[a + 1]
+                }
+            }
+        }
+        let (mut qp, cut) = rc::analyze(&src, &self.previous_input, &mut self.avg, self.quality);
+        if cut || self.age >= (self.fps * 2.).round() as usize {
+            self.age = 0;
+            self.id += 1
+        }
+        let idr = self.age == 0;
+        if idr {
+            qp -= 3
+        }
+        if !idr {
+            qp = (qp as f64 + self.pressure.round()).clamp(12., 40.) as usize;
+        }
+        let mut recon = vec![[0; 384]; src.len()];
+        let mut vectors = vec![[0; 2]; src.len()];
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .clamp(1, 8)
+            .min((rows / 5).max(1));
+        let band = cols * rows.div_ceil(threads);
+        let mut output = Vec::new();
+        let encoder = &*self;
+        std::thread::scope(|s| {
+            let jobs = src
+                .chunks(band)
+                .zip(recon.chunks_mut(band))
+                .zip(vectors.chunks_mut(band))
+                .enumerate()
+                .map(|(i, ((source, target), mv))| {
+                    s.spawn(move || encoder.band(i * band, source, target, mv, qp))
+                })
+                .collect::<Vec<_>>();
+            for job in jobs {
+                let bytes = job.join().unwrap();
+                output.extend((bytes.len() as u32).to_be_bytes());
+                output.extend(bytes)
+            }
+        });
+        if !idr {
+            let bpp = match self.quality {
+                Quality::Draft => 0.07,
+                Quality::Balanced => 0.175,
+                Quality::High => 0.34,
+                Quality::Archival => 0.75,
+            };
+            let ratio = 8. * output.len() as f64 / (w * h) as f64 / bpp;
+            self.pressure = (self.pressure + 1.55 * ratio.max(0.55).log2()).clamp(0., 7.);
+        } else if cut {
+            self.pressure = 0.;
+        }
+        self.prev = recon;
+        self.previous_input = src;
+        self.motion = vectors;
+        self.age += 1;
+        (output, idr)
     }
 }

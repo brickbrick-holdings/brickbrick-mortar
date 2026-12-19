@@ -513,3 +513,23 @@ export function conform(p: Project, rate: number) {
   p.fps = rate;
   clean(p);
 }
+
+// Keep the parent visual layer intact for Rust pre-composition. Audio clips
+// are already windowed and remapped by playable, including linked trims.
+export function renderProject(p: Project): Project {
+  const flat = playable(p);
+  if (flat === p) return p;
+  const tracks = [
+    ...p.tracks.filter((t) => t.kind === "visual"),
+    ...flat.tracks.filter((t) => t.kind === "audio"),
+  ];
+  const ids = new Set(tracks.flatMap((t) => t.clips.map((c) => c.id)));
+  const joins = [...p.transitions, ...flat.transitions];
+  const transitions = joins.filter(
+    (j, i) =>
+      ids.has(j.left) &&
+      ids.has(j.right) &&
+      joins.findIndex((v) => v.id === j.id) === i,
+  );
+  return { ...p, tracks, transitions };
+}

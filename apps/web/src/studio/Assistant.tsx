@@ -443,6 +443,12 @@ const recipes = [
   ],
 ] as const;
 function recipeFor(text: string) {
+  if (
+    [/tighten|pacing/i, /zoom|punch.in/i, /duck/i, /match.?cut|b.roll/i].filter(
+      (r) => r.test(text),
+    ).length >= 2
+  )
+    return "compound";
   if (/match.?cut|motion.flow/i.test(text)) return "match";
   if (/find.*(shots?|movement|close.?ups?)|assemble|rough.?cut/i.test(text))
     return "assemble";
@@ -542,6 +548,7 @@ export function Assistant({ settings }: { settings: () => void }) {
     [err, E] = useState(""),
     [review, R] = useState(-1),
     [recording, V] = useState(false);
+  const [spotCheck, CheckFrames] = useState(false);
   const [strength, Strength] = useState(1),
     [step, Step] = useState(1);
   useEffect(() => {
@@ -576,7 +583,11 @@ export function Assistant({ settings }: { settings: () => void }) {
         summary = "";
       const recipe = recipeFor(raw);
       if (recipe && !vision) {
-        if (recipe === "match" || recipe === "assemble") {
+        if (
+          recipe === "match" ||
+          recipe === "assemble" ||
+          (recipe === "compound" && /match|b.roll/i.test(raw))
+        ) {
           const semantic = /close.?up|framing|subject|lighting/i.test(raw);
           const ids = new Set(
             base.tracks
@@ -623,6 +634,7 @@ export function Assistant({ settings }: { settings: () => void }) {
             project: base,
             ids: selectedIds(),
             recipe,
+            checkFrames: spotCheck,
             prompt: raw,
             strength,
             stride: Math.max(1, stride),
@@ -633,7 +645,10 @@ export function Assistant({ settings }: { settings: () => void }) {
         ops = [
           {
             op: "director",
-            label: recipes.find((r) => r[0] === recipe)![1],
+            label:
+              recipe === "compound"
+                ? "Combined timeline edit"
+                : recipes.find((r) => r[0] === recipe)![1],
             project: reply.project,
           },
         ];
@@ -929,6 +944,14 @@ export function Assistant({ settings }: { settings: () => void }) {
             Motion indexing stays local. Requests for close-ups, framing,
             subjects or lighting send contact sheets to your Gemini provider.
           </small>
+          <label>
+            <input
+              type="checkbox"
+              checked={spotCheck}
+              onChange={(e) => CheckFrames(e.target.checked)}
+            />{" "}
+            Check edited frames locally
+          </label>
           <label>
             Impact {strength.toFixed(1)}
             <input

@@ -1,36 +1,7 @@
 use mortar_engine::{registry, Session};
 use serde_json::{json, Value};
 use std::io::{self, BufRead};
-fn rpc(req: &Value, s: &mut Option<Session>) -> Result<Value, String> {
-    match req["method"].as_str().unwrap_or_default() {
-        "initialize" => Ok(
-            json!({"protocolVersion":req["params"]["protocolVersion"].as_str().unwrap_or("2025-03-26"),"capabilities":{"tools":{}},"serverInfo":{"name":"mortar","version":env!("CARGO_PKG_VERSION")}}),
-        ),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools":registry()})),
-        "tools/call" => {
-            let id = req["params"]["name"].as_str().ok_or("Missing name")?;
-            let args = req["params"]["arguments"].clone();
-            let p = if let Some(session) = s {
-                session.execute(id, args)?
-            } else {
-                if id != "timeline.replace" {
-                    return Err("Open a timeline with timeline.replace first".into());
-                }
-                let session = Session::new(
-                    serde_json::from_value(args["project"].clone()).map_err(|e| e.to_string())?,
-                )?;
-                let p = session.project.clone();
-                *s = Some(session);
-                p
-            };
-            Ok(
-                json!({"content":[{"type":"text","text":serde_json::to_string(&p).map_err(|e|e.to_string())?}]}),
-            )
-        }
-        _ => Err("Unknown method".into()),
-    }
-}
+mod mcp;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<_> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
@@ -58,7 +29,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         }
         Some("mcp") => {
-            let mut s = None;
+            let mut s = mcp::Server::default();
+            if let Some(path) = a
+                .iter()
+                .position(|v| v == "--project")
+                .and_then(|i| a.get(i + 1))
+            {
+                s.open(path)?;
+            }
             for line in io::stdin().lock().lines() {
                 let Ok(req) = serde_json::from_str::<Value>(&line?) else {
                     println!(
@@ -71,9 +49,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 let mut res = json!({"jsonrpc":"2.0","id":req["id"]});
-                match rpc(&req, &mut s) {
+                match s.call(&req) {
                     Ok(v) => res["result"] = v,
-                    Err(e) => res["error"] = json!({"code":-32602,"message":e}),
+                    Err(e) if req["method"] == "tools/call" => {
+                        res["result"] = json!({"isError":true,"content":[{"type":"text","text":e}]})
+                    }
+                    Err(e) => {
+                        res["error"] =
+                            json!({"code":if e=="Unknown method"{-32601}else{-32602},"message":e})
+                    }
                 }
                 println!("{res}")
             }

@@ -1,4 +1,6 @@
 pub mod dsp;
+#[cfg(windows)]
+mod faststart;
 pub mod software;
 pub mod webm;
 pub fn float_wave(
@@ -199,8 +201,34 @@ fn mux() {
     assert!(v.into_inner().windows(4).any(|w| w == b"moov"))
 }
 
-/// Limited range BT.601 luma and box-filtered, interleaved 4:2:0 chroma.
+#[derive(Clone, Copy)]
+pub enum ColorMatrix {
+    Bt709,
+    Bt601,
+}
+/// Limited-range luma with box-filtered, interleaved chroma.
 pub fn nv12(rgb: &[u8], width: usize, height: usize) -> Result<Vec<u8>, String> {
+    nv12_matrix(
+        rgb,
+        width,
+        height,
+        if height >= 720 {
+            ColorMatrix::Bt709
+        } else {
+            ColorMatrix::Bt601
+        },
+    )
+}
+pub fn nv12_matrix(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    matrix: ColorMatrix,
+) -> Result<Vec<u8>, String> {
+    let [yr, yg, yb, ur, ug, vgreen, vb] = match matrix {
+        ColorMatrix::Bt709 => [47, 157, 16, -26, -87, -102, -10],
+        ColorMatrix::Bt601 => [66, 129, 25, -38, -74, -94, -18],
+    };
     if !(2..=8192).contains(&width)
         || !(2..=8192).contains(&height)
         || (width | height) & 1 != 0
@@ -220,14 +248,14 @@ pub fn nv12(rgb: &[u8], width: usize, height: usize) -> Result<Vec<u8>, String> 
                     rgb[i * 3 + 1] as i32,
                     rgb[i * 3 + 2] as i32,
                 );
-                y[i] = (16 + ((66 * a + 129 * c + 25 * d + 128) >> 8)) as u8;
+                y[i] = (16 + ((yr * a + yg * c + yb * d + 128) >> 8)) as u8;
                 r += a;
                 g += c;
                 b += d;
             }
             let j = row / 2 * width + x;
-            uv[j] = (128 + ((-38 * r - 74 * g + 112 * b + 512) >> 10)) as u8;
-            uv[j + 1] = (128 + ((112 * r - 94 * g - 18 * b + 512) >> 10)) as u8;
+            uv[j] = (128 + ((ur * r + ug * g + 112 * b + 512) >> 10)) as u8;
+            uv[j + 1] = (128 + ((112 * r + vgreen * g + vb * b + 512) >> 10)) as u8;
         }
     }
     Ok(out)

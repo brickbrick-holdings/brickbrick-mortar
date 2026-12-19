@@ -1,4 +1,5 @@
 packages:
   - apps/web
+  - packages/mcp-server
 allowBuilds:
   esbuild: true

@@ -22,9 +22,31 @@ fn tex(pos:vec2f,size:vec2f)->vec4f{
  let c=unpack4x8unorm(fg[q.y*u32(size.x)+q.x]);
  if(p[14]>0.0){
  let v=c.xyz-vec3f(16.0,128.0,128.0)/255.0;
+ if(p[14]==2.0){return vec4f(1.164*v.x+vec3f(1.793*v.z,-0.213*v.y-0.533*v.z,2.112*v.y),1);}
  return vec4f(1.164*v.x+vec3f(1.596*v.z,-0.392*v.y-0.813*v.z,2.017*v.y),1);
  }
  return c;
+}
+fn overlay(a:vec3f,b:vec3f)->vec3f{
+ return select(1.0-2.0*(1.0-a)*(1.0-b),2.0*a*b,a<=vec3f(0.5));
+}
+fn composite(a:vec3f,b:vec3f,mode:u32)->vec3f{
+ switch mode {
+ case 1u:{return a*b;}
+ case 2u:{return a+b-a*b;}
+ case 3u:{return overlay(a,b);}
+ case 4u:{
+ let d=select(sqrt(a),((16.0*a-12.0)*a+4.0)*a,a<vec3f(0.25));
+ return select(a+(2.0*b-1.0)*(d-a),a-(1.0-2.0*b)*a*(1.0-a),b<=vec3f(0.5));}
+ case 5u:{return overlay(b,a);}
+ case 6u:{return a+b;}
+ case 7u:{return min(a,b);}
+ case 8u:{return max(a,b);}
+ case 9u:{return abs(a-b);}
+ case 10u:{return a+b-2.0*a*b;}
+ case 11u:{return b+dot(a-b,vec3f(0.3,0.59,0.11));}
+ default:{return b;}
+ }
 }
 @compute @workgroup_size(256)
 fn layer(@builtin(global_invocation_id) id:vec3u){
@@ -36,6 +58,20 @@ fn layer(@builtin(global_invocation_id) id:vec3u){
  let s=vec2f(a*d.x+b*d.y,-b*d.x+a*d.y)/p[6]+size*0.5;
  dst[i]=bg[i];
  if(any(s<vec2f(0))||any(s>=size)){return;}
+ let n=u32(p[9]);let k=16u+3u*n*n*n;
+ var coverage=1.0;var mode=0u;
+ if(arrayLength(&p)>=k+12u){
+   mode=u32(p[k]);let pos=s/size;
+   if(any(pos<vec2f(p[k+8u],p[k+9u]))||any(pos>=vec2f(p[k+10u],p[k+11u]))){return;}
+   if(p[k+1u]>0.0){
+    let offset=abs(pos-vec2f(p[k+4u],p[k+5u]))*2.0/vec2f(p[k+6u],p[k+7u]);
+    let dist=select(length(offset),max(offset.x,offset.y),p[k+1u]==1.0);
+    coverage=select(0.0,1.0,dist<=1.0);
+    if(p[k+3u]>0.0){coverage=smoothstep(0.0,1.0,(1.0-dist)/p[k+3u]+0.5);}
+    if(p[k+2u]>0.0){coverage=1.0-coverage;}
+    if(coverage<=0.0){return;}
+   }
+ }
  let u=p[11];let r=distance(uv,vec2f(0.5))*1.41421356;
  switch u32(p[10]){
  case 1u:{if(uv.x<1.0-u){return;}}
@@ -49,7 +85,7 @@ fn layer(@builtin(global_invocation_id) id:vec3u){
  var src=mix(mix(tex(base,size),tex(base+vec2f(1,0),size),t.x),mix(tex(base+vec2f(0,1),size),tex(base+1.0,size),t.x),t.y);
  if(p[15]>0.0){src=(src+tex(s+vec2f(p[15],0),size)+tex(s-vec2f(p[15],0),size))/3.0;}
  let old=unpack4x8unorm(bg[i]);
- let col=mix(grade(src.xyz),vec3f(p[13]),p[12]);
- let rgb=mix(linear(old.xyz),linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*p[8],0.0,1.0));
+ let col=composite(old.xyz,clamp(mix(grade(src.xyz),vec3f(p[13]),p[12]),vec3f(0),vec3f(1)),mode);
+ let rgb=mix(linear(old.xyz),linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*p[8]*coverage,0.0,1.0));
  dst[i]=pack4x8unorm(vec4f(srgb(rgb),1.0));
 }

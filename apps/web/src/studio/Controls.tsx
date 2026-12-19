@@ -195,7 +195,10 @@ export function Graph({
         <input
           aria-label="Graph value"
           type="number"
-          key={axis + ":" + frame}
+          ref={(el) => {
+            if (el && document.activeElement !== el)
+              el.value = String(+value.toFixed(4));
+          }}
           defaultValue={+value.toFixed(4)}
           step=".01"
           onBlur={(e) => {

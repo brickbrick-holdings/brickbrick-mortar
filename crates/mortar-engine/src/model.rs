@@ -36,6 +36,8 @@ pub struct Marker {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte: Option<Matte>,
     pub id: String,
     pub name: String,
     pub asset_id: Option<String>,
@@ -105,6 +107,8 @@ pub struct Clip {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Compound {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
     pub tracks: Vec<Track>,
     pub transitions: Vec<Transition>,
 }
@@ -137,7 +141,37 @@ fn default_fill() -> String {
     "stereo".into()
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Mix {
+    pub db: f32,
+    pub pan: f32,
+    pub eq: bool,
+    pub compressor: bool,
+    pub mute: bool,
+}
+impl Default for Mix {
+    fn default() -> Self {
+        Self {
+            db: 0.,
+            pan: 0.,
+            eq: false,
+            compressor: false,
+            mute: false,
+        }
+    }
+}
+impl Mix {
+    fn valid(&self) -> bool {
+        (-80.0..=12.).contains(&self.db) && (-1.0..=1.).contains(&self.pan)
+    }
+    pub fn neutral(&self) -> bool {
+        self.db == 0. && self.pan == 0. && !self.eq && !self.compressor && !self.mute
+    }
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Track {
+    #[serde(default, skip_serializing_if = "Mix::neutral")]
+    pub mix: Mix,
     pub id: String,
     pub kind: String,
     pub muted: bool,
@@ -155,6 +189,8 @@ pub struct Transition {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Project {
+    #[serde(default, skip_serializing_if = "Mix::neutral")]
+    pub master: Mix,
     pub version: u32,
     #[serde(default, rename = "projectId")]
     pub project_id: Option<String>,
@@ -204,6 +240,9 @@ impl Project {
         self.validate_depth(0)
     }
     fn validate_depth(&self, depth: usize) -> Result<(), String> {
+        if !self.master.valid() || self.tracks.iter().any(|t| !t.mix.valid()) {
+            return Err("Invalid mixer controls".into());
+        }
         if depth > 16 {
             return Err("Compound nesting exceeds 16 levels".into());
         }
@@ -310,7 +349,7 @@ impl Project {
                     let nested = Project {
                         tracks: group.tracks.clone(),
                         transitions: group.transitions.clone(),
-                        markers: vec![],
+                        markers: group.markers.clone(),
                         ..self.clone()
                     };
                     nested.validate_depth(depth + 1)?;
@@ -406,5 +445,44 @@ impl Project {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Matte {
+    pub shape: u8,
+    pub invert: bool,
+    pub feather: f64,
+    pub blend: u8,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+impl Matte {
+    pub fn valid(&self) -> bool {
+        self.shape <= 2
+            && self.blend < 12
+            && [
+                self.x,
+                self.y,
+                self.feather,
+                self.width,
+                self.height,
+                self.left,
+                self.right,
+                self.top,
+                self.bottom,
+            ]
+            .into_iter()
+            .all(|v| (0.0..=1.).contains(&v))
+            && self.width > 0.
+            && self.height > 0.
+            && self.left + self.right < 1.
+            && self.top + self.bottom < 1.
     }
 }

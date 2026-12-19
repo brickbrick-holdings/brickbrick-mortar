@@ -194,6 +194,7 @@ export async function check({ root, ff, invoke, page }) {
     box,
     "pixels",
   );
+  await page.getByRole("button",{name:"Assistant",exact:true}).click();
   const edit = page.locator(".director-tools");
   await edit.locator("summary").click();
   await edit.getByText("Check my edit", { exact: false }).first().click();

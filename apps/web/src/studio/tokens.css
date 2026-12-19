@@ -1,0 +1,78 @@
+:root {
+  color-scheme: dark;
+  --bg: #191a1c;
+  --panel: #222325;
+  --well: #151618;
+  --line: #393a3d;
+  --ink: #eeebe6;
+  --muted: #a7a39f;
+  --hover: #35363a;
+  --accent: #c8452d;
+  --sel: #ff9875;
+  --panel-elevated: #2b2d30;
+  --line-subtle: #2b2d30;
+  --line-strong: #818489;
+  --focus-ring: var(--sel);
+  --scrim: #090a0ca1;
+  --clip-video: #365a79;
+  --clip-video-border: #85accd;
+  --clip-audio: #315d50;
+  --clip-audio-border: #73a890;
+  --clip-title: #765037;
+  --clip-title-border: #c69774;
+  --clip-adjustment: #644771;
+  --clip-compound: #4e586e;
+  --clip-transition: #81602c;
+  --meter-trough: #121416;
+  --meter-ok: #5db697;
+  --meter-warn: #edb45e;
+  --meter-clip: #ec6247;
+  --meter-label: var(--muted);
+  --cache-ready: var(--meter-ok);
+  --cache-pending: var(--meter-warn);
+  --cache-heavy: var(--meter-clip);
+  --playhead: #ff8b65;
+  --snap-guide: #e6d6ba;
+  --waveform-peak: #def1e6;
+  --waveform-rms: #94baae;
+  --gain-line: #fff7ed;
+  --gain-active: #ffc482;
+  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --text-xs: 10px;
+  --text-sm: 11px;
+  --text-base: 12px;
+  --text-md: 13px;
+  --text-lg: 14px;
+  color: var(--ink);
+  font:
+    13px Inter,
+    "Segoe UI",
+    sans-serif;
+  background: var(--bg);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eceae6;
+  --panel: #faf9f7;
+  --well: #e4e2de;
+  --line: #d0ccc6;
+  --ink: #262421;
+  --muted: #625e59;
+  --hover: #e3dfda;
+  --sel: #b73721;
+  --panel-elevated: white;
+  --line-subtle: #e4e2de;
+  --line-strong: #827b72;
+  --scrim: #17151285;
+  --clip-video: #405f79;
+  --clip-audio: #345e51;
+  --clip-title: #785135;
+  --clip-adjustment: #694573;
+  --meter-trough: #303333;
+  --meter-ok: #4fba95;
+  --meter-warn: #eda739;
+  --meter-clip: #ff7255;
+  --playhead: #ab2f19;
+  --snap-guide: #5d472c;
+}

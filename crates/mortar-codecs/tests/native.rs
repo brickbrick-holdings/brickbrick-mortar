@@ -14,6 +14,7 @@ fn roundtrip() {
             .unwrap()
         }
         out.finish().unwrap();
+        strict(&p);
         println!("{} {:?}", p.display(), now.elapsed());
         let probe = mortar_codecs::inspect(&p).unwrap();
         assert_eq!((probe.width, probe.height), (128, 96));
@@ -60,6 +61,7 @@ fn software() {
         .unwrap()
     }
     out.finish().unwrap();
+    strict(&p);
     println!("{} {:?}", p.display(), now.elapsed());
     #[cfg(windows)]
     {
@@ -85,5 +87,21 @@ fn software() {
     }
     if std::env::var_os("MORTAR_KEEP_FIXTURES").is_none() {
         std::fs::remove_file(&p).unwrap()
+    }
+}
+
+fn strict(path: &std::path::Path) {
+    if let Some(ffmpeg) = std::env::var_os("MORTAR_STRICT_DECODER") {
+        let result = std::process::Command::new(ffmpeg)
+            .args(["-v", "warning", "-xerror", "-i"])
+            .arg(path)
+            .args(["-f", "null", "-"])
+            .output()
+            .expect("Start strict decoder");
+        assert!(
+            result.status.success() && result.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        )
     }
 }

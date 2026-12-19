@@ -34,7 +34,13 @@ pub fn bezier([a, b, c, d]: [f64; 4], t: f64) -> (f64, f64) {
 pub mod gpu {
     use super::*;
     use wgpu::{util::DeviceExt, *};
+    struct Pool {
+        surfaces: [Buffer; 2],
+        cpu: Buffer,
+        layers: Vec<(Buffer, Buffer)>,
+    }
     pub struct Compositor {
+        pool: std::sync::Mutex<Option<Pool>>,
         device: Device,
         queue: Queue,
         pipeline: ComputePipeline,
@@ -74,6 +80,7 @@ pub mod gpu {
                 compilation_options: Default::default(),
             });
             Ok(Self {
+                pool: Default::default(),
                 layer,
                 adapter: format!(
                     "{:?} {}",
@@ -86,59 +93,90 @@ pub mod gpu {
             })
         }
         pub fn layer(&self, bg: &[u8], src: &[u8], params: &[f32]) -> Result<Vec<u8>, String> {
-            if params.len() < 16
-                || bg.len() != params[0] as usize * params[1] as usize * 4
-                || src.len() != params[2] as usize * params[3] as usize * 4
-                || bg.is_empty()
-                || src.is_empty()
-                || bg.len() > 65535 * 1024
-                || src.len() > 128 << 20
-            {
-                return Err("Unsupported layer surface".into());
+            self.layers(bg, &[(src, params)])
+        }
+        /// Alternate surfaces between dispatches. There is one submit and one readback.
+        pub fn layers(&self, bg: &[u8], inputs: &[(&[u8], &[f32])]) -> Result<Vec<u8>, String> {
+            if inputs.is_empty() {
+                return Ok(bg.to_vec());
+            }
+            let bytes = bg.len() as u64;
+            if bg.is_empty() || bytes > 65535 * 1024 || inputs.len() > 64 {
+                return Err("Unsupported surface".into());
+            }
+            for &(src, p) in inputs {
+                if p.len() < 16
+                    || p[..4].iter().any(|v| !(1.0..=65536.).contains(v))
+                    || bg.len() != p[0] as usize * p[1] as usize * 4
+                    || src.len() != p[2] as usize * p[3] as usize * 4
+                    || src.len() > 128 << 20
+                    || p.len() > 1 << 20
+                {
+                    return Err("Unsupported layer surface".into());
+                }
             }
             let d = &self.device;
-            let bytes = bg.len() as u64;
-            let upload = |contents: &[u8]| {
-                d.create_buffer_init(&util::BufferInitDescriptor {
-                    label: None,
-                    contents,
-                    usage: BufferUsages::STORAGE,
-                })
-            };
-            let bottom = upload(bg);
-            let top = upload(src);
-            let mode = upload(bytemuck::cast_slice(params));
-            let pipeline = &self.layer;
-            let buffer = |usage| {
+            let mut cache = self.pool.lock().map_err(|_| "Compositor unavailable")?;
+            let make = |size, usage| {
                 d.create_buffer(&BufferDescriptor {
                     label: None,
-                    size: bytes,
+                    size,
                     usage,
                     mapped_at_creation: false,
                 })
             };
-            let dst = buffer(BufferUsages::STORAGE | BufferUsages::COPY_SRC);
-            let cpu = buffer(BufferUsages::COPY_DST | BufferUsages::MAP_READ);
-            let group = d.create_bind_group(&BindGroupDescriptor {
-                label: None,
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[&bottom, &top, &mode, &dst]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, b)| BindGroupEntry {
-                        binding: i as u32,
-                        resource: b.as_entire_binding(),
-                    })
-                    .collect::<Vec<_>>(),
-            });
+            let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
+            if cache.as_ref().is_none_or(|pool| pool.cpu.size() != bytes) {
+                *cache = Some(Pool {
+                    surfaces: std::array::from_fn(|_| {
+                        make(bytes, storage | BufferUsages::COPY_SRC)
+                    }),
+                    cpu: make(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ),
+                    layers: vec![],
+                });
+            }
+            let pool = cache.as_mut().unwrap();
+            self.queue.write_buffer(&pool.surfaces[0], 0, bg);
             let mut encoder = d.create_command_encoder(&Default::default());
-            {
+            pool.layers.truncate(inputs.len());
+            for (i, &(image, params)) in inputs.iter().enumerate() {
+                let size = image.len() as u64;
+                let len = std::mem::size_of_val(params) as u64;
+                if pool.layers.len() == i {
+                    pool.layers.push((make(size, storage), make(len, storage)))
+                }
+                let (top, mode) = &mut pool.layers[i];
+                if top.size() != size {
+                    *top = make(size, storage)
+                }
+                if mode.size() != len {
+                    *mode = make(len, storage)
+                }
+                self.queue.write_buffer(top, 0, image);
+                self.queue
+                    .write_buffer(mode, 0, bytemuck::cast_slice(params));
+                let bindings = [
+                    &pool.surfaces[i % 2],
+                    &*top,
+                    &*mode,
+                    &pool.surfaces[1 - i % 2],
+                ];
+                let entries = std::array::from_fn::<_, 4, _>(|k| BindGroupEntry {
+                    binding: k as u32,
+                    resource: bindings[k].as_entire_binding(),
+                });
+                let group = d.create_bind_group(&BindGroupDescriptor {
+                    label: None,
+                    layout: &self.layer.get_bind_group_layout(0),
+                    entries: &entries,
+                });
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(pipeline);
+                pass.set_pipeline(&self.layer);
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups((bytes as u32 / 4).div_ceil(256), 1, 1)
             }
-            encoder.copy_buffer_to_buffer(&dst, 0, &cpu, 0, bytes);
+            let cpu = &pool.cpu;
+            encoder.copy_buffer_to_buffer(&pool.surfaces[inputs.len() % 2], 0, cpu, 0, bytes);
             self.queue.submit([encoder.finish()]);
             let (tx, rx) = std::sync::mpsc::channel();
             cpu.slice(..).map_async(MapMode::Read, move |v| {
@@ -234,11 +272,17 @@ pub mod gpu {
             .chunks_exact(4)
             .all(|x| (x[0] as i32 - 188).abs() <= 1));
         println!("{}", gpu.adapter);
+        let stack = gpu.layers(&bg, &[(&src[..], &p[..]); 4]).unwrap();
+        let mut expected = bg.clone();
+        for _ in 0..4 {
+            expected = reference::layer(&expected, &src, &p).unwrap()
+        }
+        assert!(stack.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2));
         let bg = [25, 13, 201, 255].repeat(48 * 36);
         let fg = (0..32 * 18 * 4)
             .map(|x| ((x * 37 + 9) % 251) as u8)
             .collect::<Vec<_>>();
-        for yuv in [0., 1.] {
+        for yuv in [0., 1., 2.] {
             for mask in 0..6 {
                 let mut params = vec![
                     48.,
@@ -265,9 +309,31 @@ pub mod gpu {
                         (k / 4) as f32 * 0.85,
                     ])
                 }
-                let expected = reference::layer(&bg, &fg, &params).unwrap();
-                let actual = gpu.layer(&bg, &fg, &params).unwrap();
-                assert!(expected.iter().zip(actual).all(|(a, b)| a.abs_diff(b) <= 2));
+                for blend in 0..12 {
+                    params.truncate(40);
+                    if blend > 0 || mask > 0 {
+                        params.extend([
+                            blend as f32,
+                            (mask % 3) as f32,
+                            (blend % 2) as f32,
+                            0.27,
+                            0.45,
+                            0.55,
+                            0.83,
+                            0.62,
+                            0.05,
+                            0.03,
+                            0.94,
+                            0.85,
+                        ]);
+                    }
+                    let expected = reference::layer(&bg, &fg, &params).unwrap();
+                    let actual = gpu.layer(&bg, &fg, &params).unwrap();
+                    assert!(
+                        expected.iter().zip(actual).all(|(a, b)| a.abs_diff(b) <= 2),
+                        "mode {blend} mask {mask} yuv {yuv}"
+                    );
+                }
             }
         }
         let a = vec![[0.3, 0.4, 0.5, 0.8]; 4097];

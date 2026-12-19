@@ -446,6 +446,7 @@ export async function check({ root, invoke, page }) {
   console.log("Cache green pixels before/after undo", cold, await greens());
   assert((await greens()) > cold);
   console.log("PASS source, curves, wheels and cached undo");
+  if(process.argv.includes("--studio9"))await import("./studio9-native.mjs").then(m=>m.check({page,invoke,root}));
   const canceled = join(root, "canceled.mp4");
   const result = invoke("export_project", {
     ...args,

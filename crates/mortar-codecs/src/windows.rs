@@ -181,6 +181,15 @@ pub fn decode_pcm(
     unsafe {
         select(&r, A, audio(false).map_err(msg)?).map_err(msg)?;
     }
+    // MF exposes the priming packet even though our MP4 audio edit
+    // list starts at 1024. Apply the shift once for this writer only.
+    let mut head = [0; 36];
+    let own = std::fs::File::open(path).is_ok_and(|mut f| {
+        std::io::Read::read_exact(&mut f, &mut head).is_ok()
+            && &head[4..8] == b"ftyp"
+            && &head[32..36] == b"mtr9"
+    });
+    let start = if own { start + 1024. / 48000. } else { start };
     if start > 0. {
         seek(&r, (start * CLOCK) as i64)?
     }
@@ -354,10 +363,15 @@ unsafe fn video(w: u32, h: u32, fps: f64, avc: bool) -> Win<IMFMediaType> {
     )?;
     t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
     t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+    if h >= 720 {
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+    }
     if avc {
         t.SetUINT32(
             &MF_MT_AVG_BITRATE,
-            ((w as f64 * h as f64 * fps * 0.18) as u32).clamp(500000, 100_000_000),
+            ((w as f64 * h as f64 * fps * 0.019) as u32).clamp(500000, 100_000_000),
         )?;
     }
     Ok(t)
@@ -376,6 +390,7 @@ unsafe fn packet(writer: &IMFSinkWriter, track: u32, t: i64, d: i64, bytes: &[u8
     writer.WriteSample(track, &s)
 }
 pub struct Writer {
+    path: std::path::PathBuf,
     sink: IMFSinkWriter,
     v: u32,
     a: u32,
@@ -409,6 +424,7 @@ impl Writer {
         };
         let (sink, v, a) = open(true).or_else(|_| open(false)).map_err(msg)?;
         Ok(Self {
+            path: path.to_owned(),
             sink,
             v,
             a,
@@ -457,6 +473,8 @@ impl Writer {
         Ok(())
     }
     pub fn finish(self) -> Result<()> {
-        unsafe { self.sink.Finalize().map_err(msg) }
+        unsafe { self.sink.Finalize().map_err(msg)? }
+        drop(self.sink);
+        crate::faststart::move_index(&self.path).map_err(|e| format!("MP4 metadata: {e}"))
     }
 }

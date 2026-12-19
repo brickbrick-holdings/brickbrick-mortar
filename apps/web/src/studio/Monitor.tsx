@@ -1,3 +1,4 @@
+import { TimecodeReadout } from "./Readouts";
 import { presenter } from "./Preview";
 import { lookPreview } from "./LookPreview";
 import { useEffect, useRef } from "react";
@@ -13,8 +14,18 @@ import {
   type Project,
 } from "./model";
 import { dimensions, playable } from "./edits";
+import { prune } from "./bus";
 import { VU, Grades, channelStrip } from "./Signal";
-import { ipc, error, ui, useUI, useProject, seek, edit } from "./session";
+import {
+  usePlayhead,
+  ipc,
+  error,
+  ui,
+  useUI,
+  useProject,
+  seek,
+  edit,
+} from "./session";
 let audio: AudioContext | undefined;
 export function play(direction = 1) {
   if (!audio) audio = new AudioContext();
@@ -100,10 +111,12 @@ export function Monitor() {
       (e) => {
         fallback = true;
         previous = null;
+        wake();
         ui({ status: "Preview fallback: " + e });
       },
       () => {
         previous = null;
+        wake();
       },
     );
     let previous: unknown,
@@ -117,6 +130,7 @@ export function Monitor() {
       raf = 0;
     const looks = lookPreview(() => {
       previous = null;
+      wake();
     });
     const graded = document.createElement("canvas"),
       gradeCtx = graded.getContext("2d")!;
@@ -149,6 +163,7 @@ export function Monitor() {
             .then((path) => {
               reversed.set(k, window.__TAURI__.core.convertFileSrc(path));
               previous = null;
+              wake();
             })
             .catch(error);
         }
@@ -175,24 +190,29 @@ export function Monitor() {
       cache.set(id, v);
       return v;
     };
+    let disposed = false;
+    function wake() {
+      if (!raf && !disposed) raf = requestAnimationFrame(draw);
+    }
     function draw(now: number) {
+      raf = 0;
       const p = playable(useProject.getState().project),
         st = useUI.getState(),
         total = end(p);
       if (st.playing) {
-        carry += Math.min(0.25, (now - last) / 1000) * p.fps;
+        carry += Math.max(0, Math.min(0.25, (now - last) / 1000)) * p.fps;
         const tick = Math.floor(carry);
         carry -= tick;
         if (tick) {
-          const frame = st.frame + tick * st.shuttle;
-          ui({
-            frame: Math.max(0, Math.min(total, frame)),
-            playing: frame >= 0 && frame < total,
-          });
+          const frame = usePlayhead.getState().frame + tick * st.shuttle;
+          if (frame < 0 || frame >= total)
+            ui({ playing: false, frame: Math.max(0, Math.min(total, frame)) });
+          else usePlayhead.setState({ frame });
         }
       } else carry = 0;
       last = now;
-      const { frame, playing, shuttle } = useUI.getState(),
+      const { playing, shuttle } = useUI.getState(),
+        frame = usePlayhead.getState().frame,
         f = Math.min(frame, Math.max(0, total - 1)),
         [pw, ph] = dimensions(p),
         useNative = !fallback && !st.legacy && !drag.current,
@@ -208,7 +228,6 @@ export function Monitor() {
         idleFrame === frame &&
         idleSelection === st.selected
       ) {
-        raf = requestAnimationFrame(draw);
         return;
       }
       previous = p;
@@ -220,13 +239,14 @@ export function Monitor() {
         surface.width = layer.width = w;
         surface.height = layer.height = h;
       }
-      if (useNative) native.draw(p, f);
+      if (useNative) native.draw(useProject.getState().project, f);
       else {
         screen.fillStyle = "#000";
         screen.fillRect(0, 0, w, h);
       }
       hit.current = [];
       const alive = new Set<string>();
+      prune(p.tracks.map((t) => t.id));
       const solo = p.tracks.some((t) => t.kind === "audio" && t.solo);
       for (const t of p.tracks) {
         const sound = t.kind === "audio";
@@ -298,7 +318,7 @@ export function Monitor() {
                   src.node = audio.createMediaElementSource(el);
                   src.strip = channelStrip(audio, src.node, src.gain);
                 }
-                src.strip!.set(c);
+                src.strip!.set(c, t.id, t.mix, p.master);
                 const level = (n: number) => {
                   const x = sample(p, c, n);
                   if (!x) return 0;
@@ -489,6 +509,7 @@ export function Monitor() {
                   im.onload = () => {
                     titleImages.set(key, im);
                     previous = null;
+                    wake();
                   };
                   im.src = window.__TAURI__.core.convertFileSrc(path);
                 })
@@ -545,10 +566,31 @@ export function Monitor() {
           cache.delete(id);
         }
       }
-      raf = requestAnimationFrame(draw);
+      if (!useNative) window.dispatchEvent(new Event("mortar-frame"));
+      if (playing || waiting || drag.current) wake();
     }
-    raf = requestAnimationFrame(draw);
+    const unproject = useProject.subscribe(wake);
+    const unUI = useUI.subscribe((next, prev) => {
+      if (next.playing && !prev.playing) {
+        last = performance.now();
+        carry = 0;
+      }
+      if (
+        next.playing !== prev.playing ||
+        next.selected !== prev.selected ||
+        next.frame !== prev.frame ||
+        next.paths !== prev.paths ||
+        next.legacy !== prev.legacy
+      ) {
+        previous = null;
+        wake();
+      }
+    });
+    wake();
     return () => {
+      disposed = true;
+      unproject();
+      unUI();
       cancelAnimationFrame(raf);
       native.close();
       looks.close();
@@ -645,7 +687,7 @@ export function Monitor() {
       <div className="transport3">
         <VU />
         <span>
-          {time(s.frame, project.fps)}{" "}
+          <TimecodeReadout fps={project.fps} />{" "}
           <small>/ {time(end(project), project.fps)}</small>
         </span>
         <button

@@ -1,3 +1,4 @@
+pub mod editorial;
 pub mod shots;
 use mortar_engine::{model::*, window, Session};
 use serde_json::{json, Value};
@@ -94,6 +95,9 @@ fn lint(p: &Project, beats: &[i64]) -> Vec<(i64, String, String)> {
     for t in p.tracks.iter().filter(|t| !t.muted) {
         for c in t.clips.iter().filter(|c| !c.disabled) {
             if t.kind == "visual" && !c.adjustment && c.text.is_none() {
+                if c.duration < 3 {
+                    issues.push((c.start, "Flash frame".into(), c.id.clone()))
+                }
                 spans.push((c.start, c.start + c.duration));
                 if c.start > 0
                     && !beats.is_empty()
@@ -117,7 +121,7 @@ fn lint(p: &Project, beats: &[i64]) -> Vec<(i64, String, String)> {
                 for f in (0..c.duration).step_by(step) {
                     if !loud
                         && energy(p, c, f, true).unwrap_or_default() as f64
-                            * 10f64.powf(c.gain_db / 20.)
+                            * 10f64.powf((c.gain_db + f64::from(t.mix.db + p.master.db)) / 20.)
                             > 1.001
                     {
                         issues.push((c.start + f, "Peak above 0 dB".into(), c.id.clone()));
@@ -516,7 +520,7 @@ pub fn direct(
             if label == "Off beat" || label.starts_with("Black gap") {
                 return Err(format!("Unsafe cut at frame {frame}: {label}"));
             }
-            if label == "Peak above 0 dB" && passes < 4 {
+            if label == "Peak above 0 dB" && passes < 3 {
                 if let Some(c) = next
                     .tracks
                     .iter_mut()
@@ -529,7 +533,7 @@ pub fn direct(
                 }
             }
         }
-        if !retry || passes >= 4 {
+        if !retry || passes >= 3 {
             break;
         }
     }
@@ -643,6 +647,7 @@ pub fn assemble(
         }
     }
     let mut layer = Track {
+        mix: Default::default(),
         id: format!("assembly_{}", p.tracks.len()),
         kind: "visual".into(),
         muted: false,

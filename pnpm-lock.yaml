@@ -64,6 +64,8 @@ importers:
         specifier: ^7.2.0
         version: 7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
 
+  packages/mcp-server: {}
+
 packages:
 
   '@babel/code-frame@7.29.17':

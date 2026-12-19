@@ -1,6 +1,5 @@
 //! Portable AVC and AAC-LC writer. No platform APIs or codec dependencies.
-//! Uses PCM macroblocks for changed regions and zero-motion skip runs elsewhere.
-//! Intended as a high-bitrate fallback, especially for graphics and stills.
+pub use avc::Quality;
 mod aac;
 mod avc;
 mod mp4;
@@ -24,8 +23,8 @@ impl Bits {
             self.len += 1;
         }
     }
-    fn align(&mut self) {
-        self.len = self.data.len() * 8
+    fn se(&mut self, value: i32) {
+        self.ue((value.unsigned_abs() * 2) as usize - usize::from(value > 0));
     }
     fn ue(&mut self, u: usize) {
         let n = (u + 1).ilog2() as usize;
@@ -52,7 +51,7 @@ pub struct Writer {
     video: avc::Stream,
     audio: aac::Stream,
     mux: mp4::Index,
-    prev: Vec<u8>,
+
     buf: Vec<f32>,
 }
 impl Writer {
@@ -64,11 +63,16 @@ impl Writer {
         {
             return Err("AVC requires an even frame size and a valid frame rate".into());
         }
-        let mut out = BufWriter::new(File::create(path).map_err(|e| e.to_string())?);
-        let video = avc::Stream {
-            w: w as usize,
-            h: h as usize,
-        };
+        let video = avc::Stream::new(w as usize, h as usize, fps)?;
+        let mut out = BufWriter::new(
+            File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(path)
+                .map_err(|e| e.to_string())?,
+        );
         let mux =
             mp4::Index::open(&mut out, w, h, fps, video.config()).map_err(|e| e.to_string())?;
         Ok(Self {
@@ -76,7 +80,7 @@ impl Writer {
             video,
             audio: aac::Stream::new(),
             mux,
-            prev: vec![],
+
             buf: vec![],
         })
     }
@@ -104,17 +108,23 @@ impl Writer {
         self.buf.drain(..consumed);
         Ok(())
     }
+    pub fn audio_kbps(mut self, rate: usize) -> Self {
+        self.audio.kbps = rate.clamp(96, 320);
+        self
+    }
+    pub fn quality(mut self, q: Quality) -> Self {
+        self.video.quality = q;
+        self
+    }
     pub fn frame(&mut self, rgb: &[u8], pcm: &[f32]) -> Result<(), String> {
         if pcm.len() % 2 != 0 {
             return Err("Incomplete stereo pair".into());
         }
         let frame = crate::nv12(rgb, self.video.w, self.video.h)?;
-        let i = self.mux.frames();
-        let data = self.video.slice(&frame, &self.prev, i);
+        let (bytes, key) = self.video.encode(&frame);
         self.mux
-            .video(&mut self.out, &data, i % 30 == 0)
+            .video(&mut self.out, &bytes, key)
             .map_err(|e| e.to_string())?;
-        self.prev = frame;
         self.buf.extend_from_slice(pcm);
         self.flush_pcm().map_err(|e| e.to_string())
     }

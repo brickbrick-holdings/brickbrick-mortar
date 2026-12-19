@@ -1,5 +1,7 @@
+import { useUI } from "./session";
 import { useRef, useEffect } from "react";
-import type { Clip } from "./model";
+import { route } from "./bus";
+import type { Clip, Strip } from "./model";
 let meter:
   | { master: GainNode; left: AnalyserNode; right: AnalyserNode }
   | undefined;
@@ -37,10 +39,16 @@ export function channelStrip(
     return w;
   });
   merge.connect(gain);
-  gain.connect(bus(ctx).master);
+  let target: GainNode | undefined;
   let last = "";
   return {
-    set(c: Clip) {
+    set(c: Clip, id: string, mix?: Strip, master?: Strip) {
+      const dest = route(ctx, bus(ctx).master, id, mix, master);
+      if (target !== dest) {
+        gain.disconnect();
+        gain.connect(dest);
+        target = dest;
+      }
       const key = c.fill + "/" + c.pan;
       if (last === key) return;
       last = key;
@@ -76,7 +84,9 @@ export function VU() {
       hold = [0, 0];
     let raf = 0,
       then = 0;
+    let settle = 0;
     const draw = (now: number) => {
+      raf = 0;
       if (now - then > 32) {
         then = now;
         g.clearRect(0, 0, c.width, c.height);
@@ -92,10 +102,12 @@ export function VU() {
             Math.min(1, (20 * Math.log10(level || 1e-9) + 54) / 54),
           );
           const y = i * 12;
-          g.fillStyle = "#a8a8a8";
+          g.fillStyle =
+            getComputedStyle(c).getPropertyValue("--meter-label").trim() ||
+            getComputedStyle(c).color;
           g.font = "9px sans-serif";
           g.fillText(i ? "R" : "L", 0, y + 8);
-          g.fillStyle = "#394641";
+          g.fillStyle = getComputedStyle(c).getPropertyValue("--meter-trough");
           g.fillRect(10, y + 2, 48, 6);
           g.fillStyle = v > 0.9 ? "#f3b055" : "#72bc92";
           g.fillRect(10, y + 2, 48 * v, 6);
@@ -103,10 +115,20 @@ export function VU() {
           g.fillRect(61, y + 2, 4, 6);
         });
       }
-      raf = requestAnimationFrame(draw);
+      if (useUI.getState().playing || now < settle)
+        raf = requestAnimationFrame(draw);
     };
+    const off = useUI.subscribe((a, b) => {
+      if (a.playing !== b.playing) {
+        settle = performance.now() + 950;
+        if (!raf) raf = requestAnimationFrame(draw);
+      }
+    });
     raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      off();
+      cancelAnimationFrame(raf);
+    };
   }, []);
   return (
     <canvas

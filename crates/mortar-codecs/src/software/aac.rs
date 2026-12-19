@@ -31,6 +31,8 @@ const ESC: [u16; 289] = [
 ];
 pub struct Stream {
     prev: [[f32; 1024]; 2],
+    pub kbps: usize,
+    reservoir: i32,
     input: Vec<Complex>,
     out: Vec<Complex>,
     twiddle: Vec<Complex>,
@@ -40,6 +42,8 @@ impl Stream {
         let unit = PI / 1024.;
         Self {
             prev: [[0.; 1024]; 2],
+            kbps: 160,
+            reservoir: 0,
             input: (0..2048)
                 .map(|n| {
                     let t = n as f32 * unit * 0.5;
@@ -85,26 +89,59 @@ impl Stream {
     pub fn packet(&mut self, pcm: &[f32]) -> Vec<u8> {
         let mut bits = Bits::default();
         bits.push(1, 3);
-        bits.push(0, 5); // CPE 0, independent windows
-        for ch in 0..2 {
-            let x = self.spectrum(pcm, ch);
+        let l = self.spectrum(pcm, 0);
+        let r = self.spectrum(pcm, 1);
+        let ms = l == r;
+        let active = |v: &[f32]| {
+            v.iter()
+                .rposition(|x| x.abs() > 0.01)
+                .map_or(0, |j| SFB.partition_point(|&k| k <= j))
+        };
+        let n = active(&l).max(active(&r));
+        let target = (self.kbps * 1024 / 48) as i32;
+        let budget = (target + self.reservoir.min(target / 8)).clamp(128, 6100) as usize;
+        bits.push(1, 5); // channel pair element 0, common long window
+        bits.push(0, 4);
+        bits.push(n, 6);
+        bits.push(0, 1);
+        bits.push(if ms && n > 0 { 2 } else { 0 }, 2);
+        let mut left = budget;
+        for (ch, x) in [l, r].iter().enumerate() {
+            let share = if ms {
+                if ch == 0 {
+                    budget.saturating_sub(32)
+                } else {
+                    32
+                }
+            } else if ch == 0 {
+                budget / 2
+            } else {
+                left
+            };
+            let v = if ch == 1 && ms { &[0.; 864] } else { x };
             let mut lo = 95;
             let mut hi = 235;
             while lo < hi {
                 let gain = (lo + hi) / 2;
-                if channel(&x, gain, None) > 2250 {
+                if channel(v, gain, n, None) > share {
                     lo = gain + 1
                 } else {
                     hi = gain
                 }
             }
-            channel(&x, lo, Some(&mut bits));
+            left = left.saturating_sub(channel(v, lo, n, Some(&mut bits)));
         }
+        self.reservoir = (self.reservoir + target - bits.len as i32 - 3).clamp(0, 6144);
         bits.push(7, 3);
         bits.data
     }
 }
-fn channel(x: &[f32], gain: usize, mut dst: Option<&mut Bits>) -> usize {
+const SFB: [usize; 47] = [
+    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 88, 96, 108, 120, 132, 144, 160,
+    176, 196, 216, 240, 264, 292, 320, 352, 384, 416, 448, 480, 512, 544, 576, 608, 640, 672, 704,
+    736, 768, 800, 832, 864,
+];
+fn channel(x: &[f32], gain: usize, n: usize, mut dst: Option<&mut Bits>) -> usize {
     let mut size = 0;
     let mut write = |v: usize, n: usize| {
         size += n;
@@ -113,33 +150,80 @@ fn channel(x: &[f32], gain: usize, mut dst: Option<&mut Bits>) -> usize {
         }
     };
     write(gain, 8);
-    write(0, 4);
-    write(46, 6);
-    write(0, 1);
-    write(11, 4);
-    write(31, 5);
-    write(15, 5);
-    write(0, 46);
-    write(0, 3);
     let mul = (2f32).powf((100. - gain as f32) * 0.1875);
+    if x.iter().any(|v| v.abs() * mul > 8191.) {
+        return usize::MAX;
+    }
     let quant = |v: f32| ((v.abs() * mul + 0.4054) as usize).min(8191);
-    for p in x.chunks_exact(2) {
-        let a = quant(p[0]);
-        let b = quant(p[1]);
-        let code = ESC[a.min(16) * 17 + b.min(16)] as usize;
-        write(code, code.ilog2() as usize);
-        for (v, n) in p.iter().zip([a, b]) {
-            if n != 0 {
-                write((*v < 0.) as usize, 1)
-            }
+    let mut coded = [false; 46];
+    for j in 0..n {
+        coded[j] = x[SFB[j]..SFB[j + 1]].iter().any(|&v| quant(v) > 0)
+    }
+    let mut i = 0;
+    while i < n {
+        let mut j = i + 1;
+        while j < n && coded[j] == coded[i] {
+            j += 1
         }
-        for n in [a, b] {
-            if n >= 16 {
-                let k = n.ilog2() as usize;
-                write((1 << (k - 3)) - 2, k - 3);
-                write(n, k)
+        write(if coded[i] { 11 } else { 0 }, 4);
+        let mut run = j - i;
+        while run >= 31 {
+            write(31, 5);
+            run -= 31
+        }
+        write(run, 5);
+        i = j;
+    }
+    write(0, coded.iter().filter(|x| **x).count());
+    write(0, 3);
+    for j in 0..n {
+        if !coded[j] {
+            continue;
+        }
+        for p in x[SFB[j]..SFB[j + 1]].chunks_exact(2) {
+            let a = quant(p[0]);
+            let b = quant(p[1]);
+            let code = ESC[a.min(16) * 17 + b.min(16)] as usize;
+            write(code, code.ilog2() as usize);
+            for (v, n) in p.iter().zip([a, b]) {
+                if n != 0 {
+                    write((*v < 0.) as usize, 1)
+                }
+            }
+            for n in [a, b] {
+                if n >= 16 {
+                    let k = n.ilog2() as usize;
+                    write((1 << (k - 3)) - 2, k - 3);
+                    write(n, k)
+                }
             }
         }
     }
     size
+}
+
+#[test]
+fn silence_and_stereo_rates() {
+    let rate = |silence: bool| {
+        let mut enc = Stream::new();
+        let mut seed = 3489987u32;
+        let mut bytes = 0;
+        for _ in 0..94 {
+            let pcm: [f32; 2048] = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                if silence {
+                    0.
+                } else {
+                    (seed as i32) as f32 * 0.4 / i32::MAX as f32
+                }
+            });
+            bytes += enc.packet(&pcm).len();
+        }
+        bytes as f32 * 8. * 48. / (94. * 1024.)
+    };
+    let quiet = rate(true);
+    let full = rate(false);
+    println!("AAC stereo silence {quiet:.3} kbps, broadband noise {full:.3} kbps");
+    assert!(quiet <= 12.);
+    assert!((140.0..=175.).contains(&full))
 }

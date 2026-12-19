@@ -2694,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "mortar"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "fontdb",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-codecs"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ebur128",
  "hound",
@@ -2738,7 +2738,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-context"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "mortar-engine",
  "mortar-render",
@@ -2747,7 +2747,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-engine"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-render"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytemuck",
  "pollster 0.3.0",

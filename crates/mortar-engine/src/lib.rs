@@ -1,4 +1,5 @@
 pub mod curves;
+pub mod mixer;
 pub mod model;
 use model::*;
 use serde_json::{json, Value};
@@ -153,6 +154,12 @@ pub fn window(c: &mut Clip, left: i64, right: i64, fps: f64) -> Result<(), Strin
     reposition!(keys);
     reposition!(motion);
     reposition!(markers);
+    for keys in c.curves.values_mut() {
+        keys.retain_mut(|k| {
+            k.frame -= left;
+            (0..n).contains(&k.frame)
+        })
+    }
     c.beats.retain_mut(|b| {
         *b -= left;
         (0..n).contains(b)
@@ -227,6 +234,12 @@ fn trim(p: &mut Project, id: &str, a: &Trim) -> Result<(), String> {
                 }
                 for k in &mut c.beats {
                     *k = map(*k)
+                }
+                for keys in c.curves.values_mut() {
+                    for k in keys.iter_mut() {
+                        k.frame = map(k.frame).min(n - 1)
+                    }
+                    keys.dedup_by_key(|k| k.frame);
                 }
                 c.fade_in = map(c.fade_in);
                 c.fade_out = map(c.fade_out);

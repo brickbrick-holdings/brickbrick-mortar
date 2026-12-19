@@ -5,6 +5,25 @@ fn main() -> Result<(), String> {
     let dir = std::env::args()
         .nth(1)
         .ok_or("Provide a temporary output directory")?;
+    if std::env::args().nth(2).as_deref() == Some("--real") {
+        use std::io::Read;
+        let path = Path::new(&dir).join("camera.mp4");
+        let mut input = std::io::stdin().lock();
+        let mut rgb = vec![0; 1920 * 1080 * 3];
+        let mut out = software::Writer::new(&path, 1920, 1080, 30.)?;
+        let now = Instant::now();
+        for _ in 0..300 {
+            input.read_exact(&mut rgb).map_err(|e| e.to_string())?;
+            out.frame(&rgb, &[0.; 3200])?;
+        }
+        out.finish()?;
+        println!(
+            "camera {:.2} fps {} bytes",
+            300. / now.elapsed().as_secs_f64(),
+            path.metadata().unwrap().len()
+        );
+        return Ok(());
+    }
     let mut log = vec![];
     for (w, h, n) in [(1920, 1080, 45), (3840, 2160, 12)] {
         let mut rgb = vec![0; (w * h * 3) as usize];

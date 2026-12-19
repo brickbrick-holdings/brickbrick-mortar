@@ -3,7 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#0e1015" />
+    <meta name="theme-color" content="#191a1c" />
+    <script>
+      const theme=localStorage.getItem("mortar-theme") || (matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");
+      document.documentElement.dataset.theme=theme;
+      document.querySelector('meta[name="theme-color"]').content=theme==="light"?"#eceae6":"#191a1c";
+    </script>
     <title>Mortar | BrickBrick</title>
   </head>
   <body>

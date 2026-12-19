@@ -71,10 +71,21 @@ async fn director(
     stride: usize,
     half: bool,
     prompt: Option<String>,
+    check_frames: Option<bool>,
 ) -> R<Value> {
     project.validate()?;
     measure(&st, &mut project, &ids).await?;
-    tokio::task::spawn_blocking(move || {
+    let old = check_frames.unwrap_or(false).then(|| project.clone());
+    let mut reply = tokio::task::spawn_blocking(move || {
+        if recipe == "compound" {
+            return mortar_context::editorial::compound(
+                project,
+                &ids,
+                prompt.as_deref().unwrap_or_default(),
+                strength,
+                stride,
+            );
+        }
         if recipe == "assemble" || recipe == "match" {
             return mortar_context::assemble(
                 project,
@@ -87,7 +98,17 @@ async fn director(
         mortar_context::direct(project, &ids, &recipe, strength, stride, half)
     })
     .await
-    .map_err(msg)?
+    .map_err(msg)??;
+    if let Some(old) = old {
+        let draft: Project = serde_json::from_value(reply["project"].clone()).map_err(msg)?;
+        draft.validate()?;
+        let visual = native::check_frames(&st, &draft, &old)?;
+        reply["summary"] = json!(format!(
+            "{}. {visual}",
+            reply["summary"].as_str().unwrap_or_default()
+        ));
+    }
+    Ok(reply)
 }
 
 #[tauri::command]
@@ -422,6 +443,7 @@ async fn export_project(
     captions: bool,
     normalize: bool,
     portable: Option<bool>,
+    quality: Option<String>,
 ) -> R<()> {
     let _lock = st
         .render
@@ -440,6 +462,7 @@ async fn export_project(
                 captions,
                 normalize,
                 portable.unwrap_or(false),
+                mortar_codecs::software::Quality::parse(quality.as_deref().unwrap_or("Balanced"))?,
             )
         })
         .await
@@ -489,7 +512,7 @@ async fn assistant_edits(
         if message.to_lowercase().contains("beat") {
             measure(&st, x, &[id.to_owned()]).await?
         }
-        mortar_context::brief(x, id, context["frame"].as_i64().unwrap_or(0))
+        mortar_context::editorial::outline(x, id, context["frame"].as_i64().unwrap_or(0))
     } else {
         json!({"frame":context["frame"],"fps":context["fps"]})
     };

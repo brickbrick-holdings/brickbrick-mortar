@@ -1,4 +1,5 @@
-import { paths } from "./session";
+import { MatteControls } from "./MatteControls";
+import { openNest, paths } from "./session";
 import type { Asset } from "./model";
 import { proTrim } from "./session";
 import { FontPicker } from "./FontPicker";
@@ -17,7 +18,7 @@ export function Inspector() {
     playhead = useUI((s) => s.frame),
     snap = useUI((s) => s.snap),
     hit = locate(p, id),
-    [tab, T] = useState(""),
+    [tab, T] = useState(useUI.getState().workspace === "Color" ? "Color" : ""),
     [busy, B] = useState(false);
   if (!hit) return <p>Select a timeline clip.</p>;
   const { c, t } = hit;
@@ -25,6 +26,7 @@ export function Inspector() {
     return (
       <>
         <h2>{c.name}</h2>
+        <button onClick={() => void openNest(id)}>Open nested sequence</button>
         <button
           onClick={() =>
             edit((p) => {
@@ -527,6 +529,7 @@ export function Inspector() {
                 </label>
               );
             })}
+            <MatteControls c={c} frame={relative} write={field} />
             <Graph key={c.id} c={c} frame={relative} write={field} />
             {range("Opacity", "opacity", 0, 1, 0.01)}
             {fades}

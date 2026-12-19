@@ -97,3 +97,50 @@ fn ramp_preserves_bounds() {
     assert!((clock.source(c.duration as f64) - c.duration as f64).abs() < 1e-7);
     assert!(c.curves["speed"][2].value > 2.);
 }
+
+#[test]
+fn staged_compound_does_not_mutate_original() {
+    use mortar_context::editorial::*;
+    let mut p = sequence();
+    let mut voice = p.tracks[1].clone();
+    voice.id = "dialogue".into();
+    voice.clips[0].id = "speech".into();
+    voice.clips[0].duration = 60;
+    voice.clips[0].beats.clear();
+    voice.clips[0].gain_db = 0.;
+    p.tracks.push(voice);
+    let r = compound(
+        p.clone(),
+        &[],
+        "tighten pacing in the first 30 seconds, zoom on the hook and duck music under the voice",
+        0.7,
+        1,
+    )
+    .unwrap();
+    assert!(p.tracks[0].clips[0].curves.is_empty());
+    let result: Project = serde_json::from_value(r["project"].clone()).unwrap();
+    assert!(result.tracks[0].clips[0].curves.contains_key("scale"));
+    assert!(result.tracks[1].clips[0].keys.iter().any(|k| k.db < 0.));
+    assert!(r["passes"].as_i64().unwrap() <= 3);
+    assert!(diff(&p, &result).to_string().len() <= 620);
+}
+#[test]
+fn compact_five_turns() {
+    let mut p = sequence();
+    let mut clip = p.tracks[0].clips[0].clone();
+    for i in 2..40 {
+        clip.start = i * 60;
+        clip.id = format!("shot{i}");
+        p.tracks[0].clips.push(clip.clone())
+    }
+    let outline = mortar_context::editorial::outline(&p, "one", 0);
+    assert!(outline.to_string().len() <= 1600);
+    for i in 0..5 {
+        let mut next = p.clone();
+        next.tracks[0].clips[i].scale = 1.4;
+        let delta = mortar_context::editorial::diff(&p, &next);
+        assert_eq!(delta["count"], 1);
+        assert!(delta.to_string().len() <= 600);
+        p = next;
+    }
+}
