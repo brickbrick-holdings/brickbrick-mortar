@@ -2,15 +2,15 @@
 
 Mortar is a local-first video editor for Windows, macOS and Linux. It opens a native desktop window with a layered timeline, a program monitor and an assistant that proposes edits for review.
 
-The [stable 0.9.0 report](docs/verification-09.md) covers release checks, performance and Windows update verification. Try the [0.10.0 release candidate](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0-rc.1) on a copy of your project. See the [0.10 verification report](docs/verification-010.md) for measured performance and limitations. The editing instructions below describe that branch.
+The [0.10.0 verification report](docs/verification-010.md) covers preview frame rates, seek times, export quality and platform coverage. [Release notes and downloads](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0) include checksums for the desktop packages.
 
 ## Run Mortar
 
-Download [Mortar 0.9.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.9.0/Mortar-0.9.0-windows-x64.exe) and double-click the portable executable. The portable executable has no Windows Authenticode signature. Mortar authenticates future updates with a signed release manifest. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.9.0/SHA256SUMS.txt).
+Download [Mortar 0.10.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.10.0/Mortar-0.10.0-windows-x64.exe) and double-click the portable executable. The portable executable has no Windows Authenticode signature. Mortar authenticates future updates with a signed release manifest. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.10.0/SHA256SUMS.txt).
 
 On Windows, Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it, install the [Microsoft runtime](https://developer.microsoft.com/microsoft-edge/webview2/). A fresh profile opens a blank sequence. Media tools run locally. Select **Settings > Use legacy FFmpeg** and save to opt into the compatibility backend. On Windows that option can download a verified archive. Existing profiles retain their projects.
 
-Find [desktop downloads and checksums](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.9.0) for Windows x64 and ARM64, universal Mac and Linux x64 and ARM64. Mac builds are unsigned and not notarized. Mac uses AVFoundation. Linux uses WebKitGTK 4.1 and the installed GStreamer plugins. Playback support varies by system. Mac and Linux speech requires whisper-cli. The standalone Flatpak uses the GNOME 49 runtime.
+Find [desktop downloads and checksums](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0) for Windows x64 and ARM64, universal Mac and Linux x64 and ARM64. Mac builds are unsigned and not notarized. Mac uses AVFoundation. Linux uses WebKitGTK 4.1 and the installed GStreamer plugins. Playback support varies by system. Mac and Linux speech requires whisper-cli. The standalone Flatpak uses the GNOME 49 runtime.
 
 ## Editing on main
 
@@ -70,7 +70,7 @@ Click a marker pin to edit its label or color. Keyboard editing shortcuts yield 
 
 Managed mode opens Google sign-in in the system browser. Text and timeline requests use DeepSeek. Frame inspection uses Gemini Flash, and Gemini Pro reasoning is available in Settings. These operations share the account's monthly allowance. Windows DPAPI protects the desktop session.
 
-Click the microphone or hold Alt+Space outside a text field on main (hold V on 0.9.0) to dictate at the current playhead. Select a timeline clip and generate captions to create word-timed captions. Review suggested filler and pause edits before applying them. On first use Mortar downloads the selected English model. Windows also downloads a verified whisper.cpp CPU runtime. Settings defaults to tiny.en (78 MB) and offers base.en (148 MB). After setup, both dictation and captions run offline and use zero managed credits. In BYOK mode you can explicitly select paid OpenAI Whisper or Deepgram transcription.
+Click the microphone or hold Alt+Space outside a text field to dictate at the current playhead. Select a timeline clip and generate captions to create word-timed captions. Review suggested filler and pause edits before applying them. On first use Mortar downloads the selected English model. Windows also downloads a verified whisper.cpp CPU runtime. Settings defaults to tiny.en (78 MB) and offers base.en (148 MB). After setup, both dictation and captions run offline and use zero managed credits. In BYOK mode you can explicitly select paid OpenAI Whisper or Deepgram transcription.
 
 ## Build and verify
 
