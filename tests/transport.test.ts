@@ -76,3 +76,32 @@ test("transport smooths silent decoder blocks and phase jumps on restart", () =>
   assert(step < 0.002);
   assert.equal(last[0], 0);
 });
+
+test("transport bridges a one-sample gain dropout without fading the other channel", () => {
+  for (const rate of [44100, 48000, 96000]) {
+    const guard = fixture(rate);
+    const delay = Math.round(rate * 0.008);
+    const tone = (i: number) =>
+      i < 0 ? 0 : Math.fround(0.088 * Math.sin((i * 2 * Math.PI * 440) / rate));
+    const wave = (i: number) =>
+      Float32Array.from({ length: 128 }, (_, j) => tone(i + j));
+    let holes = 0;
+    for (let i = 0; i < 8192; i += 128) {
+      const input = wave(i);
+      for (const j of [0, 43]) {
+        if (Math.abs(input[j]) < 0.03) continue;
+        input[j] *= j === 0 ? 0.0001 : 0;
+        holes++;
+      }
+      const [left, right] = guard.block(input, wave(i));
+      const expected = wave(i - delay);
+      assert.deepEqual(right, expected);
+      for (let j = 0; j < 128; j++)
+        assert(
+          Math.abs(left[j] - expected[j]) < 0.0002,
+          "isolated sample lost",
+        );
+    }
+    assert(holes > 40);
+  }
+});

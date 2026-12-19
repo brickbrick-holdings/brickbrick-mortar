@@ -13,7 +13,9 @@ import { spawn, execFileSync } from "node:child_process";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
-const exe = resolve("release/v0.10.0/Mortar-0.10.0-windows-x64.exe");
+const exe = resolve(
+  process.env.MORTAR_QA_EXE || "release/v0.10.0/Mortar-0.10.0-windows-x64.exe",
+);
 const ps = (script) =>
   execFileSync(
     "powershell.exe",
@@ -181,12 +183,13 @@ for (const mode of manual
               captions: true,
               normalize: false,
             };
-            void window.__TAURI__.core
-              .invoke("export_project", request)
-              .catch(() => {});
-            return window.__TAURI__.core
-              .invoke("export_project", request)
-              .then(() => "unexpected second export", String);
+            // Concurrent Tauri calls can acquire the lock in either order.
+            // The loser must be rejected while the winner is still exporting.
+            const attempt = () =>
+              window.__TAURI__.core
+                .invoke("export_project", request)
+                .then(() => "unexpected export completion", String);
+            return Promise.race([attempt(), attempt()]);
           },
           join(root, "export.mp4"),
         );

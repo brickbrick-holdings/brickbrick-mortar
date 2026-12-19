@@ -57,7 +57,24 @@ class TransportGuard extends AudioWorkletProcessor {
       const gain = 1 - this.attack / n;
       for (let ch = 0; ch < 2; ch++) {
         dst[ch][i] = this.delay[ch][this.head];
-        this.delay[ch][this.head] = (src[ch]?.[i] ?? 0) * gain;
+        const input = src[ch];
+        let value = input?.[i] ?? 0;
+        // A one-sample gain dip has two opposing edges. Neither counts
+        // as a seam. Interpolate only when both neighbors agree, leaving
+        // real zero crossings and longer silent blocks to the normal path.
+        if (
+          this.window > 0 &&
+          input &&
+          i + 1 < frames &&
+          Math.abs(value) <= 0.0001
+        ) {
+          const a = i ? input[i - 1] : this.tail[ch][16];
+          const b = input[i + 1];
+          const floor = Math.min(Math.abs(a), Math.abs(b));
+          if (floor > 0.001 && Math.abs(a - b) < floor * 0.75)
+            value = (a + b) * 0.5;
+        }
+        this.delay[ch][this.head] = value * gain;
       }
       if (++this.head === n) this.head = 0;
       if (this.attack) this.attack--;
