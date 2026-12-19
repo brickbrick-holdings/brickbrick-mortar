@@ -373,12 +373,27 @@ export function Timeline() {
   }
   const scroll = useRef(0),
     [, refresh] = useState(0);
+  // Keep overview clips simple until the wheel stream stops. The input
+  // remains interactive and selected clips keep all handles throughout.
+  const detailTimer = useRef(0);
+  const gestureStart = useRef<number | null>(null);
+  const revealDetails = () => {
+    clearTimeout(detailTimer.current);
+    if (gestureStart.current !== null) {
+      gestureStart.current = null;
+      refresh((k) => k + 1);
+    }
+  };
+  useEffect(() => () => clearTimeout(detailTimer.current), []);
   const live = useRef<{ width: number; timer: number; offset: number } | null>(
     null,
   );
   // Keep unrelated commits from shifting the rendered clip window during a gesture.
   const offset = live.current?.offset ?? Math.floor(scroll.current / 128) * 128;
   const content = useRef<HTMLDivElement>(null);
+  // Track tiles include the visible area and the same overscan as clip culling.
+  const tileLeft = Math.max(0, offset - 200);
+  const tileWidth = offset + view + 328 - tileLeft;
   const fit = useMemo(() => Math.max(p.fps * 12, end(p) + p.fps * 2), [p]);
   const previous = useRef({ fit, id: p.projectId });
   // A drop in empty space must stay under the pointer when the cut grows.
@@ -410,8 +425,9 @@ export function Timeline() {
   useEffect(() => {
     const el = scroller.current!;
     const node = content.current!;
-    // One extent drives percentage geometry for clips, ticks and overlays.
-    // Never promote a whole track to a compositing layer during a wheel event.
+    const tiles = Array.from(
+      node.querySelectorAll<HTMLElement>(".track-window"),
+    );
     const finishGesture = () => {
       if (!node.hasAttribute("data-zooming")) return;
       node.removeAttribute("data-zooming");
@@ -419,10 +435,12 @@ export function Timeline() {
     };
     const cursor = node.querySelector<HTMLElement>(".playhead3");
     function unscale() {
+      for (const tile of tiles) tile.style.removeProperty("transform");
       finishGesture();
       cursor?.style.removeProperty("--gesture-scale");
     }
     const settle = () => {
+      revealDetails();
       if (!live.current) return;
       const { width, timer } = live.current;
       clearTimeout(timer);
@@ -470,6 +488,7 @@ export function Timeline() {
         // when the old overscan no longer covers the visible time span.
         if (live.current) clearTimeout(live.current.timer);
         scroll.current = target;
+        clearTimeout(detailTimer.current);
         if (
           (target * width) / exact < offset - 190 ||
           ((target + view) * width) / exact > offset + view + 315 ||
@@ -478,6 +497,8 @@ export function Timeline() {
         ) {
           live.current = null;
           unscale();
+          gestureStart.current ??= ppf;
+          detailTimer.current = window.setTimeout(revealDetails, 240);
           setZoom(exact / base);
           refresh((k) => k + 1);
         } else {
@@ -487,6 +508,15 @@ export function Timeline() {
             timer: window.setTimeout(settle, 240),
           };
           const scale = exact / width;
+          // Transform only the bounded raster. The lane stays in layout so
+          // hit-testing and drops continue to use timeline coordinates.
+          const transform =
+            "translateX(" +
+            (scale - 1) * tileLeft +
+            "px) scaleX(" +
+            scale +
+            ")";
+          for (const tile of tiles) tile.style.transform = transform;
           node.setAttribute("data-zooming", "");
           cursor?.style.setProperty("--gesture-scale", String(scale));
           node.style.width = exact + gutter + "px";
@@ -504,12 +534,13 @@ export function Timeline() {
       el.removeEventListener("wheel", wheel);
       el.removeEventListener("pointerdown", settle, true);
       if (live.current) {
+        gestureStart.current = null;
         unscale();
         clearTimeout(live.current.timer);
         live.current = null;
       }
     };
-  }, [base, total, s.row, width, offset, view, p.tracks]);
+  }, [base, total, s.row, width, offset, view, p.tracks, tileLeft]);
   const assetById = useMemo(
     () => new Map(p.assets.map((a) => [a.id, a])),
     [p.assets],
@@ -993,335 +1024,357 @@ export function Timeline() {
             }
           }}
         >
-          {t.clips.map((c) => {
-            if (
-              view > 0 &&
-              c.id !== s.selected &&
-              ((c.start + c.duration) * ppf < offset - 200 ||
-                c.start * ppf > offset + view + 328)
-            )
-              return null;
-            const a = c.assetId ? assetById.get(c.assetId) : undefined,
-              own = ghost?.id === c.id ? ghost : null,
-              show =
-                own && ["move", "in", "out"].includes(own.mode)
-                  ? own
-                  : ghost && movingIds.has(c.id)
-                    ? { ...c, start: c.start + ghost.start - ghost.base }
-                    : c;
-            const displayGain = own?.mode === "gain" ? own.db : c.gainDb;
-            const fadeIn = own?.mode === "fadeIn" ? own.duration : c.fadeIn,
-              fadeOut = own?.mode === "fadeOut" ? own.duration : c.fadeOut;
-            // At overview sizes the fade handles would overlap both trims.
-            // Keep the edges draggable and reveal fine controls on selection.
-            const detail =
-              show.duration * ppf >= 36 ||
-              own ||
-              c.id === s.selected ||
-              s.multi.includes(c.id);
-            const gainPts = [
-              { frame: 0, db: dbAt(c, 0) },
-              ...c.keys,
-              { frame: c.duration, db: dbAt(c, c.duration) },
-            ];
-            return (
-              <div
-                role="button"
-                tabIndex={0}
-                data-clip-id={c.id}
-                title={detail ? undefined : (c.text ?? c.name)}
-                aria-label={"Select clip " + (c.text ?? c.name)}
-                key={c.id}
-                className={
-                  "nle-clip " +
-                  (sound ? "sound" : c.text ? "titleclip" : "picture") +
-                  (s.selected === c.id || s.multi.includes(c.id)
-                    ? " selected"
-                    : "") +
-                  (c.disabled ? " disabled-clip" : "")
-                }
-                style={{
-                  left: percent(show.start),
-                  width: percent(show.duration),
-                  minWidth: 3,
-                }}
-                onPointerDown={(e) => {
-                  let mode: PointerMode = "move";
-                  if (
-                    !detail &&
-                    s.tool !== "razor" &&
-                    !e.ctrlKey &&
-                    !e.shiftKey &&
-                    !e.metaKey
-                  ) {
-                    const { left, right, width } =
-                      e.currentTarget.getBoundingClientRect();
-                    const edge = Math.min(5, width / 4);
-                    if (e.clientX < left + edge) mode = "in";
-                    else if (e.clientX > right - edge) mode = "out";
+          <div
+            className="track-window"
+            style={{ left: tileLeft, width: tileWidth }}
+          >
+            {t.clips.map((c) => {
+              if (
+                view > 0 &&
+                c.id !== s.selected &&
+                ((c.start + c.duration) * ppf < offset - 200 ||
+                  c.start * ppf > offset + view + 328)
+              )
+                return null;
+              const a = c.assetId ? assetById.get(c.assetId) : undefined,
+                own = ghost?.id === c.id ? ghost : null,
+                show =
+                  own && ["move", "in", "out"].includes(own.mode)
+                    ? own
+                    : ghost && movingIds.has(c.id)
+                      ? { ...c, start: c.start + ghost.start - ghost.base }
+                      : c;
+              const displayGain = own?.mode === "gain" ? own.db : c.gainDb;
+              const fadeIn = own?.mode === "fadeIn" ? own.duration : c.fadeIn,
+                fadeOut = own?.mode === "fadeOut" ? own.duration : c.fadeOut;
+              // At overview sizes the fade handles would overlap both trims.
+              // Keep the edges draggable and reveal fine controls on selection.
+              const detail =
+                show.duration * Math.min(ppf, gestureStart.current ?? ppf) >=
+                  36 ||
+                own ||
+                c.id === s.selected ||
+                s.multi.includes(c.id);
+              const gainPts = [
+                { frame: 0, db: dbAt(c, 0) },
+                ...c.keys,
+                { frame: c.duration, db: dbAt(c, c.duration) },
+              ];
+              return (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  data-clip-id={c.id}
+                  title={detail ? undefined : (c.text ?? c.name)}
+                  aria-label={"Select clip " + (c.text ?? c.name)}
+                  key={c.id}
+                  className={
+                    "nle-clip " +
+                    (sound ? "sound" : c.text ? "titleclip" : "picture") +
+                    (s.selected === c.id || s.multi.includes(c.id)
+                      ? " selected"
+                      : "") +
+                    (c.disabled ? " disabled-clip" : "")
                   }
-                  begin(e, mode, c, t);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  if (!selectedIds().includes(c.id))
-                    ui({ selected: c.id, panel: "Clip", marker: "", join: "" });
-                  window.dispatchEvent(
-                    new CustomEvent("clip-menu", {
-                      detail: { x: e.clientX, y: e.clientY },
-                    }),
-                  );
-                }}
-                onDoubleClick={() => {
-                  if (c.compound) void openNest(c.id);
-                }}
-                onPointerMove={update}
-                onPointerUp={finish}
-                onPointerCancel={() => {
-                  drag.current = null;
-                  G(null);
-                }}
-              >
-                {sound && a ? (
-                  <Wave a={a} c={c} fps={p.fps} />
-                ) : a && s.paths[a.id]?.thumb ? (
-                  <span
-                    className="thumbstrip"
-                    style={{
-                      backgroundImage:
-                        "url(" + JSON.stringify(s.paths[a.id].thumb) + ")",
-                    }}
-                  />
-                ) : null}
-                {detail && <span className="nle-name">{c.text ?? c.name}</span>}
-                {sound &&
-                  (detail ||
-                    c.keys.length > 0 ||
-                    fadeIn > 0 ||
-                    fadeOut > 0) && (
-                    <>
-                      <svg
-                        className="rubber"
-                        viewBox="0 0 100 100"
-                        preserveAspectRatio="none"
-                      >
-                        {(fadeIn > 0 || fadeOut > 0) && (
-                          <path
-                            d={[false, true]
-                              .map((out) => {
-                                const points = Array.from(
-                                  { length: 25 },
-                                  (_, i) => {
-                                    const t = i / 24,
-                                      x =
-                                        (t * 100 * (out ? fadeOut : fadeIn)) /
-                                        c.duration;
-                                    return (
-                                      (out ? 100 - x : x) +
-                                      " " +
-                                      (100 - 100 * fadeLevel(t, c.fadeCurve))
-                                    );
-                                  },
-                                );
-                                return (
-                                  "M" +
-                                  (out ? 100 : 0) +
-                                  " 0 L" +
-                                  points.join(" L") +
-                                  " Z"
-                                );
-                              })
+                  style={{
+                    left: show.start * ppf - tileLeft,
+                    width: show.duration * ppf,
+                    minWidth: 3,
+                  }}
+                  onPointerDown={(e) => {
+                    let mode: PointerMode = "move";
+                    if (
+                      !detail &&
+                      s.tool !== "razor" &&
+                      !e.ctrlKey &&
+                      !e.shiftKey &&
+                      !e.metaKey
+                    ) {
+                      const { left, right, width } =
+                        e.currentTarget.getBoundingClientRect();
+                      const edge = Math.min(5, width / 4);
+                      if (e.clientX < left + edge) mode = "in";
+                      else if (e.clientX > right - edge) mode = "out";
+                    }
+                    begin(e, mode, c, t);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    if (!selectedIds().includes(c.id))
+                      ui({
+                        selected: c.id,
+                        panel: "Clip",
+                        marker: "",
+                        join: "",
+                      });
+                    window.dispatchEvent(
+                      new CustomEvent("clip-menu", {
+                        detail: { x: e.clientX, y: e.clientY },
+                      }),
+                    );
+                  }}
+                  onDoubleClick={() => {
+                    if (c.compound) void openNest(c.id);
+                  }}
+                  onPointerMove={update}
+                  onPointerUp={finish}
+                  onPointerCancel={() => {
+                    drag.current = null;
+                    G(null);
+                  }}
+                >
+                  {sound && a ? (
+                    <Wave a={a} c={c} fps={p.fps} />
+                  ) : a && s.paths[a.id]?.thumb ? (
+                    <span
+                      className="thumbstrip"
+                      style={{
+                        backgroundImage:
+                          "url(" + JSON.stringify(s.paths[a.id].thumb) + ")",
+                      }}
+                    />
+                  ) : null}
+                  {detail && (
+                    <span className="nle-name">{c.text ?? c.name}</span>
+                  )}
+                  {sound &&
+                    (detail ||
+                      c.keys.length > 0 ||
+                      fadeIn > 0 ||
+                      fadeOut > 0) && (
+                      <>
+                        <svg
+                          className="rubber"
+                          viewBox="0 0 100 100"
+                          preserveAspectRatio="none"
+                        >
+                          {(fadeIn > 0 || fadeOut > 0) && (
+                            <path
+                              d={[false, true]
+                                .map((out) => {
+                                  const points = Array.from(
+                                    { length: 25 },
+                                    (_, i) => {
+                                      const t = i / 24,
+                                        x =
+                                          (t * 100 * (out ? fadeOut : fadeIn)) /
+                                          c.duration;
+                                      return (
+                                        (out ? 100 - x : x) +
+                                        " " +
+                                        (100 - 100 * fadeLevel(t, c.fadeCurve))
+                                      );
+                                    },
+                                  );
+                                  return (
+                                    "M" +
+                                    (out ? 100 : 0) +
+                                    " 0 L" +
+                                    points.join(" L") +
+                                    " Z"
+                                  );
+                                })
+                                .join(" ")}
+                              fill="#101d18"
+                              fillOpacity=".5"
+                              stroke="#cfdfcf"
+                              strokeOpacity=".6"
+                              strokeWidth=".7"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          )}
+                          <polyline
+                            points={gainPts
+                              .map(
+                                (k) =>
+                                  (100 *
+                                    (own?.mode === "key" &&
+                                    c.keys[own.key] === k
+                                      ? own.start
+                                      : k.frame)) /
+                                    c.duration +
+                                  "," +
+                                  100 *
+                                    heightDB(
+                                      displayGain +
+                                        (own?.mode === "key" &&
+                                        c.keys[own.key] === k
+                                          ? own.db
+                                          : k.db),
+                                    ),
+                              )
                               .join(" ")}
-                            fill="#101d18"
-                            fillOpacity=".5"
-                            stroke="#cfdfcf"
-                            strokeOpacity=".6"
-                            strokeWidth=".7"
+                            fill="none"
+                            className="gain-line"
+                            stroke="#fff7ed"
+                            strokeWidth="2"
                             vectorEffect="non-scaling-stroke"
                           />
-                        )}
-                        <polyline
-                          points={gainPts
-                            .map(
-                              (k) =>
-                                (100 *
-                                  (own?.mode === "key" && c.keys[own.key] === k
-                                    ? own.start
-                                    : k.frame)) /
-                                  c.duration +
-                                "," +
-                                100 *
-                                  heightDB(
-                                    displayGain +
-                                      (own?.mode === "key" &&
-                                      c.keys[own.key] === k
-                                        ? own.db
-                                        : k.db),
-                                  ),
-                            )
-                            .join(" ")}
-                          fill="none"
-                          className="gain-line"
-                          stroke="#fff7ed"
-                          strokeWidth="2"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                        <polyline
-                          aria-label="Volume line"
-                          points={gainPts
-                            .map(
-                              (k) =>
-                                (100 *
-                                  (own?.mode === "key" && c.keys[own.key] === k
-                                    ? own.start
-                                    : k.frame)) /
-                                  c.duration +
-                                "," +
-                                100 *
-                                  heightDB(
-                                    displayGain +
-                                      (own?.mode === "key" &&
-                                      c.keys[own.key] === k
-                                        ? own.db
-                                        : k.db),
-                                  ),
-                            )
-                            .join(" ")}
-                          fill="none"
-                          stroke="transparent"
-                          strokeWidth="10"
-                          vectorEffect="non-scaling-stroke"
-                          style={{
-                            pointerEvents: "stroke",
-                            cursor: "ns-resize",
-                          }}
-                          onPointerDown={(e) =>
-                            begin(
-                              e as unknown as React.PointerEvent<HTMLElement>,
-                              "gain",
-                              c,
-                              t,
-                            )
-                          }
-                        />
-                      </svg>
-                      {c.keys.map((k, i) => (
-                        <i
-                          className="gain-key"
-                          role="button"
-                          aria-label={"Gain keyframe " + (i + 1)}
-                          key={i}
-                          style={{
-                            left: percent(
-                              own?.mode === "key" && own.key === i
-                                ? own.start
-                                : k.frame,
-                              show.duration,
-                            ),
-                            top:
-                              heightDB(
-                                c.gainDb +
-                                  (own?.mode === "key" && own.key === i
-                                    ? own.db
-                                    : k.db),
-                              ) *
-                                100 +
-                              "%",
-                          }}
-                          onPointerDown={(e) => begin(e, "key", c, t, i)}
-                        />
-                      ))}
-                    </>
-                  )}
-                {detail &&
-                  (["fadeIn", "fadeOut"] as const).map((edge) => (
+                          <polyline
+                            aria-label="Volume line"
+                            points={gainPts
+                              .map(
+                                (k) =>
+                                  (100 *
+                                    (own?.mode === "key" &&
+                                    c.keys[own.key] === k
+                                      ? own.start
+                                      : k.frame)) /
+                                    c.duration +
+                                  "," +
+                                  100 *
+                                    heightDB(
+                                      displayGain +
+                                        (own?.mode === "key" &&
+                                        c.keys[own.key] === k
+                                          ? own.db
+                                          : k.db),
+                                    ),
+                              )
+                              .join(" ")}
+                            fill="none"
+                            stroke="transparent"
+                            strokeWidth="10"
+                            vectorEffect="non-scaling-stroke"
+                            style={{
+                              pointerEvents: "stroke",
+                              cursor: "ns-resize",
+                            }}
+                            onPointerDown={(e) =>
+                              begin(
+                                e as unknown as React.PointerEvent<HTMLElement>,
+                                "gain",
+                                c,
+                                t,
+                              )
+                            }
+                          />
+                        </svg>
+                        {c.keys.map((k, i) => (
+                          <i
+                            className="gain-key"
+                            role="button"
+                            aria-label={"Gain keyframe " + (i + 1)}
+                            key={i}
+                            style={{
+                              left: percent(
+                                own?.mode === "key" && own.key === i
+                                  ? own.start
+                                  : k.frame,
+                                show.duration,
+                              ),
+                              top:
+                                heightDB(
+                                  c.gainDb +
+                                    (own?.mode === "key" && own.key === i
+                                      ? own.db
+                                      : k.db),
+                                ) *
+                                  100 +
+                                "%",
+                            }}
+                            onPointerDown={(e) => begin(e, "key", c, t, i)}
+                          />
+                        ))}
+                      </>
+                    )}
+                  {detail &&
+                    (["fadeIn", "fadeOut"] as const).map((edge) => (
+                      <i
+                        key={edge}
+                        title={
+                          (sound ? "Audio" : "Video") +
+                          (edge === "fadeIn" ? " fade in" : " fade out")
+                        }
+                        className="fade-handle"
+                        style={
+                          edge === "fadeIn"
+                            ? {
+                                left:
+                                  "max(3px," +
+                                  percent(fadeIn, show.duration) +
+                                  ")",
+                              }
+                            : {
+                                right:
+                                  "max(3px," +
+                                  percent(fadeOut, show.duration) +
+                                  ")",
+                              }
+                        }
+                        onPointerDown={(e) => begin(e, edge, c, t)}
+                      />
+                    ))}
+                  {(c.beats || []).map((f) => (
                     <i
-                      key={edge}
-                      title={
-                        (sound ? "Audio" : "Video") +
-                        (edge === "fadeIn" ? " fade in" : " fade out")
-                      }
-                      className="fade-handle"
-                      style={
-                        edge === "fadeIn"
-                          ? {
-                              left:
-                                "max(3px," +
-                                percent(fadeIn, show.duration) +
-                                ")",
-                            }
-                          : {
-                              right:
-                                "max(3px," +
-                                percent(fadeOut, show.duration) +
-                                ")",
-                            }
-                      }
-                      onPointerDown={(e) => begin(e, edge, c, t)}
+                      aria-hidden="true"
+                      key={f}
+                      className="beat-tick"
+                      style={{ left: percent(f, show.duration) }}
                     />
                   ))}
-                {(c.beats || []).map((f) => (
+                  {c.markers.map((m) =>
+                    markerButton(m, percent(m.frame, show.duration), c.id),
+                  )}
+                  {detail && (
+                    <>
+                      <i
+                        className="trim-edge in"
+                        title="Trim in"
+                        onPointerDown={(e) => begin(e, "in", c, t)}
+                      />
+                      <i
+                        className="trim-edge out"
+                        title="Trim out"
+                        onPointerDown={(e) => begin(e, "out", c, t)}
+                      />
+                    </>
+                  )}
+                  {own && <span className="drag-tip">{own.label}</span>}
+                </div>
+              );
+            })}
+            {p.transitions.map((j) => {
+              const c = t.clips.find((c) => c.id === j.right);
+              if (!c) return null;
+              const dur = ghost?.id === j.id ? ghost.duration : j.duration;
+              if (
+                (c.start + dur / 2) * ppf < tileLeft ||
+                (c.start - dur / 2) * ppf > tileLeft + tileWidth
+              )
+                return null;
+              return (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  key={j.id}
+                  title={transitions[j.kind]}
+                  aria-label={"Select " + transitions[j.kind]}
+                  className={
+                    "join-block " + (s.join === j.id ? "selected" : "")
+                  }
+                  style={{
+                    left: (c.start - dur / 2) * ppf - tileLeft,
+                    width: dur * ppf,
+                    minWidth: 10,
+                  }}
+                  onClick={() => ui({ join: j.id, selected: "", marker: "" })}
+                  onPointerMove={update}
+                  onPointerUp={finish}
+                >
                   <i
-                    aria-hidden="true"
-                    key={f}
-                    className="beat-tick"
-                    style={{ left: percent(f, show.duration) }}
+                    className="trim-edge in"
+                    onPointerDown={(e) => begin(e, "join", c, t, 0, j.id)}
                   />
-                ))}
-                {c.markers.map((m) =>
-                  markerButton(m, percent(m.frame, show.duration), c.id),
-                )}
-                {detail && (
-                  <>
-                    <i
-                      className="trim-edge in"
-                      title="Trim in"
-                      onPointerDown={(e) => begin(e, "in", c, t)}
-                    />
-                    <i
-                      className="trim-edge out"
-                      title="Trim out"
-                      onPointerDown={(e) => begin(e, "out", c, t)}
-                    />
-                  </>
-                )}
-                {own && <span className="drag-tip">{own.label}</span>}
-              </div>
-            );
-          })}
-          {p.transitions.map((j) => {
-            const c = t.clips.find((c) => c.id === j.right);
-            if (!c) return null;
-            const dur = ghost?.id === j.id ? ghost.duration : j.duration;
-            return (
-              <div
-                role="button"
-                tabIndex={0}
-                key={j.id}
-                title={transitions[j.kind]}
-                aria-label={"Select " + transitions[j.kind]}
-                className={"join-block " + (s.join === j.id ? "selected" : "")}
-                style={{
-                  left: percent(c.start - dur / 2),
-                  width: percent(dur),
-                  minWidth: 10,
-                }}
-                onClick={() => ui({ join: j.id, selected: "", marker: "" })}
-                onPointerMove={update}
-                onPointerUp={finish}
-              >
-                <i
-                  className="trim-edge in"
-                  onPointerDown={(e) => begin(e, "join", c, t, 0, j.id)}
-                />
-                {transitions[j.kind]}
-                <i
-                  className="trim-edge out"
-                  onPointerDown={(e) => begin(e, "join", c, t, 1, j.id)}
-                />
-              </div>
-            );
-          })}
+                  {transitions[j.kind]}
+                  <i
+                    className="trim-edge out"
+                    onPointerDown={(e) => begin(e, "join", c, t, 1, j.id)}
+                  />
+                </div>
+              );
+            })}
+          </div>
           {hover?.id === t.id && (
             <i className="snap-cursor" style={{ left: percent(hover.f) }} />
           )}

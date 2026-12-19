@@ -1,8 +1,9 @@
 pub mod dsp;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "system-media"))]
 mod faststart;
 pub mod software;
 pub mod webm;
+#[cfg(feature = "system-media")]
 pub fn float_wave(
     path: &std::path::Path,
     destination: &std::path::Path,
@@ -38,9 +39,40 @@ pub fn float_wave(
     }
     out.finalize().map_err(|e| e.to_string())
 }
+#[cfg(feature = "system-media")]
 mod native;
-pub use native::{decode_pcm, pcm, Writer};
-pub use native::{inspect, Info, Reader};
+#[cfg(feature = "system-media")]
+pub use native::{decode_pcm, inspect, pcm, Info, Reader, Writer};
+#[cfg(not(feature = "system-media"))]
+pub use software::Writer;
+
+/// Library-only builds can mix the editor's 48 kHz stereo float PCM intermediates
+/// without linking a desktop framework for compressed media.
+#[cfg(not(feature = "system-media"))]
+pub fn pcm(path: &std::path::Path, at: f64, duration: f64) -> Result<Vec<f32>, String> {
+    if !at.is_finite() || at < 0. || !(0.0..=600.).contains(&duration) {
+        return Err("Invalid audio block".into());
+    }
+    let mut reader = hound::WavReader::open(path).map_err(|e| e.to_string())?;
+    let spec = reader.spec();
+    if spec.channels != 2
+        || spec.sample_rate != 48000
+        || spec.sample_format != hound::SampleFormat::Float
+        || spec.bits_per_sample != 32
+    {
+        return Err("Portable mix requires 48 kHz stereo float WAV".into());
+    }
+    let start = (at * 48000.).round() as u32;
+    if start >= reader.duration() {
+        return Ok(vec![]);
+    }
+    reader.seek(start).map_err(|e| e.to_string())?;
+    reader
+        .samples::<f32>()
+        .take((duration * 48000.).round() as usize * 2)
+        .map(|sample| sample.map_err(|e| e.to_string()))
+        .collect()
+}
 pub const AVCS: &[&str] = if cfg!(target_os = "macos") {
     &["h264_videotoolbox"]
 } else if cfg!(windows) {
@@ -290,4 +322,28 @@ pub(crate) fn nv12_into(
         });
     }
     Ok(())
+}
+
+#[cfg(not(feature = "system-media"))]
+#[test]
+fn portable_mix_reads_frame_range() {
+    let path = std::env::temp_dir().join(format!("mortar-{}-pcm.wav", std::process::id()));
+    let mut out = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for x in [0f32, 1., 0.5, -0.5, 0.25, -0.25] {
+        out.write_sample(x).unwrap();
+    }
+    out.finalize().unwrap();
+    assert_eq!(pcm(&path, 1. / 48000., 1. / 48000.).unwrap(), [0.5, -0.5]);
+    assert!(pcm(&path, 5., 1.).unwrap().is_empty());
+    assert!(pcm(&path, -1., 0.25).is_err());
+    std::fs::remove_file(path).unwrap();
 }

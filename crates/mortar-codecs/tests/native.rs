@@ -105,3 +105,36 @@ fn strict(path: &std::path::Path) {
         )
     }
 }
+
+// Exercise the same grey ramp that the Linux writer sees without hardware.
+// Decode it independently so a seek error can be distinguished from rate control.
+#[test]
+#[ignore = "requires FFmpeg on PATH"]
+fn portable_grey_ramp() {
+    let path = std::env::temp_dir().join(format!("mortar-{}-ramp.mp4", std::process::id()));
+    let mut writer = mortar_codecs::software::Writer::new(&path, 128, 96, 30.).unwrap();
+    for i in 0..30 {
+        writer
+            .frame(&vec![i * 6; 128 * 96 * 3], &[0.; 3200])
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    let result = std::process::Command::new("ffmpeg")
+        .args(["-v", "warning", "-xerror", "-i"])
+        .arg(&path)
+        .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(result.status.success() && result.stderr.is_empty());
+    assert_eq!(result.stdout.len(), 30 * 128 * 96 * 3);
+    let ramp = result
+        .stdout
+        .chunks_exact(128 * 96 * 3)
+        .map(|p| p[3 * (50 * 128 + 45)])
+        .collect::<Vec<_>>();
+    println!("Decoded ramp {ramp:?}");
+    for (i, v) in ramp.into_iter().enumerate() {
+        assert!(v.abs_diff((i * 6) as u8) < 12, "frame {i} decoded to {v}");
+    }
+}

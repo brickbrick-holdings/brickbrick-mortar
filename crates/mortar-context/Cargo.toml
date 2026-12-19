@@ -2,8 +2,12 @@
 name="mortar-context"
 version="0.9.0"
 edition="2021"
+[features]
+default = ["system-media"]
+system-media = ["mortar-codecs/system-media"]
+
 [dependencies]
-mortar-codecs={path="../mortar-codecs"}
+mortar-codecs={path="../mortar-codecs",default-features=false}
 mortar-render={path="../mortar-render"}
 mortar-engine={path="../mortar-engine"}
 serde_json="1"

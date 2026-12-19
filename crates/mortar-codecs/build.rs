@@ -1,7 +1,7 @@
 use std::{env, path::PathBuf, process::Command};
 fn main() {
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
-    if os == "windows" {
+    if os == "windows" || env::var_os("CARGO_FEATURE_SYSTEM_MEDIA").is_none() {
         return;
     }
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());

@@ -336,7 +336,10 @@ impl Stream {
                 Quality::High => 0.34,
                 Quality::Archival => 0.75,
             };
-            let ratio = 8. * output.len() as f64 / (w * h) as f64 / bpp;
+            // Tiny frames have a disproportionate slice and residual overhead.
+            // Keep sustained fades from driving QP to its cap on small proxies.
+            let budget = ((w * h) as f64 * bpp).max(4096.);
+            let ratio = 8. * output.len() as f64 / budget;
             self.pressure = (self.pressure + 1.55 * ratio.max(0.55).log2()).clamp(0., 18.);
         } else if cut {
             self.pressure = 0.;

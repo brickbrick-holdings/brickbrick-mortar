@@ -124,6 +124,7 @@ jobs:
   engine-portability:
     runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         target: [riscv64gc-unknown-linux-gnu, x86_64-unknown-freebsd]
     steps:
@@ -132,4 +133,6 @@ jobs:
           persist-credentials: false
       - run: |
           rustup target add ${{ matrix.target }}
-          cargo build --locked --release --manifest-path crates/Cargo.toml --target ${{ matrix.target }} -p mortar-engine -p mortar-context
+          # Engine portability includes the mix bus, DSP and portable codecs.
+          # The desktop matrix above builds and exercises each platform media service.
+          cargo build --locked --release --manifest-path crates/Cargo.toml --target ${{ matrix.target }} -p mortar-engine -p mortar-context --no-default-features

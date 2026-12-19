@@ -467,3 +467,16 @@
   transform-origin: 0 0;
   contain: layout style;
 }
+
+/* Keep only the viewport and horizontal overscan as a reusable raster. */
+.track-window {
+  position: absolute;
+  inset-block: 0;
+  contain: layout style paint;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+.track-window > :is(.nle-clip, .join-block) {
+  pointer-events: auto;
+}
