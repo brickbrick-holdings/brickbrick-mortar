@@ -5,6 +5,9 @@ import { yuvCanvas } from "./YuvCanvas";
 import { ipc, useUI } from "./session";
 
 type Cached = {
+  // Weak ownership avoids pinning the edit history with cached pixels.
+  project: WeakRef<Project>;
+  proxy: number;
   frame: number;
   data: Uint8Array<ArrayBuffer>;
   raw?: Uint8Array<ArrayBuffer>;
@@ -14,7 +17,9 @@ const cache = new Map<string, Cached>();
 let bytes = 0;
 // Only present cache coverage for the current resolution and compare view.
 let activeView = "";
-const limit = 128 * 1024 * 1024;
+const memory =
+  (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+const limit = (memory >= 8 ? 256 : 128) * 1024 * 1024;
 const digests = new WeakMap<Clip, string>();
 function hash(c: Clip) {
   let id = digests.get(c);
@@ -180,7 +185,7 @@ export function presenter(
       const token = revision;
       const shuttle = playing ? state.shuttle : 0;
       // Spend idle transfer slots on a nearby scrub window at reduced quality.
-      // Keep at least half of the browser cache for recent history.
+      // Keep at least a quarter of the browser cache for recent history.
       const fill =
         pool &&
         playing &&
@@ -190,8 +195,8 @@ export function presenter(
         width * height <= 960 * 540;
       const ahead = fill
         ? Math.min(
-            Math.ceil(p.fps * 3),
-            Math.floor(limit / (width * height * 3)),
+            Math.ceil(p.fps * 8),
+            Math.floor(limit / (width * height * 2)),
           )
         : 2;
       if (!fill || horizon < f || horizon > f + ahead) horizon = f;
@@ -250,6 +255,8 @@ export function presenter(
             ]);
             if (!alive || token !== revision || view !== tag) return;
             const sample: Cached = {
+              project: new WeakRef(p),
+              proxy: proxyRevision,
               data: new Uint8Array(data),
               raw: raw ? new Uint8Array(raw) : undefined,
               frame: at,
@@ -341,9 +348,17 @@ export function CacheLine({
             ctx.fillRect(c.start * step, 0, c.duration * step, 3);
       }
       ctx.fillStyle = "#56a87a";
-      for (const [k, v] of cache)
-        if (k.endsWith(activeView) && key(p, v.frame) + activeView === k)
-          ctx.fillRect(v.frame * step, 0, Math.max(1, step + 0.4), 3);
+      // The common case is another frame for the same immutable snapshot.
+      // Only re-check the active layers after an edit, undo or proxy change.
+      const proxy = useUI.getState().proxyRevision;
+      for (const [k, v] of cache) {
+        if (!k.endsWith(activeView) || proxy !== v.proxy) continue;
+        if (v.project.deref() !== p) {
+          if (key(p, v.frame) + activeView !== k) continue;
+          v.project = new WeakRef(p);
+        }
+        ctx.fillRect(v.frame * step, 0, Math.max(1, step + 0.4), 3);
+      }
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(paint);
