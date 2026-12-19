@@ -135,4 +135,103 @@ export async function check({ page, invoke, root }) {
   await expect(wrap).toBeVisible();
   console.log("PASS nested timeline saved within its parent");
   await session.send("Emulation.clearDeviceMetricsOverride");
+  if (process.argv.includes("--perf")) {
+    await wait(650);
+    const { project, revision } = await invoke("load_project");
+    const clips = project.tracks.flatMap((t) => t.clips);
+    const template = clips.find((c) => c.assetId && !c.compound && c.link);
+    assert(template);
+    project.tracks = Array.from({ length: 10 }, (_, t) => ({
+      id: "lane-" + t,
+      kind: t < 5 ? "visual" : "audio",
+      muted: t !== 0 && t !== 5,
+      locked: false,
+      solo: false,
+      clips: Array.from({ length: 50 }, (_, i) => ({
+        ...template,
+        id: "bench-" + t + "-" + i,
+        start: 90 * i,
+        duration: 90,
+        sourceIn: 0,
+        link: null,
+        matte: undefined,
+        curves: {},
+        markers: [],
+        keys: [],
+        beats: [],
+      })),
+    }));
+    project.transitions = [];
+    await invoke("save_project", { project, revision });
+    await page.addInitScript(() => {
+      window.commits = 0;
+      window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        supportsFiber: true,
+        inject: () => 1,
+        onCommitFiberRoot: () => window.commits++,
+        onCommitFiberUnmount: () => {},
+        onPostCommitFiberRoot: () => {},
+      };
+    });
+    await page.reload();
+    await expect(page.getByLabel("Program preview")).toBeVisible();
+    await wait(1200);
+    const commits = () => page.evaluate(() => window.commits);
+    assert((await commits()) > 0, "React commit hook did not initialize");
+    await btn("Play").click();
+    await wait(600);
+    const start = await commits();
+    const frame = await page.locator(".tc9").first().innerText();
+    await wait(1200);
+    const finished = await commits();
+    assert.notEqual(await page.locator(".tc9").first().innerText(), frame);
+    await btn("Pause").click();
+    console.log("Dense sequence playback commits", finished - start);
+    await wait(600);
+    const perf = await page.evaluate(async () => {
+      const el = document.querySelector(".nle-scroll"),
+        timeline = document.querySelector(".nle-content");
+      const x = el.clientWidth * 0.4;
+      const tick = () => new Promise((r) => requestAnimationFrame(r));
+      const scale = () => parseFloat(timeline.style.width) - 144;
+      const measure = async (deltaY) => {
+        const before = performance.now(),
+          at = (x + el.scrollLeft) / scale();
+        el.dispatchEvent(
+          new WheelEvent("wheel", {
+            clientX: el.getBoundingClientRect().left + 144 + x,
+            deltaY,
+            altKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await tick();
+        const elapsed = performance.now() - before;
+        await tick();
+        return { elapsed, drift: Math.abs(at * scale() - el.scrollLeft - x) };
+      };
+      const initial = document.querySelectorAll(".nle-clip").length;
+      await measure(-1090);
+      const zoomed = document.querySelectorAll(".nle-clip").length;
+      const a = [];
+      for (let i = 0; i < 20; i++) a.push(await measure(i % 2 ? -80 : 80));
+      const times = a.map((v) => v.elapsed).sort((a, b) => a - b);
+      return {
+        initial,
+        zoomed,
+        medianMs: times[10],
+        maxMs: times.at(-1),
+        maxDriftPx: Math.max(...a.map((v) => v.drift)),
+      };
+    });
+    console.log("Dense sequence measurements", JSON.stringify(perf));
+    assert.equal(finished - start, 0);
+    assert.equal(perf.initial, 500);
+    assert(perf.zoomed < 100);
+    assert(
+      perf.maxMs <= 16.6 && perf.maxDriftPx === 0,
+      "Dense timeline frame or position gate failed",
+    );
+  }
 }

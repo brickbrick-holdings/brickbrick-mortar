@@ -297,6 +297,15 @@ export async function checkUpgrades({
     .poll(async () => (await preview())[2], { timeout: 15000 })
     .toBeGreaterThan(180);
   await page.getByLabel("Play", { exact: true }).click();
+  // Read the idle channel's expected green component from the active theme.
+  const trough = await page.getByLabel("Stereo peak meter").evaluate((el) => {
+    const canvas = document.createElement("canvas");
+    const g = canvas.getContext("2d");
+    g.fillStyle = getComputedStyle(el).getPropertyValue("--meter-trough");
+    g.fillRect(0, 0, 1, 1);
+    return g.getImageData(0, 0, 1, 1).data[1];
+  });
+  assert(trough < 100);
   await expect
     .poll(() =>
       page.getByLabel("Stereo peak meter").evaluate((c) => {
@@ -304,7 +313,7 @@ export async function checkUpgrades({
         return [5, 17].map((y) => ctx.getImageData(18, y, 1, 1).data[1]);
       }),
     )
-    .toEqual([188, 70]);
+    .toEqual([188, trough]);
   await page.getByLabel("Pause", { exact: true }).click();
   await page.getByLabel("Go to start").click();
   await page.getByLabel("Select clip reversed-video").click();

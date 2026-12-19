@@ -2,6 +2,8 @@
 
 Mortar is a local-first video editor for Windows, macOS and Linux. It opens a native desktop window with a layered timeline, a program monitor and an assistant that proposes edits for review.
 
+The [0.9 development report](docs/verification-09.md) covers the source on main, including the new workspaces, encoder results and open release gates. The current stable download is 0.8.0.
+
 ## Run Mortar
 
 Download [Mortar 0.8.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.8.0/Mortar-0.8.0-windows-x64.exe) and double-click the portable executable. The portable executable has no Windows Authenticode signature. Mortar authenticates future updates with a signed release manifest. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.8.0/SHA256SUMS.txt).
