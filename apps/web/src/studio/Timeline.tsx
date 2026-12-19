@@ -108,7 +108,61 @@ function heightDB(db: number) {
 }
 // Share raster data between repeated cuts without retaining a canvas and
 // a GPU surface per clip. The weak key releases images with the asset.
-const waveImages = new WeakMap<Asset, Map<string, string>>();
+type Raster = { users: number; ready: Promise<HTMLImageElement> };
+const waveImages = new WeakMap<Asset, Map<string, Raster>>();
+function raster(a: Asset, c: Clip, fps: number) {
+  const el = document.createElement("canvas"),
+    h = 128,
+    w = 512;
+  el.width = w;
+  el.height = h;
+  const ctx = el.getContext("2d", { willReadFrequently: true })!,
+    colors = getComputedStyle(document.documentElement);
+  const peakInk = colors.getPropertyValue("--waveform-peak"),
+    rmsInk = colors.getPropertyValue("--waveform-rms");
+  for (let i = 0; i < w; i++) {
+    const lo =
+        ((c.sourceIn + ((i / w) * c.duration * c.speed) / fps) /
+          a.durationSec) *
+        a.peaks.length,
+      hi =
+        ((c.sourceIn + (((i + 1) / w) * c.duration * c.speed) / fps) /
+          a.durationSec) *
+        a.peaks.length;
+    let peak = 0,
+      rms = 0;
+    for (
+      let j = Math.floor(lo);
+      j < Math.max(Math.ceil(hi), Math.floor(lo) + 1);
+      j++
+    ) {
+      peak = Math.max(peak, a.peaks[j] || 0);
+      rms = Math.max(rms, a.rms[j] || 0);
+    }
+    for (const [level, col] of [
+      [peak, rmsInk],
+      [rms, peakInk],
+    ] as const) {
+      const d = Math.max(0.3, Math.sqrt(Math.min(1, level)) * h * 0.48);
+      ctx.fillStyle = col;
+      ctx.fillRect(c.reverse ? w - 1 - i : i, h / 2 - d, 1, d * 2);
+    }
+  }
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    el.toBlob((blob) => {
+      if (!blob) return reject(Error("Could not draw waveform"));
+      const image = new Image();
+      image.src = URL.createObjectURL(blob);
+      image.decode().then(
+        () => resolve(image),
+        (e) => {
+          URL.revokeObjectURL(image.src);
+          reject(e);
+        },
+      );
+    });
+  });
+}
 const Wave = memo(function Wave({
   a,
   c,
@@ -122,54 +176,30 @@ const Wave = memo(function Wave({
   useEffect(() => {
     const image = ref.current!;
     const key = [c.sourceIn, c.duration, c.speed, c.reverse, fps].join("/");
-    const atlas = waveImages.get(a) ?? new Map<string, string>();
-    const cached = atlas.get(key);
-    if (cached) {
-      image.src = cached;
-      return;
-    }
-    const el = document.createElement("canvas"),
-      h = 128,
-      w = 512;
-    el.width = w;
-    el.height = h;
-    const ctx = el.getContext("2d", { willReadFrequently: true })!,
-      colors = getComputedStyle(document.documentElement);
-    const peakInk = colors.getPropertyValue("--waveform-peak"),
-      rmsInk = colors.getPropertyValue("--waveform-rms");
-    for (let i = 0; i < w; i++) {
-      const lo =
-          ((c.sourceIn + ((i / w) * c.duration * c.speed) / fps) /
-            a.durationSec) *
-          a.peaks.length,
-        hi =
-          ((c.sourceIn + (((i + 1) / w) * c.duration * c.speed) / fps) /
-            a.durationSec) *
-          a.peaks.length;
-      let peak = 0,
-        rms = 0;
-      for (
-        let j = Math.floor(lo);
-        j < Math.max(Math.ceil(hi), Math.floor(lo) + 1);
-        j++
-      ) {
-        peak = Math.max(peak, a.peaks[j] || 0);
-        rms = Math.max(rms, a.rms[j] || 0);
-      }
-      for (const [level, col] of [
-        [peak, rmsInk],
-        [rms, peakInk],
-      ] as const) {
-        const d = Math.max(0.3, Math.sqrt(Math.min(1, level)) * h * 0.48);
-        ctx.fillStyle = col;
-        ctx.fillRect(c.reverse ? w - 1 - i : i, h / 2 - d, 1, d * 2);
-      }
-    }
-    const url = el.toDataURL("image/png");
-    if (atlas.size >= 16) atlas.delete(atlas.keys().next().value!);
-    atlas.set(key, url);
+    const atlas = waveImages.get(a) ?? new Map<string, Raster>();
     waveImages.set(a, atlas);
-    image.src = url;
+    const entry = atlas.get(key) ?? { users: 0, ready: raster(a, c, fps) };
+    atlas.set(key, entry);
+    entry.users++;
+    let active = true;
+    entry.ready.then(
+      (decoded) => {
+        if (active) image.src = decoded.src;
+      },
+      () => {
+        if (active) image.removeAttribute("src");
+      },
+    );
+    return () => {
+      active = false;
+      if (--entry.users === 0) {
+        atlas.delete(key);
+        void entry.ready.then(
+          (decoded) => URL.revokeObjectURL(decoded.src),
+          () => {},
+        );
+      }
+    };
   }, [a, c.sourceIn, c.duration, c.speed, c.reverse, fps]);
   return (
     <img
@@ -380,12 +410,16 @@ export function Timeline() {
   useEffect(() => {
     const el = scroller.current!;
     const node = content.current!;
-    // Keep the content of each lane at its settled raster size. During
-    // continuous zoom only the compositor scale and scrollbar extent move.
-    const lanes = [...node.querySelectorAll<HTMLElement>(".nle-lane,.ticks")];
+    // One extent drives percentage geometry for clips, ticks and overlays.
+    // Never promote a whole track to a compositing layer during a wheel event.
+    const finishGesture = () => {
+      if (!node.hasAttribute("data-zooming")) return;
+      node.removeAttribute("data-zooming");
+      node.dispatchEvent(new Event("zoomend"));
+    };
     const cursor = node.querySelector<HTMLElement>(".playhead3");
     function unscale() {
-      for (const lane of lanes) lane.style.removeProperty("transform");
+      finishGesture();
       cursor?.style.removeProperty("--gesture-scale");
     }
     const settle = () => {
@@ -450,11 +484,10 @@ export function Timeline() {
           live.current = {
             width: exact,
             offset,
-            timer: window.setTimeout(settle, 125),
+            timer: window.setTimeout(settle, 240),
           };
           const scale = exact / width;
-          const transform = "scaleX(" + scale + ")";
-          for (const lane of lanes) lane.style.transform = transform;
+          node.setAttribute("data-zooming", "");
           cursor?.style.setProperty("--gesture-scale", String(scale));
           node.style.width = exact + gutter + "px";
           el.scrollLeft = target;
@@ -798,9 +831,11 @@ export function Timeline() {
       }
     });
   }
+  const percent = (frame: number, duration = total * spans) =>
+    (frame * 100) / Math.max(duration, 1) + "%";
   const markerButton = (
     m: { id: string; frame: number; label: string; color: string },
-    left: number,
+    left: string,
     owner = "",
   ) => (
     <button
@@ -904,7 +939,6 @@ export function Timeline() {
         </div>
         <div
           className="nle-lane"
-          style={{ width: width * spans }}
           data-lane={t.id}
           onContextMenu={(e) => {
             if (e.target === e.currentTarget) trackMenu(e, t.id);
@@ -1007,11 +1041,27 @@ export function Timeline() {
                   (c.disabled ? " disabled-clip" : "")
                 }
                 style={{
-                  left: show.start * ppf,
-                  width: show.duration * ppf,
+                  left: percent(show.start),
+                  width: percent(show.duration),
                   minWidth: 3,
                 }}
-                onPointerDown={(e) => begin(e, "move", c, t)}
+                onPointerDown={(e) => {
+                  let mode: PointerMode = "move";
+                  if (
+                    !detail &&
+                    s.tool !== "razor" &&
+                    !e.ctrlKey &&
+                    !e.shiftKey &&
+                    !e.metaKey
+                  ) {
+                    const { left, right, width } =
+                      e.currentTarget.getBoundingClientRect();
+                    const edge = Math.min(5, width / 4);
+                    if (e.clientX < left + edge) mode = "in";
+                    else if (e.clientX > right - edge) mode = "out";
+                  }
+                  begin(e, mode, c, t);
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   if (!selectedIds().includes(c.id))
@@ -1162,10 +1212,12 @@ export function Timeline() {
                           aria-label={"Gain keyframe " + (i + 1)}
                           key={i}
                           style={{
-                            left:
-                              (own?.mode === "key" && own.key === i
+                            left: percent(
+                              own?.mode === "key" && own.key === i
                                 ? own.start
-                                : k.frame) * ppf,
+                                : k.frame,
+                              show.duration,
+                            ),
                             top:
                               heightDB(
                                 c.gainDb +
@@ -1192,8 +1244,18 @@ export function Timeline() {
                       className="fade-handle"
                       style={
                         edge === "fadeIn"
-                          ? { left: Math.max(3, fadeIn * ppf) }
-                          : { right: Math.max(3, fadeOut * ppf) }
+                          ? {
+                              left:
+                                "max(3px," +
+                                percent(fadeIn, show.duration) +
+                                ")",
+                            }
+                          : {
+                              right:
+                                "max(3px," +
+                                percent(fadeOut, show.duration) +
+                                ")",
+                            }
                       }
                       onPointerDown={(e) => begin(e, edge, c, t)}
                     />
@@ -1203,20 +1265,26 @@ export function Timeline() {
                     aria-hidden="true"
                     key={f}
                     className="beat-tick"
-                    style={{ left: f * ppf }}
+                    style={{ left: percent(f, show.duration) }}
                   />
                 ))}
-                {c.markers.map((m) => markerButton(m, m.frame * ppf, c.id))}
-                <i
-                  className="trim-edge in"
-                  title="Trim in"
-                  onPointerDown={(e) => begin(e, "in", c, t)}
-                />
-                <i
-                  className="trim-edge out"
-                  title="Trim out"
-                  onPointerDown={(e) => begin(e, "out", c, t)}
-                />
+                {c.markers.map((m) =>
+                  markerButton(m, percent(m.frame, show.duration), c.id),
+                )}
+                {detail && (
+                  <>
+                    <i
+                      className="trim-edge in"
+                      title="Trim in"
+                      onPointerDown={(e) => begin(e, "in", c, t)}
+                    />
+                    <i
+                      className="trim-edge out"
+                      title="Trim out"
+                      onPointerDown={(e) => begin(e, "out", c, t)}
+                    />
+                  </>
+                )}
                 {own && <span className="drag-tip">{own.label}</span>}
               </div>
             );
@@ -1234,8 +1302,9 @@ export function Timeline() {
                 aria-label={"Select " + transitions[j.kind]}
                 className={"join-block " + (s.join === j.id ? "selected" : "")}
                 style={{
-                  left: (c.start - dur / 2) * ppf,
-                  width: Math.max(10, dur * ppf),
+                  left: percent(c.start - dur / 2),
+                  width: percent(dur),
+                  minWidth: 10,
                 }}
                 onClick={() => ui({ join: j.id, selected: "", marker: "" })}
                 onPointerMove={update}
@@ -1254,7 +1323,7 @@ export function Timeline() {
             );
           })}
           {hover?.id === t.id && (
-            <i className="snap-cursor" style={{ left: hover.f * ppf }} />
+            <i className="snap-cursor" style={{ left: percent(hover.f) }} />
           )}
         </div>
       </div>
@@ -1409,7 +1478,6 @@ export function Timeline() {
       >
         <div
           ref={content}
-          data-detail={s.zoom > 2}
           className="nle-content"
           style={{ width: width + gutter }}
         >
@@ -1427,7 +1495,6 @@ export function Timeline() {
                 </div>
                 <div
                   className="ticks"
-                  style={{ width: width * spans }}
                   onPointerDown={(e) => {
                     if (e.target instanceof HTMLButtonElement || e.button !== 0)
                       return;
@@ -1461,7 +1528,7 @@ export function Timeline() {
                   {Array.from({ length: lastTick - firstTick }, (_, index) => {
                     const i = firstTick + index;
                     return (
-                      <span key={i} style={{ left: i * tickSpan }}>
+                      <span key={i} style={{ left: percent(i * interval) }}>
                         {time(i * interval, p.fps).slice(0, 5)}
                       </span>
                     );
@@ -1471,10 +1538,10 @@ export function Timeline() {
                       aria-hidden="true"
                       key={f}
                       className="beat-tick"
-                      style={{ left: f * ppf }}
+                      style={{ left: percent(f) }}
                     />
                   ))}
-                  {p.markers.map((m) => markerButton(m, m.frame * ppf))}
+                  {p.markers.map((m) => markerButton(m, percent(m.frame)))}
                 </div>
               </div>
               <div

@@ -127,6 +127,11 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
     }
     p
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Rgba,
+    Nv12,
+}
 #[derive(Default)]
 struct Scene {
     resident: HashMap<String, (String, SurfaceHandle, usize)>,
@@ -146,12 +151,24 @@ impl Scene {
         h: u32,
         captions: bool,
     ) -> R<Vec<u8>> {
+        self.render(st, p, frame, w, h, captions, Output::Rgba)
+    }
+    fn render(
+        &mut self,
+        st: &Studio,
+        p: &Project,
+        frame: i64,
+        w: u32,
+        h: u32,
+        captions: bool,
+        format: Output,
+    ) -> R<Vec<u8>> {
         let device = if self.cpu_only { None } else { gpu().ok() };
-        let result = self.composite(st, p, frame, w, h, captions, device);
+        let result = self.composite(st, p, frame, w, h, captions, device, format);
         if result.is_err() && device.is_some() {
             self.resident.clear();
             self.cpu_only = true;
-            let retry = self.composite(st, p, frame, w, h, captions, None);
+            let retry = self.composite(st, p, frame, w, h, captions, None, format);
             if retry.is_err() {
                 self.cpu_only = false
             }
@@ -168,6 +185,7 @@ impl Scene {
         h: u32,
         captions: bool,
         device: Option<&Compositor>,
+        format: Output,
     ) -> R<Vec<u8>> {
         let mut pending: Vec<(SurfaceHandle, Vec<f32>)> = vec![];
         let black = || [0, 0, 0, 255u8].repeat(w as usize * h as usize);
@@ -312,10 +330,10 @@ impl Scene {
                             handle
                         }
                     };
-                    pending.push((handle, params));
                     if pending.len() == 8 {
                         canvas = flatten(canvas, &mut pending)?
                     }
+                    pending.push((handle, params));
                 } else {
                     if canvas.is_empty() {
                         canvas = black()
@@ -324,7 +342,26 @@ impl Scene {
                 }
             }
         }
-        flatten(canvas, &mut pending)
+        // Keep intermediate batches, adjustments and nested sequences in RGBA.
+        // The final MP4 pass only needs 1.5 bytes per pixel on the CPU.
+        if format == Output::Nv12 && w % 4 == 0 && h % 2 == 0 && !pending.is_empty() {
+            let layers = pending
+                .iter()
+                .map(|(handle, p)| (handle, p.as_slice()))
+                .collect::<Vec<_>>();
+            return device
+                .ok_or("GPU unavailable")?
+                .layers_nv12((!canvas.is_empty()).then_some(canvas.as_slice()), &layers);
+        }
+        let rgba = flatten(canvas, &mut pending)?;
+        if format == Output::Rgba {
+            return Ok(rgba);
+        }
+        let rgb = image::DynamicImage::ImageRgba8(
+            RgbaImage::from_raw(w, h, rgba).ok_or("Invalid render size")?,
+        )
+        .into_rgb8();
+        mortar_codecs::nv12(&rgb, w as usize, h as usize)
     }
 }
 // Dropping a decoder in a Windows thread-local destructor can wait for
@@ -495,18 +532,14 @@ pub fn export(
     };
     for f in 0..n {
         canceled()?;
-        let data = scene.image(st, &p, f, w, h, captions)?;
-        let rgb = image::DynamicImage::ImageRgba8(
-            RgbaImage::from_raw(w, h, data).ok_or("Invalid render size")?,
-        )
-        .into_rgb8();
+        let frame = scene.render(st, &p, f, w, h, captions, Output::Nv12)?;
         let mut audio = scene.bus.mix(|id| st.source(id), &p, f)?;
         for v in &mut audio {
             *v *= gain
         }
         match &mut writer {
-            Ok(w) => w.frame(&rgb, &audio)?,
-            Err(w) => w.frame(&rgb, &audio)?,
+            Ok(w) => w.frame_nv12(&frame, &audio)?,
+            Err(w) => w.frame_nv12(&frame, &audio)?,
         }
         if f % 3 == 0 {
             let _ = app.emit("render-progress", (f + 1) as f64 / n as f64);
@@ -701,4 +734,38 @@ pub fn check_frames(st: &Studio, p: &Project, old: &Project) -> R<String> {
     } else {
         format!("Checked {n} frames. Near-black frames at {dark:?}")
     })
+}
+
+#[test]
+#[ignore = "requires a physical GPU or software WebGPU adapter"]
+fn mp4_readback_matches_cpu() {
+    let g = gpu().unwrap();
+    for (w, h) in [(28usize, 10usize), (44, 720)] {
+        let source = (0..w * h)
+            .flat_map(|i| [(i * 7) as u8, (i * 17) as u8, (i * 89) as u8, 255])
+            .collect::<Vec<_>>();
+        let img = g.upload_surface(&source).unwrap();
+        let mut p = [
+            w as f32, h as f32, w as f32, h as f32, 0.5, 0.5, 1., 0., 1., 0., 0., 0., 0., 0., 0.,
+            0.,
+        ];
+        for count in [1, 5] {
+            if count > 1 {
+                p[7] = 0.1;
+                p[8] = 0.5;
+            }
+            let layers = vec![(&img, &p[..]); count];
+            let rgba = g.compose_surfaces(None, &layers).unwrap();
+            let rgb = rgba
+                .chunks_exact(4)
+                .flat_map(|c| c[..3].iter().copied())
+                .collect::<Vec<_>>();
+            let expected = mortar_codecs::nv12(&rgb, w, h).unwrap();
+            let actual = g.layers_nv12(None, &layers).unwrap();
+            assert_eq!(actual.len(), w * h * 3 / 2);
+            assert_eq!(actual, expected);
+            g.layers_mapped(None, &layers, |mapped| assert_eq!(mapped, rgba))
+                .unwrap();
+        }
+    }
 }

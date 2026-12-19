@@ -133,7 +133,16 @@ impl Writer {
             },
             &mut self.yuv,
         )?;
-        let (bytes, key) = self.video.encode(&self.yuv);
+        let yuv = std::mem::take(&mut self.yuv);
+        let result = self.frame_nv12(&yuv, pcm);
+        self.yuv = yuv;
+        result
+    }
+    pub fn frame_nv12(&mut self, yuv: &[u8], pcm: &[f32]) -> Result<(), String> {
+        if yuv.len() != self.video.w * self.video.h * 3 / 2 || pcm.len() % 2 != 0 {
+            return Err("Invalid NV12 frame or incomplete stereo pair".into());
+        }
+        let (bytes, key) = self.video.encode(yuv);
         self.mux
             .video(&mut self.out, &bytes, key)
             .map_err(|e| e.to_string())?;

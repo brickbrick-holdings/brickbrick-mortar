@@ -144,9 +144,16 @@ export function CacheLine({
     const size = Math.min(16384, Math.max(1024, total)),
       step = size / total;
     el.width = size;
-    let raf = 0;
+    const timeline = el.closest(".nle-content");
+    let raf = 0,
+      dirty = false;
     const paint = () => {
       raf = 0;
+      if (timeline?.hasAttribute("data-zooming")) {
+        dirty = true;
+        return;
+      }
+      dirty = false;
       ctx.clearRect(0, 0, size, 3);
       const clips = p.tracks.flatMap((t) =>
         t.kind === "visual" && !t.muted
@@ -176,10 +183,15 @@ export function CacheLine({
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(paint);
     };
+    const resume = () => {
+      if (dirty) schedule();
+    };
     paint();
+    timeline?.addEventListener("zoomend", resume);
     window.addEventListener("mortar-cache", schedule);
     return () => {
       cancelAnimationFrame(raf);
+      timeline?.removeEventListener("zoomend", resume);
       window.removeEventListener("mortar-cache", schedule);
     };
   }, [project, total]);

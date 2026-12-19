@@ -159,14 +159,22 @@ impl Writer {
         })
     }
     pub fn frame(&mut self, rgb: &[u8], audio: &[f32]) -> Result<()> {
-        let Some(device) = &self.device else {
+        if self.device.is_none() {
             return self.inner.frame(rgb, audio);
+        }
+        self.frame_nv12(&crate::nv12(rgb, self.w, self.h)?, audio)
+    }
+    pub fn frame_nv12(&mut self, data: &[u8], audio: &[f32]) -> Result<()> {
+        if data.len() != self.w * self.h * 3 / 2 || audio.len() % 2 != 0 {
+            return Err("Invalid NV12 frame or incomplete stereo pair".into());
+        }
+        let Some(device) = &self.device else {
+            return self.inner.frame_nv12(data, audio);
         };
-        let data = crate::nv12(rgb, self.w, self.h)?;
         let mut config = [0u8; 4096];
         let mut len = config.len() as i32;
         let mut sync = 0;
-        self.packet.resize((rgb.len() * 2).max(1048576), 0);
+        self.packet.resize((data.len() * 4).max(1048576), 0);
         let n = unsafe {
             mort_avc_packet(
                 device.0.as_ptr(),
@@ -185,7 +193,7 @@ impl Writer {
                 );
             }
             self.device = None;
-            return self.inner.frame(rgb, audio);
+            return self.inner.frame_nv12(data, audio);
         }
         self.first = false;
         self.inner.encoded(

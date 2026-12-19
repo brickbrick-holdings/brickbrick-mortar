@@ -473,6 +473,12 @@ impl Writer {
     }
     pub fn frame(&mut self, rgb: &[u8], audio: &[f32]) -> Result<()> {
         let yuv = crate::nv12(rgb, self.w as usize, self.h as usize)?;
+        self.frame_nv12(&yuv, audio)
+    }
+    pub fn frame_nv12(&mut self, yuv: &[u8], audio: &[f32]) -> Result<()> {
+        if yuv.len() != self.w as usize * self.h as usize * 3 / 2 {
+            return Err("Invalid NV12 frame".into());
+        }
         let vt = |i: u64| (i as f64 * CLOCK / self.fps).round() as i64;
         let at = |i: u64| (i as f64 * CLOCK / 48000.).round() as i64;
         if audio.len() % 2 != 0 {
@@ -484,7 +490,7 @@ impl Writer {
                 self.v,
                 vt(self.n),
                 vt(self.n + 1) - vt(self.n),
-                &yuv,
+                yuv,
             )
             .map_err(msg)?;
             self.n += 1;

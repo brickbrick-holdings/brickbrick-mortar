@@ -13,6 +13,32 @@ export async function check({ page, invoke, root }) {
       mobile: false,
     });
   await page.evaluate(() => document.activeElement?.blur());
+  const library = page.locator(".library3");
+  const toggle = btn("Toggle media bin");
+  await expect(library).toBeVisible();
+  // All native project file commands set fileBusy before invoking the picker.
+  const fileCommands = await btn("Save project").evaluateHandle((save) => {
+    const state = { calls: 0 };
+    const watcher = new MutationObserver(() => state.calls++);
+    watcher.observe(save, { attributeFilter: ["disabled"] });
+    return { state, watcher };
+  });
+  await toggle.click();
+  await expect(library).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.click();
+  await expect(library).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  assert.equal(
+    await fileCommands.evaluate(({ state, watcher }) => {
+      watcher.disconnect();
+      return state.calls;
+    }),
+    0,
+    "Media bin opened a native file command",
+  );
+  await fileCommands.dispose();
+  console.log("PASS media bin hides and restores without a file command");
   for (const [width, height] of [
     [1280, 720],
     [1440, 900],
@@ -257,7 +283,12 @@ export async function check({ page, invoke, root }) {
       return {
         count: images.length,
         distinct: new Set(images.map((i) => i.currentSrc)).size,
-        ready: images.every((i) => i.complete && i.naturalWidth === 512),
+        ready: images.every(
+          (i) =>
+            i.complete &&
+            i.currentSrc.startsWith("blob:") &&
+            i.naturalWidth === 512,
+        ),
       };
     });
     assert(waveforms.count > 0 && waveforms.ready);

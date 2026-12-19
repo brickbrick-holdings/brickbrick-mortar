@@ -115,8 +115,10 @@ fn overNormal(rgb:vec3f,packed:u32,opacity:f32)->vec3f{
  return mix(rgb,linear(src.rgb),clamp(src.a*opacity,0.0,1.0));
 }
 @compute @workgroup_size(256)
-fn layers4(@builtin(global_invocation_id) id:vec3u){
- let i=id.x;if(i>=arrayLength(&dst)){return;}
+fn layers4(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lane:u32){
+ for(var pos=0u;pos<1024u;pos+=256u){
+ let i=block.x*1024u+lane+pos;
+ if(i>=arrayLength(&dst)){return;}
  let count=u32(params[0]);
  var color=0xff000000u;
  if(params[1]==0.0){color=bg[i];}
@@ -127,14 +129,15 @@ fn layers4(@builtin(global_invocation_id) id:vec3u){
   color=applyLayer(i,color);
  }
  dst[i]=color;
+ }
 }
 
 // Specialize the common untransformed blend so the compiler can use fewer
 // registers than the general mask, grade, crop and multi-format kernel.
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn normal4(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lane:u32){
- for(var pos=0u;pos<256u;pos+=64u){
- let i=block.x*256u+lane+pos;
+ for(var pos=0u;pos<1024u;pos+=256u){
+ let i=block.x*1024u+lane+pos;
  if(i>=arrayLength(&dst)){return;}
  let count=u32(params[0]);
  var color=0xff000000u;

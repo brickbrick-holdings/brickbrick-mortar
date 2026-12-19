@@ -465,7 +465,5 @@
 }
 .nle-content :is(.ticks, .nle-lane) {
   transform-origin: 0 0;
-}
-.nle-content[data-detail="true"] :is(.ticks, .nle-lane) {
-  will-change: transform;
+  contain: layout style;
 }

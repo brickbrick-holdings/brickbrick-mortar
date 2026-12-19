@@ -65,6 +65,7 @@ pub mod gpu {
         pipeline: ComputePipeline,
         layer: ComputePipeline,
         normal: ComputePipeline,
+        nv12: ComputePipeline,
         pub adapter: String,
     }
     impl Compositor {
@@ -109,7 +110,19 @@ pub mod gpu {
                 entry_point: "normal4",
                 compilation_options: Default::default(),
             });
+            let conversion = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Mortar NV12"),
+                source: ShaderSource::Wgsl(include_str!("nv12_out.wgsl").into()),
+            });
+            let nv12 = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &conversion,
+                entry_point: "pack_nv12",
+                compilation_options: Default::default(),
+            });
             Ok(Self {
+                nv12,
                 normal,
                 pool: Default::default(),
                 owner: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -188,6 +201,40 @@ pub mod gpu {
             inputs: &[(&SurfaceHandle, &[f32])],
             out: &mut Vec<u8>,
         ) -> Result<(), String> {
+            self.layers_mapped(bg, inputs, |pixels| {
+                out.clear();
+                out.extend_from_slice(pixels);
+            })
+        }
+
+        /// The whole RGBA frame is CPU-readable until the callback returns.
+        /// The callback holds the staging pool, so it must not re-enter this compositor.
+        pub fn layers_mapped<T>(
+            &self,
+            bg: Option<&[u8]>,
+            inputs: &[(&SurfaceHandle, &[f32])],
+            consume: impl FnOnce(&[u8]) -> T,
+        ) -> Result<T, String> {
+            self.read_frame(bg, inputs, false, consume)
+        }
+
+        /// Emit packed, limited-range NV12 from the last batch on the device.
+        /// Four columns and two rows form one aligned block in the output.
+        pub fn layers_nv12(
+            &self,
+            bg: Option<&[u8]>,
+            inputs: &[(&SurfaceHandle, &[f32])],
+        ) -> Result<Vec<u8>, String> {
+            self.read_frame(bg, inputs, true, <[u8]>::to_vec)
+        }
+
+        fn read_frame<T>(
+            &self,
+            bg: Option<&[u8]>,
+            inputs: &[(&SurfaceHandle, &[f32])],
+            nv12: bool,
+            consume: impl FnOnce(&[u8]) -> T,
+        ) -> Result<T, String> {
             if inputs.is_empty() || inputs.len() > 64 {
                 return Err("Expected one to 64 layers".into());
             }
@@ -211,6 +258,9 @@ pub mod gpu {
                 {
                     return Err("Inconsistent input dimensions".into());
                 }
+            }
+            if nv12 && (first[0] as u32 % 4 != 0 || first[1] as u32 % 2 != 0) {
+                return Err("NV12 packing requires 4 by 2 pixel blocks".into());
             }
             let bytes = first[0] as u64 * first[1] as u64 * 4;
             if bytes > 65535 * 1024 || bg.is_some_and(|b| b.len() as u64 != bytes) {
@@ -309,24 +359,47 @@ pub mod gpu {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group.bind, &[]);
-                pass.dispatch_workgroups((bytes as u32 / 4).div_ceil(256), 1, 1)
+                pass.dispatch_workgroups((bytes as u32 / 4).div_ceil(1024), 1, 1)
             }
-            let last = &pool.surfaces[pool.groups.len() % 2];
+            let last = pool.groups.len() % 2;
+            let (source, size) = if nv12 {
+                // The other ping-pong surface is free after the last composite.
+                let buffers = [
+                    &pool.surfaces[last],
+                    &pool.surfaces[1 - last],
+                    &pool.groups[0].params,
+                ];
+                let entries = std::array::from_fn::<_, 3, _>(|i| BindGroupEntry {
+                    binding: i as u32,
+                    resource: buffers[i].as_entire_binding(),
+                });
+                let bind = d.create_bind_group(&BindGroupDescriptor {
+                    label: Some("Pack MP4 frame"),
+                    layout: &self.nv12.get_bind_group_layout(0),
+                    entries: &entries,
+                });
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&self.nv12);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups((bytes as u32 / 32).div_ceil(256), 1, 1);
+                (1 - last, bytes * 3 / 8)
+            } else {
+                (last, bytes)
+            };
             let cpu = &pool.cpu;
-            encoder.copy_buffer_to_buffer(last, 0, cpu, 0, bytes);
+            encoder.copy_buffer_to_buffer(&pool.surfaces[source], 0, cpu, 0, size);
             self.queue.submit([encoder.finish()]);
             let (tx, rx) = std::sync::mpsc::channel();
-            cpu.slice(..).map_async(MapMode::Read, move |v| {
+            cpu.slice(..size).map_async(MapMode::Read, move |v| {
                 let _ = tx.send(v);
             });
             d.poll(Maintain::Wait);
             rx.recv()
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
-            out.clear();
-            out.extend_from_slice(&cpu.slice(..).get_mapped_range());
+            let result = consume(&cpu.slice(..size).get_mapped_range());
             cpu.unmap();
-            Ok(())
+            Ok(result)
         }
         pub fn compose(
             &self,
@@ -430,6 +503,11 @@ pub mod gpu {
             .iter()
             .zip(&readback)
             .all(|(x, y)| x.abs_diff(*y) <= 1));
+        gpu.layers_mapped(None, &[(&resident, &params[..]); 4], |frame| {
+            assert_eq!(frame, readback);
+        })
+        .unwrap();
+        assert!(gpu.layers_nv12(None, &[(&resident, &params)]).is_err());
         let storage = readback.as_ptr();
         gpu.update_surface(&mut resident, &[9, 43, 77, 255].repeat(256))
             .unwrap();

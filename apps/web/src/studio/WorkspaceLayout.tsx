@@ -79,7 +79,10 @@ export function WorkspaceButtons({
   settings: () => void;
   exportMovie: () => void;
 }) {
-  const s = useUI(),
+  const workspace = useUI((s) => s.workspace),
+    leftHidden = useUI((s) => s.leftHidden),
+    rightHidden = useUI((s) => s.rightHidden),
+    dualMode = useUI((s) => s.dual),
     [find, setFind] = useState(""),
     [open, setOpen] = useState(false);
   const ref = useRef<HTMLDialogElement>(null);
@@ -130,20 +133,23 @@ export function WorkspaceButtons({
   useEffect(() => {
     if (open) ref.current?.showModal();
   }, [open]);
+  const toggleLeft = () => update({ leftHidden: !leftHidden });
+  const toggleRight = () => update({ rightHidden: !rightHidden });
+  const toggleDual = () => update({ dual: !dualMode });
   const acts: [string, () => void][] = [
     ["Save", () => void documentAction("save").catch(error)],
     ["Save As .mortar", () => void documentAction("as").catch(error)],
     ["Open .mortar", () => void documentAction("open").catch(error)],
     ["Settings", settings],
     ["Export sequence", exportMovie],
-    ["Toggle media bin", () => update({ leftHidden: !s.leftHidden })],
+    ["Toggle media bin", toggleLeft],
     ["Show assistant", () => update({ dock: "Assistant", rightHidden: false })],
     ["Show inspector", () => update({ dock: "Inspector", rightHidden: false })],
     [
       "Reset workspace",
       () => {
-        localStorage.removeItem(key + s.workspace);
-        choose(s.workspace as Mode);
+        localStorage.removeItem(key + workspace);
+        choose(workspace as Mode);
       },
     ],
     ...(Object.keys(presets) as Mode[]).map(
@@ -165,7 +171,7 @@ export function WorkspaceButtons({
             key={m}
             aria-label={m + " workspace"}
             onClick={() => choose(m)}
-            aria-pressed={s.workspace === m}
+            aria-pressed={workspace === m}
           >
             {m}
           </button>
@@ -174,23 +180,23 @@ export function WorkspaceButtons({
       <div className="docks9">
         <button
           aria-label="Toggle media bin"
-          aria-pressed={!s.leftHidden}
-          onClick={acts[2][1]}
+          aria-pressed={!leftHidden}
+          onClick={toggleLeft}
         >
           <PanelLeft />
         </button>
         <button
           aria-label="Dual monitor"
           title="Show Source and Program together"
-          aria-pressed={s.dual}
-          onClick={() => update({ dual: !s.dual })}
+          aria-pressed={dualMode}
+          onClick={toggleDual}
         >
           <Columns2 />
         </button>
         <button
           aria-label="Toggle right dock"
-          aria-pressed={!s.rightHidden}
-          onClick={() => update({ rightHidden: !s.rightHidden })}
+          aria-pressed={!rightHidden}
+          onClick={toggleRight}
         >
           <PanelRight />
         </button>
@@ -305,8 +311,13 @@ export function Deck({
   bin: ReactNode;
   settings: () => void;
 }) {
-  const s = useUI(),
-    asset = useProject((x) => x.project.assets.find((a) => a.id === s.source)),
+  const workspace = useUI((s) => s.workspace),
+    leftHidden = useUI((s) => s.leftHidden),
+    rightHidden = useUI((s) => s.rightHidden),
+    dualMode = useUI((s) => s.dual),
+    dock = useUI((s) => s.dock),
+    source = useUI((s) => s.source),
+    asset = useProject((x) => x.project.assets.find((a) => a.id === source)),
     [win, W] = useState(innerWidth);
   useEffect(() => {
     const f = () => W(innerWidth);
@@ -314,14 +325,14 @@ export function Deck({
     return () => window.removeEventListener("resize", f);
   }, []);
   const left =
-      !s.leftHidden && !(!s.rightHidden && win < 940 && s.dock === "Inspector"),
-    right = !s.rightHidden && (!left || win >= 940),
-    both = win >= 1600 && s.dock === "Both";
-  const dual = s.dual && !!asset && win >= 1150;
+      !leftHidden && !(!rightHidden && win < 940 && dock === "Inspector"),
+    right = !rightHidden && (!left || win >= 940),
+    both = win >= 1600 && dock === "Both";
+  const dual = dualMode && !!asset && win >= 1150;
   return (
     <div
       className="upper3"
-      data-mode={s.workspace}
+      data-mode={workspace}
       style={{
         gridTemplateColumns:
           (left ? "min(var(--user-left,292px),30vw) 5px " : "") +
@@ -340,8 +351,8 @@ export function Deck({
           {asset && <Source key={asset.id} a={asset} />}{" "}
           {(!asset || dual) && <Monitor />}
         </div>
-        {s.workspace === "Color" && <Scopes />}
-        {s.workspace === "Audio" && <Mixer />}
+        {workspace === "Color" && <Scopes />}
+        {workspace === "Audio" && <Mixer />}
       </section>
       {right && <Splitter side="r" />}
       <section hidden={!right} className={"dock9" + (both ? " stacked9" : "")}>
@@ -353,8 +364,7 @@ export function Deck({
             <button
               key={v}
               aria-pressed={
-                v === s.dock ||
-                (!both && s.dock === "Both" && v === "Inspector")
+                v === dock || (!both && dock === "Both" && v === "Inspector")
               }
               onClick={() => update({ dock: v })}
             >
@@ -362,13 +372,10 @@ export function Deck({
             </button>
           ))}
         </nav>
-        <div
-          className="library-body properties9"
-          hidden={s.dock === "Assistant"}
-        >
-          <Inspector key={s.workspace} />
+        <div className="library-body properties9" hidden={dock === "Assistant"}>
+          <Inspector key={workspace} />
         </div>
-        <div className="agent9" hidden={s.dock !== "Assistant" && !both}>
+        <div className="agent9" hidden={dock !== "Assistant" && !both}>
           <Assistant settings={settings} />
         </div>
       </section>

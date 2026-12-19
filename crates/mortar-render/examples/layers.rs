@@ -19,15 +19,20 @@ fn main() -> Result<(), String> {
         let mut samples = vec![];
         for i in 0..13 {
             let now = std::time::Instant::now();
-            gpu.layers_into(None, &layers, &mut rgba)?;
+            gpu.layers_mapped(None, &layers, |frame| {
+                assert_eq!(frame.len(), pixels * 4);
+                for offset in [0, pixels / 2, pixels - 1] {
+                    let color = &frame[offset * 4..offset * 4 + 4];
+                    assert!(color[0] > 100 && color[1] > 50 && color[2] > 35 && color[3] == 255);
+                }
+            })?;
             if i >= 3 {
                 samples.push(now.elapsed().as_secs_f64() * 1000.)
             }
-            assert!(rgba[0] > 100);
         }
         samples.sort_by(f64::total_cmp);
         println!(
-            "{w}x{h} four layers, 10 warm frames, median {:.2} ms, max {:.2} ms",
+            "{w}x{h} four layers, mapped RGBA, 10 warm frames, median {:.2} ms, max {:.2} ms",
             (samples[4] + samples[5]) / 2.,
             samples[9]
         );
