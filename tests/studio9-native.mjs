@@ -256,12 +256,20 @@ export async function check({ page, invoke, root }) {
         idle.push(performance.now() - start);
       }
       const initial = document.querySelectorAll(".nle-clip").length;
-      await measure(-1090);
+      const jump = await measure(-1090);
       const zoomed = document.querySelectorAll(".nle-clip").length;
       const a = [];
       for (let i = 0; i < 20; i++) a.push(await measure(i % 2 ? -80 : 80));
+      const widestTile = Math.max(
+        ...Array.from(
+          document.querySelectorAll(".track-window"),
+          (tile) => tile.offsetWidth,
+        ),
+      );
+      const tileLimit = el.clientWidth + 528;
       const times = a.map((v) => v.elapsed).sort((a, b) => a - b);
       return {
+        jump,
         idleMaxMs: Math.max(...idle),
         maxHandlerMs: Math.max(...a.map((v) => v.handler)),
         slowFrames: a.flatMap((v, i) =>
@@ -269,6 +277,8 @@ export async function check({ page, invoke, root }) {
         ),
         initial,
         zoomed,
+        widestTile,
+        tileLimit,
         medianMs: times[10],
         maxMs: times.at(-1),
         maxDriftPx: Math.max(...a.map((v) => v.drift)),
@@ -300,6 +310,7 @@ export async function check({ page, invoke, root }) {
     assert.equal(finished - start, 0);
     assert.equal(perf.initial, 500);
     assert(perf.zoomed < 100);
+    assert(perf.widestTile > 0 && perf.widestTile <= perf.tileLimit);
     assert(
       perf.maxPlayheadErrorPx < 0.5,
       "Playhead moved off the current frame",

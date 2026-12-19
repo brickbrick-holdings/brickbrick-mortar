@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { openNest, closeNest } from "./session";
 import { Cursor, TimecodeReadout } from "./Readouts";
 import { useLayoutEffect as layoutEffect } from "react";
@@ -499,8 +500,12 @@ export function Timeline() {
           unscale();
           gestureStart.current ??= ppf;
           detailTimer.current = window.setTimeout(revealDetails, 240);
-          setZoom(exact / base);
-          refresh((k) => k + 1);
+          // Commit a new tile range in this event. The next wheel input
+          // must see the new extent and anchor even in a fast burst.
+          flushSync(() => {
+            setZoom(exact / base);
+            refresh((k) => k + 1);
+          });
         } else {
           live.current = {
             width: exact,
@@ -1065,6 +1070,7 @@ export function Timeline() {
                   role="button"
                   tabIndex={0}
                   data-clip-id={c.id}
+                  data-overview={!detail || undefined}
                   title={detail ? undefined : (c.text ?? c.name)}
                   aria-label={"Select clip " + (c.text ?? c.name)}
                   key={c.id}

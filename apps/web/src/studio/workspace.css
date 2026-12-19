@@ -480,3 +480,15 @@
 .track-window > :is(.nle-clip, .join-block) {
   pointer-events: auto;
 }
+
+/* Small cuts share edges. Avoid a rounded mask and an isolated opacity
+   group on each thumbnail while the user navigates at overview scale. */
+.nle-clip[data-overview] {
+  border-radius: 0;
+}
+.nle-clip[data-overview] .thumbstrip {
+  opacity: 1;
+}
+.nle-clip[data-overview] :is(.waveform, .thumbstrip) {
+  image-rendering: pixelated;
+}
