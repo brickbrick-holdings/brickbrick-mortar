@@ -642,7 +642,8 @@ export default function Studio() {
     };
   }, []);
   useEffect(() => {
-    let jog = false;
+    let jog = false,
+      transportPending = false;
     const handle = (e: KeyboardEvent) => {
       const shortcut = e.key.toLowerCase();
       if (
@@ -785,7 +786,7 @@ export default function Studio() {
           break;
         case " ":
           e.preventDefault();
-          toggle();
+          if (!e.repeat) transportPending = true;
           break;
         case "j":
         case "l": {
@@ -832,14 +833,24 @@ export default function Studio() {
     window.addEventListener("keydown", handle);
     const release = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() === "k") jog = false;
+      if (e.code === "Space" && transportPending) {
+        transportPending = false;
+        if (!e.altKey && !document.querySelector("dialog[open]")) toggle();
+      }
+    };
+    const cancelTransport = () => {
+      transportPending = false;
     };
     const reset = () => {
       jog = false;
+      cancelTransport();
     };
+    window.addEventListener("mortar-pan", cancelTransport);
     window.addEventListener("keyup", release);
     window.addEventListener("blur", reset);
     return () => {
       window.removeEventListener("keydown", handle);
+      window.removeEventListener("mortar-pan", cancelTransport);
       window.removeEventListener("keyup", release);
       window.removeEventListener("blur", reset);
     };

@@ -5,6 +5,8 @@ import { ipc, useUI } from "./session";
 
 const cache = new Map<string, { frame: number; image: ImageBitmap }>();
 let bytes = 0;
+// Only present cache coverage for the current resolution and compare view.
+let activeView = "";
 const limit = 128 * 1024 * 1024;
 const digests = new WeakMap<Clip, string>();
 function hash(c: Clip) {
@@ -77,14 +79,12 @@ export function presenter(
       current = p;
       const { compare, wipe, gradeBypass } = useUI.getState();
       const fraction = gradeBypass ? 1 : compare ? wipe / 100 : 0;
-      const k =
-          key(p, f) +
-          "@" +
-          surface.width +
-          "x" +
-          surface.height +
-          "/" +
-          fraction,
+      const view = "@" + surface.width + "x" + surface.height + "/" + fraction;
+      if (view !== activeView) {
+        activeView = view;
+        window.dispatchEvent(new Event("mortar-cache"));
+      }
+      const k = key(p, f) + view,
         cached = cache.get(k);
       if (cached) {
         cache.delete(k);
@@ -167,6 +167,7 @@ export function presenter(
           }
           if (
             current === p &&
+            view === activeView &&
             (useUI.getState().playing || useUI.getState().frame === f)
           ) {
             show(bitmap, k);
@@ -231,7 +232,7 @@ export function CacheLine({
       }
       ctx.fillStyle = "#56a87a";
       for (const [k, v] of cache)
-        if (key(p, v.frame) === k)
+        if (k.endsWith(activeView) && key(p, v.frame) + activeView === k)
           ctx.fillRect(v.frame * step, 0, Math.max(1, step + 0.4), 3);
     };
     const schedule = () => {

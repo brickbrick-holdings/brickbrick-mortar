@@ -2,17 +2,22 @@
 
 Mortar is a local-first video editor for Windows, macOS and Linux. It opens a native desktop window with a layered timeline, a program monitor and an assistant that proposes edits for review.
 
-The [0.9 development report](docs/verification-09.md) covers the source on main, including the new workspaces, encoder results and open release gates. The current stable download is 0.8.0.
+The [stable 0.9.0 report](docs/verification-09.md) covers release checks, performance and Windows update verification. The main branch develops 0.10.0. The editing instructions below describe that branch.
 
 ## Run Mortar
 
-Download [Mortar 0.8.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.8.0/Mortar-0.8.0-windows-x64.exe) and double-click the portable executable. The portable executable has no Windows Authenticode signature. Mortar authenticates future updates with a signed release manifest. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.8.0/SHA256SUMS.txt).
+Download [Mortar 0.9.0 for Windows x64](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.9.0/Mortar-0.9.0-windows-x64.exe) and double-click the portable executable. The portable executable has no Windows Authenticode signature. Mortar authenticates future updates with a signed release manifest. Compare its SHA-256 digest with the [release checksum](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.9.0/SHA256SUMS.txt).
 
 On Windows, Mortar uses the Microsoft Edge WebView2 Evergreen Runtime. On systems missing it, install the [Microsoft runtime](https://developer.microsoft.com/microsoft-edge/webview2/). A fresh profile opens a blank sequence. Media tools run locally. Select **Settings > Use legacy FFmpeg** and save to opt into the compatibility backend. On Windows that option can download a verified archive. Existing profiles retain their projects.
 
-Find [desktop downloads and checksums](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.8.0) for Windows x64 and ARM64, universal Mac and Linux x64 and ARM64. Mac builds are unsigned and not notarized. Mac uses AVFoundation. Linux uses WebKitGTK 4.1 and the installed GStreamer plugins. Playback support varies by system. Mac and Linux speech requires whisper-cli. The standalone Flatpak uses the GNOME 49 runtime.
+Find [desktop downloads and checksums](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.9.0) for Windows x64 and ARM64, universal Mac and Linux x64 and ARM64. Mac builds are unsigned and not notarized. Mac uses AVFoundation. Linux uses WebKitGTK 4.1 and the installed GStreamer plugins. Playback support varies by system. Mac and Linux speech requires whisper-cli. The standalone Flatpak uses the GNOME 49 runtime.
 
-## Editing in 0.8
+## Editing on main
+
+- In **Assistant > Director**, choose **Create Template from Example Video**. Drop footage onto a numbered slot to fit a new shot to that interval. Save the detected plan as a .mortar-template to use the rhythm in a different project. Motion, speed and transitions are estimates.
+- On an audio clip choose **Detect Beats**, then filter the timeline by percussion. Try "cut on kicks" or "flash on snares" and review the changes.
+- In **Clip > Color**, select a reference image or a clip frame. Matching runs locally. The optional **AI Refine Grade** mode sends the paired images to the configured vision service. Drag the A/B wipe to check the grade.
+- In **Program**, choose Transform, Crop or Mask to edit on the image. Drag a numeric row to scrub, hold Shift for finer control, click to enter a value or double-click to reset.
 
 Open **Assistant > Director**. Select video shots and add music with audible transients. Without a visual selection the recipe uses the first unlocked picture track. Select an audio clip to choose the rhythm source. Review the proposed cut times before applying. Split visuals detach from linked sound so the song keeps its timing.
 
@@ -23,7 +28,7 @@ Open **Assistant > Director**. Select video shots and add music with audible tra
 - Use **Clip > Video** to animate position, rotation, scale or opacity. Choose Continuous Bezier to drag handles. In **Color**, drag each wheel, adjust lightness or double-click to reset. Save the combined grade as a 17-point cube.
 - The thin ruler strip turns green for resident frames. Yellow shows uncached frames and red identifies likely expensive effects. Edits reuse matching frames while they remain in the 128 MiB memory cache.
 - **Check my edit** marks gaps, static shots, quiet passages, peaks and loose cuts. **Fix peaks** lowers hot sources. Estimates use waveform bins and timeline edits.
-- **Clip > Precision trim** offers roll, ripple, slip, slide and rate stretch. Q ripple-trims the head to the playhead. W ripple-trims the tail.
+- Choose B for roll, Y for slip, U for slide or R for rate stretch, then drag on the timeline. Q ripple-trims the head to the playhead. W ripple-trims the tail.
 - Drag the upper corners of a visual clip to fade. **Clip > Video** controls black and transparent fades, stroke and rounded backgrounds. **Clip > Audio > Voice master** creates a copy with EQ, compression, limiting and integrated loudness measurement.
 
 ## Edit a sequence
@@ -41,12 +46,15 @@ Open **Assistant > Director**. Select video shots and add music with audible tra
 | V / C | Select and move / razor at the pointer |
 | T / S | Add text at the playhead / split selected clip |
 | M | Mark selected clip, or the ruler with no clip selected |
-| Space, J / K / L | Play or pause, reverse / stop / forward |
+| Space, J / K / L | Play or pause, reverse / stop / forward. Repeat J or L up to 8x. Hold K and tap either key for one frame. |
+| I / O | Mark the playback and export range |
+| Shift+Z, Up / Down | Fit timeline, previous / next cut |
+| Shift+D, Space-drag | Bypass grade, pan the Program monitor |
 | Delete or Backspace | Delete the selected marker, transition or clip |
 | Ctrl+C / X / V / D | Copy, cut, paste at the playhead or duplicate |
 | Ctrl+L / Shift+E / Shift+Delete | Link or unlink, toggle enabled state or ripple-delete |
 | Ctrl+click or Shift+click | Add or remove clips from the selection |
-| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo |
 | Alt+wheel / Ctrl+wheel | Pointer-anchored zoom / horizontal pan |
 | Wheel / Shift+wheel | Scroll tracks / change track height |
 
@@ -62,7 +70,7 @@ Click a marker pin to edit its label or color. Keyboard editing shortcuts yield 
 
 Managed mode opens Google sign-in in the system browser. Text and timeline requests use DeepSeek. Frame inspection uses Gemini Flash, and Gemini Pro reasoning is available in Settings. These operations share the account's monthly allowance. Windows DPAPI protects the desktop session.
 
-Click the microphone or hold V outside a text field to dictate at the current playhead. Select a timeline clip and generate captions to create word-timed captions. Review suggested filler and pause edits before applying them. On first use Mortar downloads the selected English model. Windows also downloads a verified whisper.cpp CPU runtime. Settings defaults to tiny.en (78 MB) and offers base.en (148 MB). After setup, both dictation and captions run offline and use zero managed credits. In BYOK mode you can explicitly select paid OpenAI Whisper or Deepgram transcription.
+Click the microphone or hold Alt+Space outside a text field on main (hold V on 0.9.0) to dictate at the current playhead. Select a timeline clip and generate captions to create word-timed captions. Review suggested filler and pause edits before applying them. On first use Mortar downloads the selected English model. Windows also downloads a verified whisper.cpp CPU runtime. Settings defaults to tiny.en (78 MB) and offers base.en (148 MB). After setup, both dictation and captions run offline and use zero managed credits. In BYOK mode you can explicitly select paid OpenAI Whisper or Deepgram transcription.
 
 ## Build and verify
 
@@ -75,7 +83,7 @@ pnpm test
 pnpm test:e2e
 ```
 
-`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.8.0/`. Run `node tests/startup-close.mjs` for native shutdown with a stalled download and a running FFmpeg child. Run `node scripts/smoke-desktop.mjs --studio6` for font, proxy, adjustment, transition and fade checks. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --rhythm` to verify local beat detection, dialogue ducking, assistant review and on-beat preview frames. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
+`pnpm start` builds and opens the desktop editor. The release directory is `release/v0.10.0/`. Run `node tests/startup-close.mjs` for native shutdown with a stalled download and a running FFmpeg child. Run `node scripts/smoke-desktop.mjs --studio6` for font, proxy, adjustment, transition and fade checks. Desktop E2E launches that exact EXE with an isolated library and WebView profile. It decodes synthetic renders to check transition pixels, overlay order and the audio envelope. With pinned tools in `.tools/`, E2E can reuse them. Run `node scripts/smoke-desktop.mjs --cold` to exercise the first-launch media-tool download. Run `node scripts/smoke-desktop.mjs --rhythm` to verify local beat detection, dialogue ducking, assistant review and on-beat preview frames. Run `node scripts/smoke-desktop.mjs --speech` to verify both English models, microphone dictation, word-level captions and pause cleanup. To repeat with networking disabled, set `MORTAR_QA_SPEECH_CACHE` to the `tools/speech` directory from the first test workspace and run the same command.
 
 See [architecture](ARCHITECTURE.md), [contributing](CONTRIBUTING.md) and [third-party notices](THIRD_PARTY.md). Mortar is MIT licensed.
 

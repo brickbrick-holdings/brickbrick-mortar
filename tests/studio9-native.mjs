@@ -57,6 +57,42 @@ export async function check({ page, invoke, root }) {
           document.querySelector("#root").scrollHeight - innerHeight,
         ],
       }));
+      const colors = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        const luminance = (key) => {
+          const rgb = style.getPropertyValue(key).trim().slice(1).match(/../g);
+          return rgb.reduce((v, c, i) => {
+            const n = parseInt(c, 16) / 255;
+            return (
+              v +
+              [0.2126, 0.7152, 0.0722][i] *
+                (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)
+            );
+          }, 0);
+        };
+        return ["--ink", "--muted", "--sel"].flatMap((fg) =>
+          ["--bg", "--panel", "--well"].map((bg) => {
+            const a = luminance(fg),
+              b = luminance(bg);
+            return [fg, bg, (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)];
+          }),
+        );
+      });
+      for (const [fg, bg, ratio] of colors)
+        assert.ok(
+          ratio >= 4.5,
+          info.theme + " " + fg + " on " + bg + " " + ratio,
+        );
+      assert.deepEqual(
+        await page.evaluate(() =>
+          [
+            document.documentElement,
+            document.body,
+            document.querySelector("#root"),
+          ].map((e) => e.scrollWidth - innerWidth),
+        ),
+        [0, 0, 0],
+      );
       assert.equal(info.width, width);
       assert.deepEqual(info.overflow, [0, 0, 0]);
       await page.mouse.wheel(0, 500);

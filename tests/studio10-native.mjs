@@ -126,6 +126,47 @@ export async function check({ root, invoke, page }) {
   await page.reload();
   const media = page.locator(".asset3").first();
   await media.waitFor();
+  await media.click();
+  await wait(950);
+  const original = await state();
+  for (const [recipe, prompt, kind] of [
+    ["sync", "cut on kicks", "kick"],
+    ["flash", "flash on snares", "snare"],
+  ]) {
+    const result = await invoke("director", {
+      project: original,
+      ids: [],
+      recipe,
+      strength: 0.65,
+      stride: 1,
+      half: false,
+      prompt,
+    });
+    const song = result.project.tracks.find(
+      (t) => t.kind === "audio" && t.clips.length,
+    ).clips[0];
+    const expected = song.beatMarks
+      .filter((m) => m.kind === kind && m.frame >= 3 && m.frame <= 117)
+      .map((m) => m.frame);
+    const cuts = result.project.tracks
+      .find((t) => t.kind === "visual" && t.clips.length)
+      .clips.slice(1)
+      .map((c) => c.start);
+    assert.ok(expected.length);
+    assert.deepEqual(cuts, expected);
+    if (recipe === "flash")
+      assert.equal(
+        result.project.transitions.filter((t) => t.kind === "flash").length,
+        expected.length,
+      );
+  }
+  console.log(
+    "PASS Director cuts on kicks and adds flashes on snares from a measured audio clip",
+  );
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Control+z");
+  await wait(680);
+  assert.equal((await state()).tracks.flatMap((t) => t.clips).length, 0);
   await page
     .getByText("Director · Shot tools and recipes", { exact: true })
     .click();
@@ -250,4 +291,21 @@ export async function check({ root, invoke, page }) {
   await expect(page.getByLabel("Comparison wipe")).toBeVisible();
   await page.screenshot({ path: join(root, "matched.png") });
   console.log("PASS live desktop reference grade and compare controls", root);
+  await btn("A/B").click();
+  await page.getByLabel("Viewport zoom").selectOption("200");
+  await page.evaluate(() => document.activeElement?.blur());
+  const bounds = await monitor.boundingBox(),
+    view = await page.locator(".viewport").boundingBox();
+  const x = view.x + view.width / 2,
+    y = view.y + view.height / 2;
+  await page.mouse.move(x, y);
+  await page.keyboard.down("Space");
+  await page.mouse.down();
+  await page.mouse.move(x + 32, y + 14, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up("Space");
+  await wait(160);
+  await expect(btn("Play")).toBeVisible();
+  assert.ok(Math.abs((await monitor.boundingBox()).x - bounds.x - 32) < 1);
+  console.log("PASS Space-drag pans without toggling playback");
 }

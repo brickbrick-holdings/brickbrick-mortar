@@ -532,7 +532,14 @@ export function Monitor() {
             ctx.scale(zoom, zoom);
             ctx.translate(-w / 2, -h / 2);
           }
+          const rawFilter = ctx.filter;
+          const split = st.gradeBypass
+            ? w
+            : st.compare
+              ? Math.round((w * st.wipe) / 100)
+              : 0;
           if (
+            split < w &&
             drawable &&
             (c.exposure ||
               c.contrast !== 1 ||
@@ -558,7 +565,25 @@ export function Monitor() {
             ww = iw * scale;
             hh =
               ih * scale * curveValue(c.curves?.stretchY || [], s.local, 1)[0];
-            if (c.look && c.intensity !== 0) {
+            if (split > 0 && split < w) {
+              // Keep the wipe fixed in screen space while the clip rotates or zooms.
+              const transform = ctx.getTransform();
+              ctx.save();
+              ctx.resetTransform();
+              ctx.beginPath();
+              ctx.rect(0, 0, split, h);
+              ctx.clip();
+              ctx.setTransform(transform);
+              ctx.filter = rawFilter;
+              ctx.drawImage(drawable, x - ww / 2, y - hh / 2, ww, hh);
+              ctx.restore();
+              ctx.resetTransform();
+              ctx.beginPath();
+              ctx.rect(split, 0, w - split, h);
+              ctx.clip();
+              ctx.setTransform(transform);
+            }
+            if (split < w && c.look && c.intensity !== 0) {
               const gw = Math.max(
                   1,
                   Math.round(iw * Math.min(1, w / iw, h / ih)),
@@ -802,6 +827,7 @@ export function Monitor() {
         className="viewport"
         onPointerDownCapture={(e) => {
           if (!space.current) return;
+          window.dispatchEvent(new Event("mortar-pan"));
           e.stopPropagation();
           e.currentTarget.setPointerCapture(e.pointerId);
           panOrigin.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };

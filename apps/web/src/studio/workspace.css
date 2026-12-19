@@ -399,7 +399,14 @@
   outline-offset: -1px;
 }
 .nle-clip.sound .nle-name {
-  top: 1px;
+  position: absolute;
+  bottom: 1px;
+  left: 0;
+  z-index: 1;
+  background: #16211fd9;
+}
+.nle-clip.sound:has(.rubber:hover, .drag-tip, .gain-key:hover) .nle-name {
+  visibility: hidden;
 }
 .nle-clip .fade-handle {
   width: 9px;
