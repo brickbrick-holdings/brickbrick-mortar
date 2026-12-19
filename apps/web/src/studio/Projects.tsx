@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { blank, migrate, uid, type Project } from "./model";
-import { edit, flush, ipc, switchProject, useProject } from "./session";
+import {
+  documentAction,
+  edit,
+  flush,
+  ipc,
+  switchProject,
+  useProject,
+} from "./session";
 import { clone, conform, dimensions } from "./edits";
 export const rateList = (
   <datalist id="mortar-frame-rates">
@@ -51,6 +58,7 @@ export function Projects({ close }: { close: () => void }) {
     [d.width, d.height] = dimensions(d);
   }
   async function files(cmd: string, save: boolean) {
+    if (cmd === "project_file") return documentAction(save ? "as" : "open");
     const raw = await ipc<Project | null>(cmd, { save: save ? p : null });
     if (raw) await switchProject(migrate(raw));
   }

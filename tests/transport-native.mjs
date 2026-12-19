@@ -1,0 +1,302 @@
+import { strict as assert } from "node:assert";
+import { join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { expect } from "@playwright/test";
+export async function check({ root, page, invoke }) {
+  const delay = (ms) => page.waitForTimeout(ms);
+  assert.equal(await invoke("legacy_media"), false);
+  const path = join(root, "shots.mp4");
+  execFileSync(
+    resolve(".tools/ffmpeg.exe"),
+    [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=black:s=640x360:r=30:d=4,drawbox=color=white:t=fill:enable='between(t,1,1.99)+gte(t,3)'",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=duration=4:sample_rate=48000",
+      "-ac",
+      "2",
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      path,
+    ],
+    { windowsHide: true },
+  );
+  const asset = await invoke("import_media", { path });
+  const { project, revision } = await invoke("load_project");
+  project.assets = [asset];
+  await invoke("save_project", { project, revision });
+  await page.reload();
+  await page.locator(".asset3").first().click();
+  await delay(1400);
+  await page.evaluate(() => {
+    const fn = AudioParam.prototype.linearRampToValueAtTime;
+    window.ramps = [];
+    window.audit = [];
+    const set = AudioParam.prototype.setValueAtTime;
+    const create = AudioContext.prototype.createGain;
+    const pause = HTMLMediaElement.prototype.pause;
+    const play = HTMLMediaElement.prototype.play;
+    const nodes = new WeakMap();
+    // Measure the editor's own fixture at the master bus, before the OS mixer.
+    // The tap outputs silence and never opens a microphone or stores audio.
+    const connect = AudioNode.prototype.connect;
+    const stats = (window.fixtureSignal = {
+      worklet: false,
+      peak: 0,
+      step: 0,
+      segments: 0,
+      jumps: [],
+    });
+    AudioNode.prototype.connect = function (target, ...options) {
+      const result = connect.call(this, target, ...options);
+      if (this instanceof AudioWorkletNode) stats.worklet = true;
+      if (target === this.context.destination && this instanceof GainNode) {
+        const tap = this.context.createScriptProcessor(4096, 1, 1);
+        let last = 0,
+          quiet = 4800;
+        tap.onaudioprocess = (event) => {
+          let i = 0;
+          for (const sample of event.inputBuffer.getChannelData(0)) {
+            i++;
+            const value = Math.abs(sample);
+            if (Math.abs(sample - last) > 0.02 && stats.jumps.length < 8) {
+              stats.jumps.push([
+                last.toFixed(4),
+                sample.toFixed(4),
+                stats.segments,
+                quiet,
+                i,
+              ]);
+            }
+            stats.peak = Math.max(stats.peak, value);
+            stats.step = Math.max(stats.step, Math.abs(sample - last));
+            if (value > 0.002) {
+              if (quiet > this.context.sampleRate * 0.03) stats.segments++;
+              quiet = 0;
+            } else quiet++;
+            last = sample;
+          }
+        };
+        connect.call(this, tap);
+        connect.call(tap, target);
+      }
+      return result;
+    };
+    AudioContext.prototype.createGain = function () {
+      const node = create.call(this);
+      nodes.set(node.gain, this);
+      return node;
+    };
+    AudioParam.prototype.setValueAtTime = function (v, t) {
+      if (v === 0.0001) window.audit.push({ action: "start", at: t });
+      return set.call(this, v, t);
+    };
+    AudioParam.prototype.linearRampToValueAtTime = function (v, t) {
+      window.ramps.push(v);
+      const context = nodes.get(this);
+      if (context)
+        window.audit.push({
+          action: "ramp",
+          v,
+          at: t - context.currentTime,
+          time: performance.now(),
+        });
+      return fn.call(this, v, t);
+    };
+    HTMLMediaElement.prototype.pause = function () {
+      window.audit.push({ action: "pause", time: performance.now() });
+      return pause.call(this);
+    };
+    HTMLMediaElement.prototype.play = function () {
+      window.audit.push({ action: "play", time: performance.now() });
+      return play.call(this);
+    };
+  });
+  for (let i = 0; i < 3; i++) {
+    await page.getByLabel("Play", { exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.ramps.some((v) => v > 0)))
+      .toBe(true);
+    await delay(180);
+    await page.evaluate(() => {
+      window.ramps = [];
+    });
+    await page.getByLabel("Pause", { exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.ramps.at(-1)))
+      .toBe(0.0001);
+    await page.evaluate(() => {
+      window.ramps = [];
+    });
+    await delay(100);
+  }
+  await delay(220);
+  const signal = await page.evaluate(() => window.fixtureSignal);
+  console.log("Master sine measurement", JSON.stringify(signal));
+  assert(signal.worklet, "Transport worklet was not active");
+  assert.equal(signal.segments, 3);
+  assert(
+    signal.peak > 0.03 && signal.step < 0.02,
+    "Discontinuity on 440 Hz playback",
+  );
+  const events = await page.evaluate(() => window.audit);
+  const releases = events.filter((e) => e.action === "ramp" && e.v === 0.0001);
+  assert(releases.length >= 3);
+  for (const e of releases) {
+    assert(Math.abs(e.at - 0.008) < 0.003);
+    const paused = events.find((x) => x.action === "pause" && x.time > e.time);
+    assert(
+      paused && paused.time - e.time >= 8,
+      "media paused before the fade completed",
+    );
+  }
+  assert(events.filter((e) => e.action === "start").length >= 3);
+  assert(
+    events.filter(
+      (e) =>
+        e.action === "ramp" && e.v > 0.0001 && Math.abs(e.at - 0.008) < 0.003,
+    ).length >= 3,
+  );
+  console.log("PASS gain release and restart x3 on native timeline");
+  const clip = page.locator(".nle-clip.picture").first();
+  const trim = clip.locator(".trim-edge.out").first();
+  const width = async () => Math.round((await clip.boundingBox()).width);
+  const orig = await width();
+  const drag = async (dx) => {
+    const { x, y, width: w, height: h } = await trim.boundingBox();
+    await page.mouse.move(x + w / 2, y + h / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + w / 2 + dx, y + h / 2, { steps: 15 });
+    await delay(160);
+    const during = await width();
+    await page.mouse.up();
+    await delay(900);
+    const p = (await invoke("load_project")).project;
+    const spans = p.tracks.flatMap((t) => t.clips.map((c) => c.duration));
+    console.log(
+      "drag",
+      dx,
+      "width",
+      orig,
+      during,
+      await width(),
+      "linked durations",
+      spans,
+    );
+    assert(
+      during <= orig + 1 &&
+        (await width()) <= orig + 1 &&
+        spans.length === 2 &&
+        spans[0] === spans[1] &&
+        spans[0] <= 120,
+    );
+    return spans[0];
+  };
+  assert.equal(await drag(145), 120);
+  assert((await drag(-Math.round(orig / 3))) < 120);
+  assert.equal(await drag(Math.round(orig / 2)), 120);
+  console.log("PASS real trim, drag preview and linked-source cap");
+
+  const port = page.locator(".nle-scroll");
+  const header = page.locator(".ruler3 .track-head");
+  const box = await port.boundingBox();
+  const fixed = await header.boundingBox();
+  const edge = fixed.x + fixed.width;
+  const y = fixed.y + fixed.height / 2;
+  const label = await page.locator(".new-visual").boundingBox();
+  const scrub = async () => {
+    await page.mouse.move(edge + 120, y);
+    await page.mouse.down();
+    await page.mouse.move(edge + 220, label.y + label.height / 2, { steps: 6 });
+    await page.mouse.move(edge - 68, label.y + label.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await delay(200);
+    assert.equal(
+      await page.evaluate(() => window.getSelection().toString()),
+      "",
+    );
+  };
+  await scrub();
+  await page.mouse.move(edge + 75, label.y + label.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge + 235, label.y + label.height / 2, { steps: 6 });
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), "");
+  const scrollX = () => port.evaluate((el) => el.scrollLeft);
+  const pan = async (amount) => {
+    await page.mouse.move(edge + 330, y);
+    await page.mouse.wheel(0, amount);
+    await delay(320);
+  };
+  await pan(140);
+  assert((await scrollX()) > 0);
+  assert(Math.abs((await header.boundingBox()).x - fixed.x) < 1);
+  assert((await page.locator(".new-visual > span").boundingBox()).x >= edge);
+  const blocked = await page.evaluate(
+    ({ x, top, bot }) => {
+      const layers = [];
+      for (let y = top; y < bot; y += 3) {
+        const el = document.elementFromPoint(x, y);
+        if (el?.closest(".nle-lane,.new-visual,.ticks,.nle-clip"))
+          layers.push(el.className);
+      }
+      return layers;
+    },
+    { x: edge - 42, top: box.y + 2, bot: box.y + box.height - 20 },
+  );
+  assert.deepEqual(blocked, []);
+  await scrub();
+  assert((await page.locator(".playhead3").boundingBox()).x >= edge - 3);
+  console.log(
+    "PASS no ruler or drop label text selection, fixed gutter, bounded playhead",
+  );
+  await pan(Math.round(box.width * 1.6));
+  const parkedAt = await scrollX();
+  assert(parkedAt > box.width);
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  const unchanged = (await invoke("load_project")).project;
+  assert.equal(
+    Math.max(
+      ...unchanged.tracks.flatMap((t) =>
+        t.clips.map((c) => c.start + c.duration),
+      ),
+    ),
+    120,
+  );
+  const lane = page.locator(".nle-lane").first();
+  const ppf = Number(await lane.getAttribute("data-ppf"));
+  const row = await lane.boundingBox();
+  const assetTile = await page.locator(".asset3").first().boundingBox();
+  const target = edge + 250;
+  await page.mouse.move(assetTile.x + 24, assetTile.y + 22);
+  await page.mouse.down();
+  await page.mouse.move(target, row.y + row.height / 2, { steps: 16 });
+  await page.mouse.up();
+  const starts = async () =>
+    (await invoke("load_project")).project.tracks.flatMap((t) =>
+      t.clips.filter((c) => c.start > 120).map((c) => c.start),
+    );
+  await expect.poll(async () => (await starts()).length).toBe(2);
+  const [image, sound] = await starts();
+  assert.equal(image, sound);
+  assert(Math.abs(image - Math.round((parkedAt + 250) / ppf)) <= 1);
+  const placed = await page.locator(".nle-clip.picture").first().boundingBox();
+  assert(
+    Math.abs(placed.x - target) < 5,
+    "New clip moved after extending the sequence",
+  );
+  console.log(
+    "PASS ordinary wheel beyond the cut and linked drop at frame",
+    image,
+  );
+}

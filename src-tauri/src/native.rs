@@ -4,8 +4,8 @@ use crate::{
     model::{Clip, Project},
 };
 use image::RgbaImage;
-use mortar_engine::curves::{value, Clock};
-use mortar_render::gpu::Compositor;
+use mortar_engine::curves::value;
+use mortar_render::gpu::{Compositor, SurfaceHandle};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -26,56 +26,7 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 pub fn cancel_export() {
     STOP.store(true, Ordering::Release)
 }
-struct Timing<'a> {
-    frame: f64,
-    effect: &'a str,
-    mix: f64,
-    incoming: bool,
-}
-fn timing<'a>(p: &'a Project, c: &Clip, f: f64) -> Option<Timing<'a>> {
-    if c.disabled {
-        return None;
-    }
-    let local = f - c.start as f64;
-    let end = c.duration as f64;
-    for t in &p.transitions {
-        let incoming = t.right == c.id;
-        if !incoming && t.left != c.id {
-            continue;
-        }
-        let d = t.duration as f64;
-        let half = (d * 0.5).floor();
-        let mix = (local + half - if incoming { 0. } else { end }) / d;
-        if (0.0..1.0).contains(&mix) {
-            return Some(Timing {
-                frame: if incoming {
-                    mix * (d - half)
-                } else {
-                    end - half + mix * half
-                },
-                effect: &t.kind,
-                mix,
-                incoming,
-            });
-        }
-    }
-    (0.0..end).contains(&local).then_some(Timing {
-        frame: local,
-        effect: "",
-        mix: 1.,
-        incoming: false,
-    })
-}
-fn fade(c: &Clip, t: f64) -> f64 {
-    let edge = |n: i64, t: f64| {
-        if n == 0 {
-            1.
-        } else {
-            (t / n as f64).clamp(0., 1.)
-        }
-    };
-    edge(c.fade_in, t) * edge(c.fade_out, c.duration as f64 - t)
-}
+use mortar_context::audio::{fade, timing, Bus, Timing};
 fn pose(c: &Clip, t: f64) -> [f64; 4] {
     let mut v = [c.x, c.y, c.scale, 0.];
     if !c.motion.is_empty() {
@@ -176,41 +127,16 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
     }
     p
 }
-struct Audio {
-    base: i64,
-    pcm: Vec<f32>,
-}
 #[derive(Default)]
 struct Scene {
-    channels: HashMap<String, mortar_engine::mixer::Strip>,
-    master: mortar_engine::mixer::Strip,
+    resident: HashMap<String, (String, SurfaceHandle, usize)>,
+    cpu_only: bool,
+    bus: Bus,
     readers: HashMap<String, mortar_codecs::Reader>,
     titles: HashMap<String, RgbaImage>,
     grades: HashMap<String, Vec<f32>>,
-    clocks: HashMap<String, Clock>,
-    audio: HashMap<String, Audio>,
 }
 impl Scene {
-    fn source(&mut self, c: &Clip, t: f64, fps: f64) -> f64 {
-        let samples = if c.curves.contains_key("speed") {
-            let key = format!(
-                "{}:{}:{}:{:?}",
-                c.id, c.duration, c.speed, c.curves["speed"]
-            );
-            self.clocks
-                .entry(key)
-                .or_insert_with(|| Clock::new(c))
-                .source(t)
-        } else {
-            t * c.speed
-        };
-        c.source_in
-            + (if c.reverse {
-                ((c.duration as f64 - 1.) * c.speed - samples).max(0.)
-            } else {
-                samples
-            }) / fps
-    }
     fn image(
         &mut self,
         st: &Studio,
@@ -220,27 +146,51 @@ impl Scene {
         h: u32,
         captions: bool,
     ) -> R<Vec<u8>> {
-        let mut pending: Vec<(Vec<u8>, Vec<f32>)> = vec![];
-        let flatten = |mut bg: Vec<u8>, items: &mut Vec<(Vec<u8>, Vec<f32>)>| -> R<Vec<u8>> {
+        let device = if self.cpu_only { None } else { gpu().ok() };
+        let result = self.composite(st, p, frame, w, h, captions, device);
+        if result.is_err() && device.is_some() {
+            self.resident.clear();
+            self.cpu_only = true;
+            let retry = self.composite(st, p, frame, w, h, captions, None);
+            if retry.is_err() {
+                self.cpu_only = false
+            }
+            return retry;
+        }
+        result
+    }
+    fn composite(
+        &mut self,
+        st: &Studio,
+        p: &Project,
+        frame: i64,
+        w: u32,
+        h: u32,
+        captions: bool,
+        device: Option<&Compositor>,
+    ) -> R<Vec<u8>> {
+        let mut pending: Vec<(SurfaceHandle, Vec<f32>)> = vec![];
+        let black = || [0, 0, 0, 255u8].repeat(w as usize * h as usize);
+        let flatten = |bg: Vec<u8>, items: &mut Vec<(SurfaceHandle, Vec<f32>)>| -> R<Vec<u8>> {
             if items.is_empty() {
-                return Ok(bg);
+                return Ok(if bg.is_empty() { black() } else { bg });
             }
             let layers = items
                 .iter()
-                .map(|(img, params)| (img.as_slice(), params.as_slice()))
+                .map(|(img, params)| (img, params.as_slice()))
                 .collect::<Vec<_>>();
-            match gpu().and_then(|g| g.layers(&bg, &layers)) {
-                Ok(v) => bg = v,
-                Err(_) => {
-                    for (img, params) in layers {
-                        bg = mortar_render::reference::layer(&bg, img, params)?
-                    }
-                }
-            }
+            let pixels = device
+                .ok_or("GPU unavailable")?
+                .compose_surfaces((!bg.is_empty()).then_some(bg.as_slice()), &layers)?;
             items.clear();
-            Ok(bg)
+            Ok(pixels)
         };
-        let mut canvas = [0, 0, 0, 255u8].repeat(w as usize * h as usize);
+        let mut canvas = Vec::new();
+        if self.resident.len() > 24
+            || self.resident.values().map(|v| v.2).sum::<usize>() > 256 << 20
+        {
+            self.resident.clear()
+        }
         if self.readers.len() > 12 {
             self.readers.clear()
         }
@@ -249,9 +199,6 @@ impl Scene {
         }
         if self.grades.len() > 128 {
             self.grades.clear()
-        }
-        if self.clocks.len() > 64 {
-            self.clocks.clear()
         }
         for track in p.tracks.iter().filter(|v| v.kind == "visual" && !v.muted) {
             let mut active: Vec<_> = track
@@ -264,9 +211,10 @@ impl Scene {
                 if c.caption && !captions {
                     continue;
                 }
-                let at = self.source(c, t.frame, p.fps);
+                let at = self.bus.source(c, t.frame, p.fps);
                 let surface;
                 let mut yuv = false;
+                let mut identity = String::new();
                 let img = if let Some(id) = &c.asset_id {
                     if !self.readers.contains_key(id) {
                         self.readers
@@ -274,6 +222,8 @@ impl Scene {
                     }
                     let reader = self.readers.get_mut(id).unwrap();
                     yuv = reader.is_yuv();
+                    let still = p.assets.iter().any(|a| a.id == *id && a.kind == "image");
+                    identity = format!("asset:{id}:{}", if still { 0 } else { at.to_bits() });
                     reader.at(at)?
                 } else if let Some(s) = &c.text {
                     let key = format!(
@@ -295,6 +245,7 @@ impl Scene {
                             )?,
                         );
                     }
+                    identity = format!("text:{key}");
                     &self.titles[&key]
                 } else if let Some(group) = c.compound.as_ref() {
                     let child = Project {
@@ -342,110 +293,38 @@ impl Scene {
                 };
                 let mut params = params(c, &t, w, h, img.width(), img.height(), grade);
                 params[14] = if yuv { 1. } else { 0. };
-                pending.push((img.as_raw().clone(), params));
-                if pending.len() >= 8
-                    || pending.iter().map(|i| i.0.len()).sum::<usize>() >= 128 << 20
-                {
-                    canvas = flatten(canvas, &mut pending)?
+                if let Some(g) = device {
+                    let bytes = img.as_raw();
+                    let handle = if identity.is_empty() {
+                        g.upload_surface(bytes)?
+                    } else {
+                        if let Some((old, handle, size)) = self.resident.get_mut(&c.id) {
+                            if *old != identity {
+                                g.update_surface(handle, bytes)?;
+                                *old = identity;
+                                *size = bytes.len();
+                            }
+                            handle.clone()
+                        } else {
+                            let handle = g.upload_surface(bytes)?;
+                            self.resident
+                                .insert(c.id.clone(), (identity, handle.clone(), bytes.len()));
+                            handle
+                        }
+                    };
+                    pending.push((handle, params));
+                    if pending.len() == 8 {
+                        canvas = flatten(canvas, &mut pending)?
+                    }
+                } else {
+                    if canvas.is_empty() {
+                        canvas = black()
+                    }
+                    canvas = mortar_render::reference::layer(&canvas, img.as_raw(), &params)?;
                 }
             }
         }
         flatten(canvas, &mut pending)
-    }
-    fn mix(&mut self, st: &Studio, p: &Project, f: i64) -> R<Vec<f32>> {
-        let sample = |k: i64| (k as f64 * 48000. / p.fps).round() as i64;
-        let (start, end) = (sample(f), sample(f + 1));
-        let mut total = vec![0.; (end - start) as usize * 2];
-        let mut mix = vec![0.; total.len()];
-        let solo = p.tracks.iter().any(|t| t.kind == "audio" && t.solo);
-        for track in p
-            .tracks
-            .iter()
-            .filter(|t| t.kind == "audio" && !t.muted && (!solo || t.solo))
-        {
-            mix.fill(0.);
-            for c in &track.clips {
-                let Some(id) = &c.asset_id else { continue };
-                let Some(t) = timing(p, c, f as f64) else {
-                    continue;
-                };
-                let tail = timing(p, c, (f + 1) as f64).map_or(c.duration as f64, |v| v.frame);
-                let a = self.source(c, t.frame, p.fps) * 48000.;
-                let b = self.source(c, tail, p.fps) * 48000.;
-                let key = &c.id;
-                if !self.audio.get(key).is_some_and(|v| {
-                    v.base <= a.min(b) as i64 && a.max(b) < (v.base + v.pcm.len() as i64 / 2) as f64
-                }) {
-                    let base = (a.min(b) as i64 - if c.reverse { 192000 } else { 2 }).max(0);
-                    let file = st.source(id)?;
-                    let mut pcm = mortar_codecs::pcm(&file, base as f64 / 48000., 5.)?;
-                    pcm.resize(480000, 0.);
-                    self.audio.insert(key.clone(), Audio { base, pcm });
-                }
-                let data = &self.audio[key];
-                for (j, pair) in mix.chunks_exact_mut(2).enumerate() {
-                    let u = j as f64 / (end - start) as f64;
-                    let local = t.frame + (tail - t.frame) * u;
-                    let pos = (a + (b - a) * u - data.base as f64).max(0.);
-                    let i = pos as usize * 2;
-                    let sample = |k: usize| {
-                        let x = data.pcm.get(i + k).copied().unwrap_or(0.);
-                        x + (data.pcm.get(i + k + 2).copied().unwrap_or(x) - x) * pos.fract() as f32
-                    };
-                    let (mut l, mut r) = (sample(0), sample(1));
-                    match c.fill.as_str() {
-                        "mono" => {
-                            l = (l + r) / 2.;
-                            r = l
-                        }
-                        "leftFromRight" => l = r,
-                        "rightFromLeft" => r = l,
-                        _ => {}
-                    }
-                    let k = c.keys.partition_point(|key| key.frame as f64 <= local);
-                    let db = if c.keys.is_empty() {
-                        0.
-                    } else {
-                        let x = &c.keys[k.saturating_sub(1)];
-                        let y = &c.keys[k.min(c.keys.len() - 1)];
-                        x.db + (y.db - x.db)
-                            * ((local - x.frame as f64) / (y.frame - x.frame).max(1) as f64)
-                                .clamp(0., 1.)
-                    };
-                    let fade = fade(c, local);
-                    let level = match c.fade_curve.as_deref() {
-                        Some("exponential") => fade * fade,
-                        Some("logarithmic") => fade.sqrt(),
-                        _ => fade,
-                    };
-                    let q = if t.incoming { t.mix } else { 1. - t.mix };
-                    let trans = match t.effect {
-                        "" => 1.,
-                        "power" => (q * std::f64::consts::FRAC_PI_2).sin(),
-                        "exponential" => q * q,
-                        _ => q,
-                    };
-                    let gain = (10f64.powf((c.gain_db + db) / 20.) * level * trans) as f32;
-                    pair[0] += l * gain * (1. - c.pan.max(0.)) as f32;
-                    pair[1] += r * gain * (1. + c.pan.min(0.)) as f32;
-                }
-            }
-            self.channels
-                .entry(track.id.clone())
-                .or_default()
-                .process(&mut mix, &track.mix);
-            for (bus, v) in total.iter_mut().zip(&mix) {
-                *bus += *v
-            }
-        }
-        self.master.process(&mut total, &p.master);
-        self.audio.retain(|id, _| {
-            p.tracks
-                .iter()
-                .flat_map(|t| &t.clips)
-                .any(|c| &c.id == id && c.start + c.duration + 120 >= f)
-        });
-        Ok(total)
     }
 }
 // Dropping a decoder in a Windows thread-local destructor can wait for
@@ -583,7 +462,7 @@ pub fn export(
         let mut meter = mortar_codecs::dsp::Normalize::new()?;
         for f in 0..n {
             canceled()?;
-            meter.observe(&scene.mix(st, &p, f)?)?
+            meter.observe(&scene.bus.mix(|id| st.source(id), &p, f)?)?
         }
         gain = meter.gain()?;
         scene = Scene::default();
@@ -593,7 +472,7 @@ pub fn export(
         for f in 0..n {
             canceled()?;
             let data = scene.image(st, &p, f, w, h, captions)?;
-            let mut audio = scene.mix(st, &p, f)?;
+            let mut audio = scene.bus.mix(|id| st.source(id), &p, f)?;
             for v in &mut audio {
                 *v *= gain
             }
@@ -621,7 +500,7 @@ pub fn export(
             RgbaImage::from_raw(w, h, data).ok_or("Invalid render size")?,
         )
         .into_rgb8();
-        let mut audio = scene.mix(st, &p, f)?;
+        let mut audio = scene.bus.mix(|id| st.source(id), &p, f)?;
         for v in &mut audio {
             *v *= gain
         }

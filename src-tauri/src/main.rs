@@ -74,9 +74,21 @@ async fn director(
     check_frames: Option<bool>,
 ) -> R<Value> {
     project.validate()?;
-    measure(&st, &mut project, &ids).await?;
+    if !recipe.starts_with("macro.") || recipe == "macro.beat_montage" {
+        measure(&st, &mut project, &ids).await?;
+    }
+    let root = st.root.clone();
     let old = check_frames.unwrap_or(false).then(|| project.clone());
     let mut reply = tokio::task::spawn_blocking(move || {
+        if recipe.starts_with("macro.") {
+            return assistant::skill(
+                project,
+                &ids,
+                &recipe,
+                prompt.as_deref().unwrap_or_default(),
+                &root,
+            );
+        }
         if recipe == "compound" {
             return mortar_context::editorial::compound(
                 project,
@@ -638,6 +650,8 @@ async fn transcribe_clip(
         }
         offset += 240.;
     }
+    let _guard = st.save.lock().await;
+    assistant::store_transcript(&st, &id, &words, start, duration)?;
     Ok(json!(words))
 }
 #[tauri::command]
@@ -698,28 +712,59 @@ async fn prepare_example(st: &Studio) -> R<Vec<Asset>> {
     Ok(v)
 }
 #[tauri::command]
-async fn project_file(st: State<'_, Studio>, save: Option<Project>) -> R<Option<Value>> {
+async fn project_file(
+    app: AppHandle,
+    st: State<'_, Studio>,
+    save: Option<Project>,
+    save_as: Option<bool>,
+) -> R<Option<Value>> {
+    let directory = projects::documents(&app)?;
     if let Some(p) = save {
         p.validate()?;
-        if let Some(dest) = rfd::AsyncFileDialog::new()
-            .set_file_name("sequence.mortar")
-            .add_filter("Mortar project", &["mortar", "json"])
-            .save_file()
-            .await
-        {
-            atomic(dest.path(), &serde_json::to_vec_pretty(&p).map_err(msg)?)?
+        let id = p
+            .project_id
+            .as_deref()
+            .filter(|id| model::valid_id(id))
+            .ok_or("Missing project ID")?;
+        let linked = if save_as.unwrap_or(false) {
+            None
+        } else {
+            projects::destination(&st, id)?
+        };
+        let path = if let Some(path) = linked {
+            path
+        } else {
+            let Some(dest) = rfd::AsyncFileDialog::new()
+                .set_directory(&directory)
+                .set_file_name(projects::filename(&p.name))
+                .add_filter("Mortar project", &["mortar"])
+                .save_file()
+                .await
+            else {
+                return Ok(None);
+            };
+            dest.path().to_owned()
+        };
+        if !projects::is_document(&path) {
+            return Err("Choose a .mortar filename".into());
         }
-        return Ok(None);
+        let bytes = serde_json::to_vec_pretty(&p).map_err(msg)?;
+        atomic(&path, &bytes)?;
+        projects::bind(&st, id, &path, &bytes)?;
+        return Ok(Some(
+            json!({"path":path,"name":path.file_name().and_then(|v|v.to_str())}),
+        ));
     }
     let Some(src) = rfd::AsyncFileDialog::new()
+        .set_directory(directory)
         .add_filter("Mortar project", &["mortar", "json"])
         .pick_file()
         .await
     else {
         return Ok(None);
     };
-    let mut p: Value =
-        serde_json::from_slice(&std::fs::read(src.path()).map_err(msg)?).map_err(msg)?;
+    let bytes = std::fs::read(src.path()).map_err(msg)?;
+    let mut p: Value = serde_json::from_slice(&bytes).map_err(msg)?;
     if p.get("project").is_some() {
         p = p["project"].take()
     }
@@ -768,6 +813,11 @@ async fn project_file(st: State<'_, Studio>, save: Option<Project>) -> R<Option<
     } else {
         let doc: Project = serde_json::from_value(p.clone()).map_err(msg)?;
         doc.validate()?;
+        if projects::is_document(src.path()) {
+            if let Some(id) = doc.project_id.as_deref() {
+                projects::bind(&st, id, src.path(), &bytes)?;
+            }
+        }
     }
     Ok(Some(p))
 }
@@ -801,6 +851,10 @@ fn main() {
         .on_window_event(lifecycle::window_event)
         .setup(|app| {
             lifecycle::register(app.handle().clone());
+            // A disconnected Documents folder must not block editor startup.
+            if let Err(e) = projects::documents(app.handle()) {
+                eprintln!("Mortar Projects folder unavailable: {e}");
+            }
             let root = std::env::var_os("MORTAR_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or(app.path().app_local_data_dir()?);
@@ -850,6 +904,7 @@ fn main() {
             probe_media,
             choose_export,
             export_project,
+            projects::project_link,
             projects::recent_projects,
             projects::recent_project,
             projects::relink_asset,

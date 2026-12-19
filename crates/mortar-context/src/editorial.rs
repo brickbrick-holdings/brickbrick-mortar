@@ -144,7 +144,7 @@ pub fn outline(p: &Project, selected: &str, frame: i64) -> Value {
     }
     data
 }
-fn duck(p: &mut Project, ids: &[String]) -> Result<usize, String> {
+pub(crate) fn duck(p: &mut Project, ids: &[String]) -> Result<usize, String> {
     let id = song(p, ids).ok_or("Add a music clip first")?;
     let music = clips(p).find(|c| c.id == id).unwrap();
     let mut regions = vec![];

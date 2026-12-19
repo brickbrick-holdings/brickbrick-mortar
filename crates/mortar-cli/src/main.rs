@@ -30,12 +30,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("mcp") => {
             let mut s = mcp::Server::default();
+            if let Some(i) = a.iter().position(|v| v == "--library") {
+                s.library = Some(
+                    std::path::Path::new(a.get(i + 1).ok_or("Expected library directory")?)
+                        .canonicalize()?,
+                );
+            }
             if let Some(path) = a
                 .iter()
                 .position(|v| v == "--project")
                 .and_then(|i| a.get(i + 1))
             {
                 s.open(path)?;
+            }
+            if a.iter().skip(2).any(|v| v == "--http") {
+                mcp::http::serve(s)?;
+                return Ok(());
             }
             for line in io::stdin().lock().lines() {
                 let Ok(req) = serde_json::from_str::<Value>(&line?) else {
@@ -48,17 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if req.get("id").is_none() {
                     continue;
                 }
-                let mut res = json!({"jsonrpc":"2.0","id":req["id"]});
-                match s.call(&req) {
-                    Ok(v) => res["result"] = v,
-                    Err(e) if req["method"] == "tools/call" => {
-                        res["result"] = json!({"isError":true,"content":[{"type":"text","text":e}]})
-                    }
-                    Err(e) => {
-                        res["error"] =
-                            json!({"code":if e=="Unknown method"{-32601}else{-32602},"message":e})
-                    }
-                }
+                let res = s.reply(&req);
                 println!("{res}")
             }
         }

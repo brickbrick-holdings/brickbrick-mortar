@@ -24,11 +24,13 @@ export async function check({ root, ff, invoke, page }) {
       .toBe(true);
     await page.evaluate(() => (window.ramps = []));
     await page.getByLabel("Pause", { exact: true }).click();
-    await expect.poll(() => page.evaluate(() => window.ramps.at(-1))).toBe(0);
+    await expect
+      .poll(() => page.evaluate(() => window.ramps.at(-1)))
+      .toBe(0.0001);
     await page.evaluate(() => (window.ramps = []));
   }
   console.log(
-    "PASS two playback cycles scheduled release to zero and resumed with a gain ramp",
+    "PASS two playback cycles scheduled release to 0.0001 and resumed with a gain ramp",
   );
   const title = page.locator(".nle-clip.titleclip").first();
   await title.click();
@@ -194,7 +196,7 @@ export async function check({ root, ff, invoke, page }) {
     box,
     "pixels",
   );
-  await page.getByRole("button",{name:"Assistant",exact:true}).click();
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
   const edit = page.locator(".director-tools");
   await edit.locator("summary").click();
   await edit.getByText("Check my edit", { exact: false }).first().click();

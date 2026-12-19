@@ -15,7 +15,13 @@ import {
 } from "./model";
 import { dimensions, playable } from "./edits";
 import { prune } from "./bus";
-import { VU, Grades, channelStrip } from "./Signal";
+import {
+  VU,
+  Grades,
+  channelStrip,
+  armTransport,
+  prepareTransport,
+} from "./Signal";
 import {
   usePlayhead,
   ipc,
@@ -27,9 +33,11 @@ import {
   edit,
 } from "./session";
 let audio: AudioContext | undefined;
-export function play(direction = 1) {
+export async function play(direction = 1) {
   if (!audio) audio = new AudioContext();
   void audio.resume();
+  await prepareTransport(audio);
+  armTransport();
   const s = useUI.getState();
   const total = end(useProject.getState().project);
   if (!total) return;
@@ -57,13 +65,13 @@ type Source = {
   strip?: ReturnType<typeof channelStrip>;
 };
 function hold(gain: AudioParam, t: number) {
-  if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(t);
-  else {
-    const v = gain.value;
-    gain.cancelScheduledValues(t);
-    gain.setValueAtTime(v, t);
-  }
+  // Anchor the start explicitly. Otherwise a previous ramp may be the
+  // only scheduled point when the decoder is restarted.
+  const v = gain.value;
+  gain.cancelScheduledValues(t);
+  gain.setValueAtTime(v, t);
 }
+import { fadeBeforePause, rampSeconds, silence } from "./Signal";
 function release(src: Source) {
   const el = src.el;
   if (
@@ -78,12 +86,25 @@ function release(src: Source) {
   }
   const gain = src.gain.gain,
     t = audio.currentTime;
+  armTransport();
   hold(gain, t);
-  gain.linearRampToValueAtTime(0, t + 0.008);
-  src.stopping = window.setTimeout(() => {
+  fadeBeforePause(gain, t);
+  const ctx = audio,
+    deadline = performance.now() + 250;
+  const finish = () => {
+    // A busy audio device can lag behind the wall clock timer.
+    if (
+      performance.now() < deadline &&
+      ctx.state === "running" &&
+      ctx.currentTime < t + rampSeconds + 128 / ctx.sampleRate
+    ) {
+      src.stopping = window.setTimeout(finish, 4);
+      return;
+    }
     src.stopping = undefined;
     el.pause();
-  }, 16);
+  };
+  src.stopping = window.setTimeout(finish, 16);
 }
 export function Monitor() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -213,7 +234,7 @@ export function Monitor() {
       last = now;
       const { playing, shuttle } = useUI.getState(),
         frame = usePlayhead.getState().frame,
-        f = Math.min(frame, Math.max(0, total - 1)),
+        f = frame === total ? Math.max(0, total - 1) : frame,
         [pw, ph] = dimensions(p),
         useNative = !fallback && !st.legacy && !drag.current,
         factor = Math.min(1, (useNative ? 720 : 1280) / Math.max(pw, ph)),
@@ -335,10 +356,14 @@ export function Monitor() {
                 };
                 const gain = src.gain!.gain;
                 hold(gain, audio.currentTime);
-                if (starting) gain.setValueAtTime(0, audio.currentTime);
+                if (starting) {
+                  armTransport();
+                  gain.setValueAtTime(silence, audio.currentTime);
+                  void el.play().catch(() => {});
+                }
                 gain.linearRampToValueAtTime(
                   level(f),
-                  audio.currentTime + Math.min(0.008, 0.8 / p.fps),
+                  audio.currentTime + rampSeconds,
                 );
                 if (playing)
                   gain.linearRampToValueAtTime(
@@ -346,7 +371,7 @@ export function Monitor() {
                     audio.currentTime + 1 / p.fps,
                   );
               }
-              if (playing && shuttle > 0 && starting)
+              if (!sound && playing && shuttle > 0 && starting)
                 void el.play().catch(() => {});
               if (el instanceof HTMLVideoElement && el.readyState >= 2)
                 drawable = el;

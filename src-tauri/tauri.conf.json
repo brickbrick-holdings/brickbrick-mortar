@@ -31,6 +31,7 @@
     "active": false,
     "shortDescription": "Local-first video editor",
     "publisher": "BrickBrick LLC",
+    "windows": {"nsis":{"installerHooks":"installer.nsh"}},
     "category": "Video",
     "linux": {
       "deb": { "depends": ["libgstreamer-plugins-base1.0-0","gstreamer1.0-plugins-good"] },

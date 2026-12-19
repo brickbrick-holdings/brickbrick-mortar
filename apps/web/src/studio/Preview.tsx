@@ -131,20 +131,18 @@ export function presenter(
 }
 export function CacheLine({
   project,
-  ppf,
-  width,
+  total,
 }: {
   project: Project;
-  ppf: number;
-  width: number;
+  total: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const p = project,
       el = ref.current!,
       ctx = el.getContext("2d")!;
-    const size = Math.min(16384, Math.ceil(width)),
-      step = (ppf * size) / width;
+    const size = Math.min(16384, Math.max(1024, total)),
+      step = size / total;
     el.width = size;
     let raf = 0;
     const paint = () => {
@@ -184,7 +182,7 @@ export function CacheLine({
       cancelAnimationFrame(raf);
       window.removeEventListener("mortar-cache", schedule);
     };
-  }, [project, width, ppf]);
+  }, [project, total]);
   return (
     <canvas
       height="3"
@@ -194,7 +192,7 @@ export function CacheLine({
         position: "absolute",
         left: 0,
         top: 0,
-        width,
+        width: "100%",
         height: 3,
         pointerEvents: "none",
       }}

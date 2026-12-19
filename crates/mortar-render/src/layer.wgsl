@@ -1,17 +1,33 @@
 @group(0) @binding(0) var<storage,read> bg:array<u32>;
 @group(0) @binding(1) var<storage,read> fg:array<u32>;
-@group(0) @binding(2) var<storage,read> p:array<f32>;
+@group(0) @binding(2) var<storage,read> params:array<f32>;
 @group(0) @binding(3) var<storage,read_write> dst:array<u32>;
+@group(0) @binding(4) var<storage,read> fg1:array<u32>;
+@group(0) @binding(5) var<storage,read> fg2:array<u32>;
+@group(0) @binding(6) var<storage,read> fg3:array<u32>;
+// Header stores count, clear flag, fast path and four triples (offset, length, format).
+var<private> layerIndex:u32;
+var<private> start:u32;
+var<private> planar:bool;
+fn pixel(i:u32)->u32{
+ switch layerIndex {
+  case 1u:{return fg1[i];}
+  case 2u:{return fg2[i];}
+  case 3u:{return fg3[i];}
+  default:{return fg[i];}
+ }
+}
+fn sample8(i:u32)->f32{return f32((pixel(i>>2u)>>((i&3u)*8u))&255u)/255.0;}
 fn linear(c:vec3f)->vec3f{return select(pow((c+0.055)/1.055,vec3f(2.4)),c/12.92,c<=vec3f(0.04045));}
 fn srgb(c:vec3f)->vec3f{return select(1.055*pow(c,vec3f(1.0/2.4))-0.055,c*12.92,c<=vec3f(0.0031308));}
 fn lut(pt:vec3u)->vec3f{
- let n=u32(p[9]);
+ let n=u32(params[start+9]);
  let k=16u+3u*(pt.x+n*(pt.y+n*pt.z));
- return vec3f(p[k],p[k+1],p[k+2]);
+ return vec3f(params[start+k],params[start+k+1],params[start+k+2]);
 }
 fn grade(color:vec3f)->vec3f{
- if(p[9]<2.0){return color;}
- let c=clamp(color,vec3f(0),vec3f(1))*(p[9]-1.0);
+ if(params[start+9]<2.0){return color;}
+ let c=clamp(color,vec3f(0),vec3f(1))*(params[start+9]-1.0);
  let a=vec3u(floor(c));let b=vec3u(ceil(c));let t=fract(c);
  return mix(
  mix(mix(lut(a),lut(vec3u(b.x,a.yz)),t.x),mix(lut(vec3u(a.x,b.y,a.z)),lut(vec3u(b.xy,a.z)),t.x),t.y),
@@ -19,10 +35,16 @@ fn grade(color:vec3f)->vec3f{
 }
 fn tex(pos:vec2f,size:vec2f)->vec4f{
  let q=vec2u(clamp(pos,vec2f(0),size-1.0));
- let c=unpack4x8unorm(fg[q.y*u32(size.x)+q.x]);
- if(p[14]>0.0){
+ let stride=u32(size.x);
+ let off=q.y*stride+q.x;
+ var c:vec4f;
+ if(planar){
+   let uv=stride*u32(size.y)+(q.y/2u)*stride+(q.x&~1u);
+   c=vec4f(sample8(off),sample8(uv),sample8(uv+1u),1.0);
+ }else{c=unpack4x8unorm(pixel(off));}
+ if(params[start+14]>0.0){
  let v=c.xyz-vec3f(16.0,128.0,128.0)/255.0;
- if(p[14]==2.0){return vec4f(1.164*v.x+vec3f(1.793*v.z,-0.213*v.y-0.533*v.z,2.112*v.y),1);}
+ if(params[start+14]==2.0){return vec4f(1.164*v.x+vec3f(1.793*v.z,-0.213*v.y-0.533*v.z,2.112*v.y),1);}
  return vec4f(1.164*v.x+vec3f(1.596*v.z,-0.392*v.y-0.813*v.z,2.017*v.y),1);
  }
  return c;
@@ -48,44 +70,83 @@ fn composite(a:vec3f,b:vec3f,mode:u32)->vec3f{
  default:{return b;}
  }
 }
-@compute @workgroup_size(256)
-fn layer(@builtin(global_invocation_id) id:vec3u){
- let i=id.x;if(i>=arrayLength(&dst)){return;}
- let wh=vec2f(p[0],p[1]);let size=vec2f(p[2],p[3]);
- let xy=vec2f(f32(i%u32(p[0])),f32(i/u32(p[0])))+0.5;
- let uv=xy/wh;let d=xy-vec2f(p[4],p[5])*wh;
- let a=cos(p[7]);let b=sin(p[7]);
- let s=vec2f(a*d.x+b*d.y,-b*d.x+a*d.y)/p[6]+size*0.5;
- dst[i]=bg[i];
- if(any(s<vec2f(0))||any(s>=size)){return;}
- let n=u32(p[9]);let k=16u+3u*n*n*n;
+fn applyLayer(i:u32,bottom:u32)->u32{
+ let wh=vec2f(params[start+0],params[start+1]);let size=vec2f(params[start+2],params[start+3]);
+ let xy=vec2f(f32(i%u32(params[start+0])),f32(i/u32(params[start+0])))+0.5;
+ let uv=xy/wh;let d=xy-vec2f(params[start+4],params[start+5])*wh;
+ let a=cos(params[start+7]);let b=sin(params[start+7]);
+ let s=vec2f(a*d.x+b*d.y,-b*d.x+a*d.y)/params[start+6]+size*0.5;
+
+ if(any(s<vec2f(0))||any(s>=size)){return bottom;}
+ let n=u32(params[start+9]);let k=16u+3u*n*n*n;
  var coverage=1.0;var mode=0u;
- if(arrayLength(&p)>=k+12u){
-   mode=u32(p[k]);let pos=s/size;
-   if(any(pos<vec2f(p[k+8u],p[k+9u]))||any(pos>=vec2f(p[k+10u],p[k+11u]))){return;}
-   if(p[k+1u]>0.0){
-    let offset=abs(pos-vec2f(p[k+4u],p[k+5u]))*2.0/vec2f(p[k+6u],p[k+7u]);
-    let dist=select(length(offset),max(offset.x,offset.y),p[k+1u]==1.0);
+ if(u32(params[5u+layerIndex*3u])>=k+12u){
+   mode=u32(params[start+k]);let pos=s/size;
+   if(any(pos<vec2f(params[start+k+8u],params[start+k+9u]))||any(pos>=vec2f(params[start+k+10u],params[start+k+11u]))){return bottom;}
+   if(params[start+k+1u]>0.0){
+    let offset=abs(pos-vec2f(params[start+k+4u],params[start+k+5u]))*2.0/vec2f(params[start+k+6u],params[start+k+7u]);
+    let dist=select(length(offset),max(offset.x,offset.y),params[start+k+1u]==1.0);
     coverage=select(0.0,1.0,dist<=1.0);
-    if(p[k+3u]>0.0){coverage=smoothstep(0.0,1.0,(1.0-dist)/p[k+3u]+0.5);}
-    if(p[k+2u]>0.0){coverage=1.0-coverage;}
-    if(coverage<=0.0){return;}
+    if(params[start+k+3u]>0.0){coverage=smoothstep(0.0,1.0,(1.0-dist)/params[start+k+3u]+0.5);}
+    if(params[start+k+2u]>0.0){coverage=1.0-coverage;}
+    if(coverage<=0.0){return bottom;}
    }
  }
- let u=p[11];let r=distance(uv,vec2f(0.5))*1.41421356;
- switch u32(p[10]){
- case 1u:{if(uv.x<1.0-u){return;}}
- case 2u:{if(uv.x>u){return;}}
- case 3u:{if(uv.x+uv.y>u*2.0){return;}}
- case 4u:{if(r>u){return;}}
- case 5u:{if(r<1.0-u){return;}}
+ let u=params[start+11];let r=distance(uv,vec2f(0.5))*1.41421356;
+ switch u32(params[start+10]){
+ case 1u:{if(uv.x<1.0-u){return bottom;}}
+ case 2u:{if(uv.x>u){return bottom;}}
+ case 3u:{if(uv.x+uv.y>u*2.0){return bottom;}}
+ case 4u:{if(r>u){return bottom;}}
+ case 5u:{if(r<1.0-u){return bottom;}}
  default:{}
  }
  let base=floor(s-0.5);let t=fract(s-0.5);
  var src=mix(mix(tex(base,size),tex(base+vec2f(1,0),size),t.x),mix(tex(base+vec2f(0,1),size),tex(base+1.0,size),t.x),t.y);
- if(p[15]>0.0){src=(src+tex(s+vec2f(p[15],0),size)+tex(s-vec2f(p[15],0),size))/3.0;}
- let old=unpack4x8unorm(bg[i]);
- let col=composite(old.xyz,clamp(mix(grade(src.xyz),vec3f(p[13]),p[12]),vec3f(0),vec3f(1)),mode);
- let rgb=mix(linear(old.xyz),linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*p[8]*coverage,0.0,1.0));
- dst[i]=pack4x8unorm(vec4f(srgb(rgb),1.0));
+ if(params[start+15]>0.0){src=(src+tex(s+vec2f(params[start+15],0),size)+tex(s-vec2f(params[start+15],0),size))/3.0;}
+ let old=unpack4x8unorm(bottom);
+ let col=composite(old.xyz,clamp(mix(grade(src.xyz),vec3f(params[start+13]),params[start+12]),vec3f(0),vec3f(1)),mode);
+ let rgb=mix(linear(old.xyz),linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*params[start+8]*coverage,0.0,1.0));
+ return pack4x8unorm(vec4f(srgb(rgb),1.0));
+}
+
+fn overNormal(rgb:vec3f,packed:u32,opacity:f32)->vec3f{
+ let src=unpack4x8unorm(packed);
+ return mix(rgb,linear(src.rgb),clamp(src.a*opacity,0.0,1.0));
+}
+@compute @workgroup_size(256)
+fn layers4(@builtin(global_invocation_id) id:vec3u){
+ let i=id.x;if(i>=arrayLength(&dst)){return;}
+ let count=u32(params[0]);
+ var color=0xff000000u;
+ if(params[1]==0.0){color=bg[i];}
+ for(var j=0u;j<count;j++){
+  layerIndex=j;
+  start=u32(params[4u+3u*j]);
+  planar=params[6u+3u*j]!=0.0;
+  color=applyLayer(i,color);
+ }
+ dst[i]=color;
+}
+
+// Specialize the common untransformed blend so the compiler can use fewer
+// registers than the general mask, grade, crop and multi-format kernel.
+@compute @workgroup_size(64)
+fn normal4(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lane:u32){
+ for(var pos=0u;pos<256u;pos+=64u){
+ let i=block.x*256u+lane+pos;
+ if(i>=arrayLength(&dst)){return;}
+ let count=u32(params[0]);
+ var color=0xff000000u;
+ if(params[1]==0.0){color=bg[i];}
+ // For untransformed normal layers blend in linear space, round only at output.
+
+   var rgb=linear(unpack4x8unorm(color).rgb);
+   rgb=overNormal(rgb,fg[i],params[u32(params[4])+8u]);
+   if(count>1u){rgb=overNormal(rgb,fg1[i],params[u32(params[7])+8u]);}
+   if(count>2u){rgb=overNormal(rgb,fg2[i],params[u32(params[10])+8u]);}
+   if(count>3u){rgb=overNormal(rgb,fg3[i],params[u32(params[13])+8u]);}
+   dst[i]=pack4x8unorm(vec4f(srgb(rgb),1.0));
+
+}
 }

@@ -1,21 +1,25 @@
-//! Measure upload, four layer dispatches and CPU readback in a single frame.
+//! Four separately resident images, one dispatch and one CPU readback.
 #[cfg(feature = "gpu")]
 fn main() -> Result<(), String> {
     let gpu = pollster::block_on(mortar_render::gpu::Compositor::new())?;
     println!("{}", gpu.adapter);
     for (w, h) in [(1920, 1080), (3840, 2160)] {
         let pixels = w * h;
-        let bg = [0, 0, 0, 255u8].repeat(pixels);
+
         let src = [139, 73, 57, 255u8].repeat(pixels);
         let p = [
             w as f32, h as f32, w as f32, h as f32, 0.5, 0.5, 1., 0., 0.4, 0., 0., 0., 0., 0., 0.,
             0.,
         ];
-        let layers = [(&src[..], &p[..]); 4];
+        let images = (0..4)
+            .map(|_| gpu.upload_surface(&src))
+            .collect::<Result<Vec<_>, _>>()?;
+        let layers = images.iter().map(|s| (s, &p[..])).collect::<Vec<_>>();
+        let mut rgba = Vec::new();
         let mut samples = vec![];
         for i in 0..13 {
             let now = std::time::Instant::now();
-            let rgba = gpu.layers(&bg, &layers)?;
+            gpu.layers_into(None, &layers, &mut rgba)?;
             if i >= 3 {
                 samples.push(now.elapsed().as_secs_f64() * 1000.)
             }
@@ -27,6 +31,24 @@ fn main() -> Result<(), String> {
             (samples[4] + samples[5]) / 2.,
             samples[9]
         );
+        let mut nv = vec![128u8; pixels * 3 / 2];
+        let mut video = gpu.upload_surface(&nv)?;
+        let mut yuv = p;
+        yuv[14] = 2.;
+        yuv[8] = 1.;
+        for luma in [16, 235] {
+            nv[..pixels].fill(luma);
+            gpu.update_surface(&mut video, &nv)?;
+            gpu.layers_into(None, &[(&video, &yuv)], &mut rgba)?;
+            assert!(rgba[0].abs_diff(if luma == 16 { 0 } else { 255 }) <= 1);
+        }
+        println!("NV12 black and white stream passed");
+        if h == 2160 {
+            assert!(
+                (samples[4] + samples[5]) / 2. <= 12.,
+                "4K frame budget exceeded"
+            )
+        }
     }
     Ok(())
 }

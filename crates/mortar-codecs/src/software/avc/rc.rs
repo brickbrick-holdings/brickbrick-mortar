@@ -34,7 +34,15 @@ pub fn analyze(data: &[Mb], prev: &[Mb], avg: &mut f64, quality: Quality) -> (us
             m[(j / 4) * 64 + (j % 4) * 4] as i32 - 128
         }));
         sum += v as i64;
-        if !prev.is_empty() && (m[0] as i32 - prev[i][0] as i32).abs() > 40 {
+        if !prev.is_empty()
+            && (0..16)
+                .map(|j| {
+                    let k = (j / 4) * 64 + (j % 4) * 4;
+                    m[k].abs_diff(prev[i][k]) as i32
+                })
+                .sum::<i32>()
+                > 16 * 40
+        {
             cuts += 1
         }
     }

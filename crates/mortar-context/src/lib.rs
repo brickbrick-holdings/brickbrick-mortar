@@ -1,4 +1,6 @@
+pub mod audio;
 pub mod editorial;
+pub mod macros;
 pub mod shots;
 use mortar_engine::{model::*, window, Session};
 use serde_json::{json, Value};

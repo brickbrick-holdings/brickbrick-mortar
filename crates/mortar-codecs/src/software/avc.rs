@@ -1,6 +1,7 @@
 //! Mortar AVC encoder. Independent row slices share a reconstructed picture.
 use super::Bits;
 mod cavlc;
+mod deblock;
 mod me;
 mod predict;
 mod rc;
@@ -69,7 +70,11 @@ pub struct Stream {
     level: usize,
     age: usize,
     id: usize,
-    prev: Vec<Mb>,
+    planes: [me::Plane; 3],
+    input: Vec<Mb>,
+    recon: Vec<Mb>,
+    counts: Vec<Counts>,
+    vectors: Vec<me::Vector>,
     previous_input: Vec<Mb>,
     motion: Vec<me::Vector>,
     avg: f64,
@@ -155,6 +160,7 @@ impl Stream {
         src: &[Mb],
         dst: &mut [Mb],
         vectors: &mut [me::Vector],
+        cnt: &mut [Counts],
         q: usize,
     ) -> Vec<u8> {
         let mut b = Bits::default();
@@ -169,53 +175,82 @@ impl Stream {
         b.push(self.age * 2, 10);
         b.push(0, if idr { 2 } else { 3 });
         b.se(q as i32 - 26);
-        b.ue(1);
+        b.ue(0);
+        b.se(0);
+        b.se(0);
         let w = self.w.div_ceil(16);
-        let mut cnt = vec![[0u8; 24]; src.len()];
         let mut skip = 0;
         for (i, m) in src.iter().enumerate() {
             let k = i + first;
+            let mut pmv = [0; 2];
+            let mut sk = [0; 2];
+            let mut intra = idr;
             let (mut recon, luma, chroma) = if idr {
                 predict::intra(m, &dst[..i], w)
             } else {
-                let (pmv, sk) = me::predict(&vectors[..i], w);
+                (pmv, sk) = me::predict(&vectors[..i], w);
                 let same = self.previous_input[k] == *m;
                 let limit = 384 * ((q as i32 - 12) / 6).max(1);
-                if sk == [0, 0] && (same || me::sad(m, &self.prev[k]) < limit) {
-                    dst[i] = self.prev[k];
+                let still = me::copy(&self.planes, k % w * 16, k / w * 16, [0; 2]);
+                if sk == [0; 2] && (same || me::sad(m, &still) < limit) {
+                    dst[i] = still;
+                    vectors[i] = [0; 2];
                     skip += 1;
                     continue;
                 }
                 let (mv, block) = if same {
-                    ([0; 2], self.prev[k])
+                    ([0; 2], still)
                 } else {
-                    me::search(m, &self.prev, k, w, pmv, self.motion[k], q)
+                    me::search(m, &self.planes, k, w, pmv, self.motion[k], q)
                 };
                 vectors[i] = mv;
-                if mv == sk && me::sad(m, &block) < limit {
+                let cost = me::sad(m, &block);
+                if mv == sk && cost < limit {
                     dst[i] = block;
+                    skip += 1;
+                    continue;
+                }
+                if cost > 384 * 9 {
+                    let candidate = predict::intra(m, &dst[..i], w);
+                    if me::sad(m, &candidate.0) < cost {
+                        intra = true;
+                        candidate
+                    } else {
+                        (block, 0, 0)
+                    }
+                } else {
+                    (block, 0, 0)
+                }
+            };
+            if intra {
+                vectors[i] = me::INTRA
+            }
+            let v = transform::residual(m, &mut recon, q, intra);
+            dst[i] = recon;
+            if !idr {
+                if !intra && vectors[i] == sk && v.cbp == 0 {
                     skip += 1;
                     continue;
                 }
                 b.ue(skip);
                 skip = 0;
-                b.ue(0);
-                b.se((mv[0] - pmv[0]) * 4);
-                b.se((mv[1] - pmv[1]) * 4);
-                (block, 0, 0)
-            };
-            let v = transform::residual(m, &mut recon, q, idr);
-            if idr {
-                b.ue(1 + luma + 4 * (v.cbp >> 4) + 12 * usize::from(v.cbp & 15 != 0));
+            }
+            if intra {
+                b.ue((if idr { 1 } else { 6 })
+                    + luma
+                    + 4 * (v.cbp >> 4)
+                    + 12 * usize::from(v.cbp & 15 != 0));
                 b.ue(chroma)
             } else {
+                b.ue(0);
+                b.se(vectors[i][0] - pmv[0]);
+                b.se(vectors[i][1] - pmv[1]);
                 b.ue(P_CBP.iter().position(|c| *c == v.cbp).unwrap())
             }
-            if idr || v.cbp != 0 {
+            if intra || v.cbp != 0 {
                 b.se(0);
-                write_coeff(&mut b, &v, &mut cnt, i, w, idr)
+                write_coeff(&mut b, &v, cnt, i, w, intra)
             }
-            dst[i] = recon;
         }
         if skip != 0 {
             b.ue(skip)
@@ -225,7 +260,8 @@ impl Stream {
     pub fn encode(&mut self, nv: &[u8]) -> (Vec<u8>, bool) {
         let (w, h) = (self.w, self.h);
         let (cols, rows) = (w.div_ceil(16), h.div_ceil(16));
-        let mut src = vec![[0; 384]; cols * rows];
+        let mut src = std::mem::take(&mut self.input);
+        src.resize(cols * rows, [0; 384]);
         for (i, m) in src.iter_mut().enumerate() {
             let (x, y) = (i % cols * 16, i / cols * 16);
             let n = (w - x).min(16);
@@ -251,14 +287,24 @@ impl Stream {
             self.id += 1
         }
         let idr = self.age == 0;
-        if idr {
-            qp -= 3
+        if cut {
+            self.pressure = 0.
         }
-        if !idr {
-            qp = (qp as f64 + self.pressure.round()).clamp(12., 40.) as usize;
-        }
-        let mut recon = vec![[0; 384]; src.len()];
-        let mut vectors = vec![[0; 2]; src.len()];
+        qp = (qp as f64
+            + if idr {
+                -3. + self.pressure * 0.7
+            } else {
+                self.pressure
+            })
+        .round()
+        .clamp(12., 42.) as usize;
+        let mut recon = std::mem::take(&mut self.recon);
+        recon.resize(src.len(), [0; 384]);
+        let mut vectors = std::mem::take(&mut self.vectors);
+        vectors.resize(src.len(), [0; 2]);
+        let mut counts = std::mem::take(&mut self.counts);
+        counts.resize(src.len(), [0; 24]);
+        counts.fill([0; 24]);
         let threads = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .clamp(1, 8)
@@ -271,9 +317,10 @@ impl Stream {
                 .chunks(band)
                 .zip(recon.chunks_mut(band))
                 .zip(vectors.chunks_mut(band))
+                .zip(counts.chunks_mut(band))
                 .enumerate()
-                .map(|(i, ((source, target), mv))| {
-                    s.spawn(move || encoder.band(i * band, source, target, mv, qp))
+                .map(|(i, (((source, target), mv), cnt))| {
+                    s.spawn(move || encoder.band(i * band, source, target, mv, cnt, qp))
                 })
                 .collect::<Vec<_>>();
             for job in jobs {
@@ -285,19 +332,111 @@ impl Stream {
         if !idr {
             let bpp = match self.quality {
                 Quality::Draft => 0.07,
-                Quality::Balanced => 0.175,
+                Quality::Balanced => 0.097,
                 Quality::High => 0.34,
                 Quality::Archival => 0.75,
             };
             let ratio = 8. * output.len() as f64 / (w * h) as f64 / bpp;
-            self.pressure = (self.pressure + 1.55 * ratio.max(0.55).log2()).clamp(0., 7.);
+            self.pressure = (self.pressure + 1.55 * ratio.max(0.55).log2()).clamp(0., 18.);
         } else if cut {
             self.pressure = 0.;
         }
-        self.prev = recon;
-        self.previous_input = src;
-        self.motion = vectors;
+        std::thread::scope(|scope| {
+            for (ch, p) in self.planes.iter_mut().enumerate() {
+                let (blocks, cnt, mv) = (&recon, &counts, &vectors);
+                scope.spawn(move || {
+                    p.load(blocks, cols, ch);
+                    deblock::apply(p, cols, mv, cnt, qp, ch != 0);
+                    p.extend();
+                });
+            }
+        });
+        self.input = std::mem::replace(&mut self.previous_input, src);
+        self.recon = recon;
+        self.counts = counts;
+        self.vectors = std::mem::replace(&mut self.motion, vectors);
         self.age += 1;
         (output, idr)
+    }
+}
+
+#[cfg(test)]
+mod verification {
+    use super::*;
+    #[test]
+    #[ignore = "needs the independent FFmpeg test decoder on PATH"]
+    fn reconstructed_reference_matches_decoder() {
+        let (w, h) = (192, 160);
+        let mut stream = Stream::new(w, h, 30.).unwrap();
+        let config = stream.config();
+        let mut annex = vec![];
+        let mut reference = vec![];
+        let start = [0, 0, 0, 1];
+        let s = config[7] as usize;
+        annex.extend(start);
+        annex.extend(&config[8..8 + s]);
+        annex.extend(start);
+        annex.extend(&config[11 + s..]);
+        for frame in 0..16 {
+            let mut bytes = vec![0; w * h * 3 / 2];
+            for (i, c) in bytes.iter_mut().enumerate() {
+                let y = i / w;
+                let x = i % w;
+                let sample =
+                    |x: usize| (24 + ((x * 7 + y * 11 + (y / 9 + x / 11) * 27) % 200)) as u16;
+                let a = x + frame / 2;
+                *c = if y < h {
+                    if (54..92).contains(&x) && frame % 4 >= 2 {
+                        112
+                    } else {
+                        ((sample(a) + sample(a + frame % 2)) / 2) as u8
+                    }
+                } else {
+                    (90 + ((x % 2) * 56 + (x / 4 + y / 4 + frame) % 28)) as u8
+                };
+            }
+            let (data, _) = stream.encode(&bytes);
+            let mut rest = data.as_slice();
+            while !rest.is_empty() {
+                let n = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+                annex.extend(start);
+                annex.extend(&rest[4..n + 4]);
+                rest = &rest[n + 4..];
+            }
+            for (ch, p) in stream.planes.iter().enumerate() {
+                let scale = if ch == 0 { 1 } else { 2 };
+                for y in 0..h / scale {
+                    let k = p.index(0, y);
+                    reference.extend_from_slice(&p.data[k..k + w / scale])
+                }
+            }
+        }
+        let path = std::env::temp_dir().join(format!("mortar-ref-{}.h264", std::process::id()));
+        std::fs::write(&path, annex).unwrap();
+        let output = std::process::Command::new("ffmpeg")
+            .args(["-v", "warning", "-xerror", "-i"])
+            .arg(&path)
+            .args(["-pix_fmt", "yuv420p", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(reference.len(), output.stdout.len());
+        let len = w * h * 3 / 2;
+        for (i, (a, b)) in reference.iter().zip(output.stdout).enumerate() {
+            assert_eq!(
+                *a,
+                b,
+                "frame {} offset {} x {} y {}",
+                i / len,
+                i % len,
+                i % len % w,
+                i % len / w
+            );
+        }
     }
 }

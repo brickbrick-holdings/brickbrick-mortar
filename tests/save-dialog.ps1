@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][int]$OwnerProcess, [Parameter(Mandatory)][string]$Destination)
+param([Parameter(Mandatory)][int]$OwnerProcess, [Parameter(Mandatory)][string]$Destination, [switch]$AcceptDefault)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @"
@@ -31,7 +31,9 @@ while ([DateTime]::UtcNow -lt $deadline) {
    if ($accept) {$save=[IntPtr]$accept.Current.NativeWindowHandle}
   }
   if ($field -ne [IntPtr]::Zero -and $save -ne [IntPtr]::Zero) {
-   [void][MortarTestDialog]::SendMessage($field,12,[IntPtr]::Zero,$Destination)
+   if (!$AcceptDefault) {
+     [void][MortarTestDialog]::SendMessage($field,12,[IntPtr]::Zero,$Destination)
+   }
    if (![MortarTestDialog]::PostMessage($save,245,[IntPtr]::Zero,[IntPtr]::Zero)) { throw "Filename entered but Save failed" }
    exit 0
   }

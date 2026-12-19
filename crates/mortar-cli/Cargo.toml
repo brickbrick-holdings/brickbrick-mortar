@@ -7,3 +7,6 @@ mortar-codecs={path="../mortar-codecs"}
 mortar-engine={path="../mortar-engine"}
 serde_json="1"
 mortar-context={path="../mortar-context"}
+getrandom="0.4"
+httparse="1"
+tempfile="3"

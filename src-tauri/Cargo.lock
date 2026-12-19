@@ -2740,6 +2740,7 @@ dependencies = [
 name = "mortar-context"
 version = "0.9.0"
 dependencies = [
+ "mortar-codecs",
  "mortar-engine",
  "mortar-render",
  "serde_json",

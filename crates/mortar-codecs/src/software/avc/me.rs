@@ -1,144 +1,227 @@
+//! Progressive 4:2:0, one reference. Motion vectors stay in quarter-luma units.
 use super::Mb;
 pub type Vector = [i32; 2];
+pub const INTRA: Vector = [i32::MAX; 2];
 pub fn predict(m: &[Vector], w: usize) -> (Vector, Vector) {
     let i = m.len();
     let left = i % w != 0;
-    let a = if left { m[i - 1] } else { [0; 2] };
-    let b = if i >= w { m[i - w] } else { [0; 2] };
-    let c = if i >= w && i % w + 1 < w {
+    let a = if left { m[i - 1] } else { INTRA };
+    let b = if i >= w { m[i - w] } else { INTRA };
+    let c = if i < w {
+        INTRA
+    } else if i % w + 1 < w {
         m[i - w + 1]
-    } else if i >= w && left {
+    } else if left {
         m[i - w - 1]
     } else {
-        [0; 2]
+        INTRA
     };
-    let median = if i < w {
-        a
+    let [x, y, z] = [a, b, c].map(|v| if v == INTRA { [0; 2] } else { v });
+    let pmv = if [a, b, c].iter().filter(|&&v| v != INTRA).count() == 1 {
+        [a, b, c].into_iter().find(|&v| v != INTRA).unwrap()
     } else {
-        std::array::from_fn(|j| a[j].min(b[j]).max(c[j].min(a[j].max(b[j]))))
+        std::array::from_fn(|j| x[j].min(y[j]).max(z[j].min(x[j].max(y[j]))))
     };
     (
-        median,
-        if a == [0; 2] || b == [0; 2] {
+        pmv,
+        if !left || i < w || a == [0; 2] || b == [0; 2] {
             [0; 2]
         } else {
-            median
+            pmv
         },
     )
 }
 pub fn sad(a: &Mb, b: &Mb) -> i32 {
     a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as i32).sum()
 }
-/// Integer luma motion means a half-sample chroma displacement on odd steps.
-fn copy(src: &[Mb], w: usize, x: usize, y: usize, dst: &mut Mb) {
-    let index = |x: usize, y: usize| &src[y / 16 * w + x / 16];
-    for j in 0..16 {
-        let sy = y + j;
-        let t = x % 16;
-        let off = (sy % 16) * 16;
-        let row = &mut dst[j * 16..j * 16 + 16];
-        row[..16 - t].copy_from_slice(&index(x, sy)[off + t..off + 16]);
-        if t > 0 {
-            row[16 - t..].copy_from_slice(&index(x + 16, sy)[off..off + t]);
-        }
+#[derive(Default)]
+pub struct Plane {
+    pub data: Vec<u8>,
+    pub stride: usize,
+    pad: usize,
+}
+impl Plane {
+    pub fn index(&self, x: usize, y: usize) -> usize {
+        (y + self.pad) * self.stride + x + self.pad
     }
-    for base in [256, 320] {
-        let u = x & 1;
-        let v = y & 1;
-        let chroma = |a: usize, b: usize| index(a * 2, b * 2)[base + b % 8 * 8 + a % 8] as u16;
-        for j in 0..8 {
-            for i in 0..8 {
-                let a = x / 2 + i;
-                let b = y / 2 + j;
-                dst[base + j * 8 + i] = ((chroma(a, b)
-                    + chroma(a + u, b)
-                    + chroma(a, b + v)
-                    + chroma(a + u, b + v)
-                    + 2)
-                    >> 2) as u8;
+    pub fn load(&mut self, mb: &[Mb], cols: usize, ch: usize) {
+        let n = if ch == 0 { 16 } else { 8 };
+        let pad = if ch == 0 { 36 } else { 18 };
+        self.pad = pad;
+        let w = cols * n;
+        let h = mb.len() / cols * n;
+        let s = w + pad * 2;
+        self.stride = s;
+        self.data.resize(s * (h + 2 * pad), 0);
+        let off = [0, 256, 320][ch];
+        for (i, block) in mb.iter().enumerate() {
+            let mut k = self.index(i % cols * n, i / cols * n);
+            for row in block[off..off + n * n].chunks_exact(n) {
+                self.data[k..k + n].copy_from_slice(row);
+                k += s;
             }
         }
     }
+    pub fn extend(&mut self) {
+        let s = self.stride;
+        let p = self.pad;
+        let end = self.data.len() - p * s;
+        for row in self.data[p * s..end].chunks_exact_mut(s) {
+            let (a, b) = (row[p], row[s - p - 1]);
+            row[..p].fill(a);
+            row[s - p..].fill(b);
+        }
+        for i in 0..p {
+            self.data.copy_within(p * s..(p + 1) * s, i * s);
+            self.data.copy_within(end - s..end, end + i * s);
+        }
+    }
 }
-fn luma(src: &Mb, prev: &[Mb], w: usize, x: usize, y: usize, bound: i32) -> i32 {
+#[inline(always)]
+fn tap(v: &[u8], k: usize, s: usize) -> i32 {
+    v[k - 2 * s] as i32 + v[k + 3 * s] as i32 - 5 * (v[k - s] as i32 + v[k + 2 * s] as i32)
+        + 20 * (v[k] as i32 + v[k + s] as i32)
+}
+#[inline(always)]
+fn sample(p: &Plane, k: usize, dx: bool, dy: bool) -> u8 {
+    let s = p.stride;
+    let d = &p.data;
+    match (dx, dy) {
+        (false, false) => d[k],
+        (true, false) => ((tap(d, k, 1) + 16) >> 5).clamp(0, 255) as u8,
+        (false, true) => ((tap(d, k, s) + 16) >> 5).clamp(0, 255) as u8,
+        (true, true) => {
+            let f = |i| tap(d, i, 1);
+            ((f(k - 2 * s) + f(k + 3 * s) - 5 * (f(k - s) + f(k + 2 * s))
+                + 20 * (f(k) + f(k + s))
+                + 512)
+                >> 10)
+                .clamp(0, 255) as u8
+        }
+    }
+}
+fn offset(p: &Plane, base: usize, [x, y]: Vector, bits: u32) -> usize {
+    (base as isize + (x >> bits) as isize + (y >> bits) as isize * p.stride as isize) as usize
+}
+#[inline]
+fn luma(src: &Mb, p: &Plane, base: usize, mv: Vector, bound: i32) -> i32 {
+    let start = offset(p, base, mv, 2);
+    let (dx, dy) = (mv[0] & 2 != 0, mv[1] & 2 != 0);
     let mut score = 0;
     for j in [0, 8, 4, 12, 2, 6, 10, 14] {
-        let sy = y + j;
-        let t = x % 16;
-        let off = (sy % 16) * 16;
-        let k = sy / 16 * w + x / 16;
-        let mut row = [0u8; 16];
-        row[..16 - t].copy_from_slice(&prev[k][off + t..off + 16]);
-        if t != 0 {
-            row[16 - t..].copy_from_slice(&prev[k + 1][off..off + t])
-        }
-        score += row
-            .iter()
-            .zip(&src[j * 16..j * 16 + 16])
-            .map(|(a, b)| a.abs_diff(*b) as i32)
-            .sum::<i32>();
+        let k = start + j * p.stride;
+        let row = &src[j * 16..j * 16 + 16];
+        score += if !dx && !dy {
+            p.data[k..k + 16]
+                .iter()
+                .zip(row)
+                .map(|(a, b)| a.abs_diff(*b) as i32)
+                .sum::<i32>()
+        } else {
+            (0..16)
+                .map(|r| row[r].abs_diff(sample(p, k + r, dx, dy)) as i32)
+                .sum()
+        };
         if score >= bound {
             break;
         }
     }
     score
 }
+pub fn copy(planes: &[Plane; 3], x: usize, y: usize, v: Vector) -> Mb {
+    let mut dst = [0; 384];
+    let p = &planes[0];
+    let start = offset(p, p.index(x, y), v, 2);
+    let (dx, dy) = (v[0] & 2 != 0, v[1] & 2 != 0);
+    for j in 0..16 {
+        let k = start + j * p.stride;
+        let row = &mut dst[j * 16..j * 16 + 16];
+        if !dx && !dy {
+            row.copy_from_slice(&p.data[k..k + 16])
+        } else {
+            for i in 0..16 {
+                row[i] = sample(p, k + i, dx, dy)
+            }
+        }
+    }
+    for (p, out) in planes[1..].iter().zip(dst[256..].chunks_exact_mut(64)) {
+        let k = offset(p, p.index(x / 2, y / 2), v, 3);
+        let s = p.stride;
+        let (u, t) = (v[0] & 7, v[1] & 7);
+        for j in 0..8 {
+            let a = k + j * s;
+            if u | t == 0 {
+                out[j * 8..j * 8 + 8].copy_from_slice(&p.data[a..a + 8]);
+                continue;
+            }
+            let f = |k: usize| p.data[k] as i32 * (8 - u) + p.data[k + 1] as i32 * u;
+            for i in 0..8 {
+                out[j * 8 + i] = ((f(a + i) * (8 - t) + f(a + i + s) * t + 32) >> 6) as u8
+            }
+        }
+    }
+    dst
+}
 pub fn search(
     src: &Mb,
-    prev: &[Mb],
+    planes: &[Plane; 3],
     i: usize,
     w: usize,
-    mv: Vector,
+    pmv: Vector,
     col: Vector,
-    quality: usize,
+    q: usize,
 ) -> (Vector, Mb) {
-    let x = (i % w * 16) as i32;
-    let y = (i / w * 16) as i32;
-    let mut best = [0, 0];
-    let mut score = luma(src, prev, w, x as usize, y as usize, i32::MAX);
-    if score < 100 {
-        return (best, prev[i]);
-    }
-    let penalty = (quality as i32 - 15).max(1);
+    let (x, y) = (i % w * 16, i / w * 16);
+    let p = &planes[0];
+    let base = p.index(x, y);
+    let penalty = (1 << ((q.saturating_sub(12)) / 6)).max(1);
+    let mut best = [0; 2];
+    let mut score = i32::MAX;
     let test = |v: Vector, best: &mut Vector, score: &mut i32| {
-        let [a, b] = v;
-        if v == *best
-            || x + a < 0
-            || y + b < 0
-            || x + a + 16 > w as i32 * 16
-            || y + b + 16 > (prev.len() / w * 16) as i32
-            || a.abs() > 48
-            || b.abs() > 48
-        {
+        if v == *best && *score != i32::MAX || v[0].abs() > 128 || v[1].abs() > 128 {
             return;
         }
-        let bits = ((a - mv[0]).abs() + (b - mv[1]).abs() + 1).ilog2() as i32;
-        let value = luma(src, prev, w, (x + a) as usize, (y + b) as usize, *score) + bits * penalty;
-        if value < *score {
-            *score = value;
-            *best = v
+        let bits = |j: usize| (2 * v[j].abs_diff(pmv[j]) + 1).ilog2() as i32;
+        let cost = (bits(0) + bits(1)) * penalty;
+        if cost >= *score {
+            return;
+        }
+        let cand = luma(src, p, base, v, *score - cost) + cost;
+        if cand < *score {
+            *best = v;
+            *score = cand
         }
     };
-    test(mv, &mut best, &mut score);
-    test(col, &mut best, &mut score);
-    for step in [1, 4, 2, 1] {
+    for v in [[0, 0], pmv, col] {
+        if v != INTRA {
+            test(v.map(|a| (a + 2) & !3), &mut best, &mut score);
+        }
+    }
+    for _ in 0..32 {
         if score < 110 {
             break;
         }
         let [a, b] = best;
-        for v in [[a + step, b], [a - step, b], [a, b + step], [a, b - step]] {
-            test(v, &mut best, &mut score)
+        for [dx, dy] in [[8, 0], [4, 8], [-4, 8], [-8, 0], [-4, -8], [4, -8]] {
+            test([a + dx, b + dy], &mut best, &mut score)
+        }
+        if best == [a, b] {
+            break;
         }
     }
-    let mut block = prev[i];
-    if best != [0, 0] {
-        copy(
-            prev,
-            w,
-            (x + best[0]) as usize,
-            (y + best[1]) as usize,
-            &mut block,
-        )
+    if score >= 90 {
+        let [a, b] = best;
+        for [dx, dy] in [[0, 4], [0, -4], [4, 0], [-4, 0]] {
+            test([a + dx, b + dy], &mut best, &mut score)
+        }
+        let [a, b] = best;
+        for dy in [-2, 0, 2] {
+            for dx in [-2, 0, 2] {
+                if dx != 0 || dy != 0 {
+                    test([a + dx, b + dy], &mut best, &mut score)
+                }
+            }
+        }
     }
-    (best, block)
+    (best, copy(planes, x, y, best))
 }

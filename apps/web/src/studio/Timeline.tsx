@@ -5,7 +5,7 @@ import { CacheLine } from "./Preview";
 import { historyStep } from "./session";
 import { items, moveSelection, expand, removeClips } from "./edits";
 import { selectedIds } from "./session";
-import { useEffect, useRef, useState } from "react";
+import { memo, useMemo, useEffect, useRef, useState } from "react";
 import {
   MousePointer2,
   Scissors,
@@ -106,29 +106,35 @@ function heightDB(db: number) {
     Math.min(0.97, db >= 0 ? (24 - db) / 96 : 0.25 + (-db / 60) * 0.72),
   );
 }
-function Wave({
+// Share raster data between repeated cuts without retaining a canvas and
+// a GPU surface per clip. The weak key releases images with the asset.
+const waveImages = new WeakMap<Asset, Map<string, string>>();
+const Wave = memo(function Wave({
   a,
   c,
-  width,
   fps,
 }: {
   a: Asset;
   c: Clip;
-  width: number;
   fps: number;
 }) {
-  const ref = useRef<HTMLCanvasElement>(null);
+  const ref = useRef<HTMLImageElement>(null);
   useEffect(() => {
-    const el = ref.current!,
-      h = Math.max(
-        64,
-        Math.round(el.getBoundingClientRect().height * devicePixelRatio),
-      ),
-      w = Math.max(1, Math.min(4096, Math.ceil(width * devicePixelRatio)));
+    const image = ref.current!;
+    const key = [c.sourceIn, c.duration, c.speed, c.reverse, fps].join("/");
+    const atlas = waveImages.get(a) ?? new Map<string, string>();
+    const cached = atlas.get(key);
+    if (cached) {
+      image.src = cached;
+      return;
+    }
+    const el = document.createElement("canvas"),
+      h = 128,
+      w = 512;
     el.width = w;
     el.height = h;
-    const ctx = el.getContext("2d")!,
-      colors = getComputedStyle(el);
+    const ctx = el.getContext("2d", { willReadFrequently: true })!,
+      colors = getComputedStyle(document.documentElement);
     const peakInk = colors.getPropertyValue("--waveform-peak"),
       rmsInk = colors.getPropertyValue("--waveform-rms");
     for (let i = 0; i < w; i++) {
@@ -159,15 +165,21 @@ function Wave({
         ctx.fillRect(c.reverse ? w - 1 - i : i, h / 2 - d, 1, d * 2);
       }
     }
-  }, [a, c.sourceIn, c.duration, c.speed, c.reverse, width, fps]);
+    const url = el.toDataURL("image/png");
+    if (atlas.size >= 16) atlas.delete(atlas.keys().next().value!);
+    atlas.set(key, url);
+    waveImages.set(a, atlas);
+    image.src = url;
+  }, [a, c.sourceIn, c.duration, c.speed, c.reverse, fps]);
   return (
-    <canvas
+    <img
       className="waveform"
       ref={ref}
-      aria-label={"Waveform for " + c.name}
+      draggable={false}
+      alt={"Waveform for " + c.name}
     />
   );
-}
+});
 export function removeSelected() {
   const s = useUI.getState();
   if (s.marker)
@@ -217,10 +229,63 @@ type Drag = {
   db: number;
   label: string;
   dest: string;
+  scrollX: number;
 };
+// Keep four more spans for dropping material past the edit. Blank space
+// never becomes a clip, an export range or a change to the project.
+const spans = 5;
+// WebView uses float32 device scroll positions and six significant figures
+// for serialized CSS lengths. Prefer the nearest representable anchored pair.
+function anchoredScale(
+  at: number,
+  x: number,
+  raw: number,
+  old: number,
+  min: number,
+  max: number,
+  dpr: number,
+) {
+  const origin = Math.round((at * raw - x) * dpr);
+  if (at <= 0 || origin <= 0 || raw === max || raw === min)
+    return { target: Math.max(0, origin / dpr), exact: raw };
+  const radius = Math.min(
+    320,
+    Math.floor(Math.min(0.032 * raw, Math.abs(raw - old) * 0.25) * at * dpr),
+  );
+  let best = Infinity,
+    result = { target: origin / dpr, exact: raw };
+  for (let delta = 0; delta <= radius; delta++) {
+    for (const sign of [1, -1]) {
+      const target = Math.fround((origin + delta * sign) / dpr);
+      const exact = Number(((target + x) / at + 144).toPrecision(6)) - 144;
+      if (exact < min || exact > max || target < 0) continue;
+      const drift = Math.abs(at * exact - target - x);
+      if (drift === 0 && (target + x) / exact === at) return { target, exact };
+      if (drift < best) {
+        best = drift;
+        result = { target, exact };
+      }
+    }
+  }
+  return result;
+}
 export function Timeline() {
+  const [timelineZoom, setZoom] = useState(1);
   const p = useProject((s) => s.project),
-    s = useUI(),
+    s = {
+      zoom: timelineZoom,
+      row: useUI((v) => v.row),
+      snap: useUI((v) => v.snap),
+      tool: useUI((v) => v.tool),
+      ripple: useUI((v) => v.ripple),
+      marker: useUI((v) => v.marker),
+      join: useUI((v) => v.join),
+      nest: useUI((v) => v.nest),
+      paths: useUI((v) => v.paths),
+      multi: useUI((v) => v.multi),
+      selected: useUI((v) => v.selected),
+      frame: useUI((v) => v.frame),
+    },
     { pastStates, futureStates } = useStore(useProject.temporal),
     scroller = useRef<HTMLDivElement>(null),
     [view, W] = useState(1000),
@@ -241,7 +306,7 @@ export function Timeline() {
     if (!seekAnimation.current)
       seekAnimation.current = requestAnimationFrame(() => {
         seekAnimation.current = 0;
-        seek(seekFrame.current);
+        ui({ frame: Math.max(0, Math.round(seekFrame.current)) });
       });
   }
   useEffect(() => () => cancelAnimationFrame(seekAnimation.current), []);
@@ -276,19 +341,34 @@ export function Timeline() {
       join: "",
     });
   }
-  const [offset, scrollToX] = useState(0);
-  const anchor = useRef<{ at: number; x: number } | null>(null);
-  const gutter = 144,
-    total = Math.max(p.fps * 12, end(p) + p.fps * 2),
-    ppf = Math.max(0.04, ((view - gutter - 5) / total) * s.zoom),
-    width = Math.max(view - gutter - 5, total * ppf);
+  const scroll = useRef(0),
+    [, refresh] = useState(0);
+  const live = useRef<{ width: number; timer: number; offset: number } | null>(
+    null,
+  );
+  // Keep unrelated commits from shifting the rendered clip window during a gesture.
+  const offset = live.current?.offset ?? Math.floor(scroll.current / 128) * 128;
+  const content = useRef<HTMLDivElement>(null);
+  const fit = useMemo(() => Math.max(p.fps * 12, end(p) + p.fps * 2), [p]);
+  const previous = useRef({ fit, id: p.projectId });
+  // A drop in empty space must stay under the pointer when the cut grows.
+  const preserve = scroll.current > 0 && previous.current.id === p.projectId;
+  const zoom = preserve
+    ? Math.min(64, Math.max(1, (s.zoom * fit) / previous.current.fit))
+    : s.zoom;
   layoutEffect(() => {
-    if (anchor.current && scroller.current) {
-      scroller.current.scrollLeft = anchor.current.at * ppf - anchor.current.x;
-      scrollToX(scroller.current.scrollLeft);
-      anchor.current = null;
-    }
-  }, [ppf]);
+    previous.current = { fit, id: p.projectId };
+    if (s.zoom !== zoom) setZoom(zoom);
+  }, [fit, zoom, s.zoom, p.projectId]);
+  const gutter = 144,
+    total = fit,
+    base = Math.max(1, view - gutter - 5),
+    width = Math.max(0.04 * total, base * zoom),
+    ppf = width / total;
+  layoutEffect(() => {
+    if (!live.current && scroller.current)
+      scroller.current.scrollLeft = scroll.current;
+  }, [width]);
   const visual = p.tracks.filter((t) => t.kind === "visual"),
     audio = p.tracks.filter((t) => t.kind === "audio");
   useEffect(() => {
@@ -299,16 +379,86 @@ export function Timeline() {
   }, []);
   useEffect(() => {
     const el = scroller.current!;
+    const node = content.current!;
+    // Keep the content of each lane at its settled raster size. During
+    // continuous zoom only the compositor scale and scrollbar extent move.
+    const lanes = [...node.querySelectorAll<HTMLElement>(".nle-lane,.ticks")];
+    const cursor = node.querySelector<HTMLElement>(".playhead3");
+    function unscale() {
+      for (const lane of lanes) lane.style.removeProperty("transform");
+      cursor?.style.removeProperty("--gesture-scale");
+    }
+    const settle = () => {
+      if (!live.current) return;
+      const { width, timer } = live.current;
+      clearTimeout(timer);
+      live.current = null;
+      unscale();
+      setZoom(width / base);
+      refresh((k) => k + 1);
+    };
     const wheel = (e: WheelEvent) => {
-      if (!e.altKey && !e.ctrlKey && !e.shiftKey) return;
+      if (!e.altKey && !e.ctrlKey && !e.shiftKey) {
+        // Leave vertical scrolling on the fixed track controls.
+        if (e.clientX < el.getBoundingClientRect().left + gutter) return;
+        e.preventDefault();
+        settle();
+        const units = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? base : 1;
+        el.scrollLeft +=
+          units *
+          (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY);
+        return;
+      }
       e.preventDefault();
       if (e.altKey) {
-        const x = e.clientX - el.getBoundingClientRect().left - gutter,
-          old = s.zoom,
-          next = Math.max(1, Math.min(64, old * Math.exp(-e.deltaY * 0.0025))),
-          content = el.scrollLeft + x;
-        if (next !== old) anchor.current = { at: content / ppf, x };
-        ui({ zoom: next });
+        const x = Math.max(
+          0,
+          e.clientX - el.getBoundingClientRect().left - gutter,
+        );
+        const old = live.current?.width ?? width;
+        const at = (el.scrollLeft + x) / old;
+        const min = Math.max(0.04 * total, base);
+        const raw = Math.max(
+          min,
+          Math.min(64 * base, old * Math.exp(-e.deltaY * 0.0025)),
+        );
+        if (raw === old) return;
+        const { target, exact } = anchoredScale(
+          at,
+          x,
+          raw,
+          old,
+          min,
+          base * 64,
+          devicePixelRatio,
+        );
+        // Resize the existing clip geometry during a gesture. Reconcile only
+        // when the old overscan no longer covers the visible time span.
+        if (live.current) clearTimeout(live.current.timer);
+        scroll.current = target;
+        if (
+          (target * width) / exact < offset - 190 ||
+          ((target + view) * width) / exact > offset + view + 315 ||
+          exact > width * 1.4 ||
+          exact < width * 0.7
+        ) {
+          live.current = null;
+          unscale();
+          setZoom(exact / base);
+          refresh((k) => k + 1);
+        } else {
+          live.current = {
+            width: exact,
+            offset,
+            timer: window.setTimeout(settle, 125),
+          };
+          const scale = exact / width;
+          const transform = "scaleX(" + scale + ")";
+          for (const lane of lanes) lane.style.transform = transform;
+          cursor?.style.setProperty("--gesture-scale", String(scale));
+          node.style.width = exact + gutter + "px";
+          el.scrollLeft = target;
+        }
       } else if (e.ctrlKey) el.scrollLeft += e.deltaY || e.deltaX;
       else
         ui({
@@ -316,15 +466,32 @@ export function Timeline() {
         });
     };
     el.addEventListener("wheel", wheel, { passive: false });
-    return () => el.removeEventListener("wheel", wheel);
-  }, [s.zoom, s.row]);
-  const beatFrames = [
-    ...new Set(
-      p.tracks.flatMap((t) =>
-        t.clips.flatMap((c) => (c.beats || []).map((b) => c.start + b)),
-      ),
-    ),
-  ].sort((a, b) => a - b);
+    el.addEventListener("pointerdown", settle, true);
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      el.removeEventListener("pointerdown", settle, true);
+      if (live.current) {
+        unscale();
+        clearTimeout(live.current.timer);
+        live.current = null;
+      }
+    };
+  }, [base, total, s.row, width, offset, view, p.tracks]);
+  const assetById = useMemo(
+    () => new Map(p.assets.map((a) => [a.id, a])),
+    [p.assets],
+  );
+  const beatFrames = useMemo(
+    () =>
+      [
+        ...new Set(
+          p.tracks.flatMap((t) =>
+            t.clips.flatMap((c) => (c.beats || []).map((b) => c.start + b)),
+          ),
+        ),
+      ].sort((a, b) => a - b),
+    [p.tracks],
+  );
   function snap(n: number, id?: string) {
     n = Math.max(0, Math.round(n));
     if (!s.snap) return n;
@@ -428,6 +595,7 @@ export function Timeline() {
       db: mode === "key" ? c.keys[key].db : c.gainDb,
       label: "",
       dest: t.id,
+      scrollX: scroll.current,
     };
     drag.current = d;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -435,7 +603,9 @@ export function Timeline() {
   function update(e: React.PointerEvent) {
     const d = drag.current;
     if (!d) return;
-    const delta = Math.round((e.clientX - d.x) / ppf),
+    const delta = Math.round(
+        (e.clientX - d.x + scroll.current - d.scrollX) / ppf,
+      ),
       hit = dropPosition(e.clientX, e.clientY),
       c = locate(
         p,
@@ -734,6 +904,7 @@ export function Timeline() {
         </div>
         <div
           className="nle-lane"
+          style={{ width: width * spans }}
           data-lane={t.id}
           onContextMenu={(e) => {
             if (e.target === e.currentTarget) trackMenu(e, t.id);
@@ -793,21 +964,27 @@ export function Timeline() {
               view > 0 &&
               c.id !== s.selected &&
               ((c.start + c.duration) * ppf < offset - 200 ||
-                c.start * ppf > offset + view + 200)
+                c.start * ppf > offset + view + 328)
             )
               return null;
-            const a = p.assets.find((a) => a.id === c.assetId),
+            const a = c.assetId ? assetById.get(c.assetId) : undefined,
               own = ghost?.id === c.id ? ghost : null,
               show =
                 own && ["move", "in", "out"].includes(own.mode)
                   ? own
                   : ghost && movingIds.has(c.id)
                     ? { ...c, start: c.start + ghost.start - ghost.base }
-                    : c,
-              w = Math.max(3, show.duration * ppf);
+                    : c;
             const displayGain = own?.mode === "gain" ? own.db : c.gainDb;
             const fadeIn = own?.mode === "fadeIn" ? own.duration : c.fadeIn,
               fadeOut = own?.mode === "fadeOut" ? own.duration : c.fadeOut;
+            // At overview sizes the fade handles would overlap both trims.
+            // Keep the edges draggable and reveal fine controls on selection.
+            const detail =
+              show.duration * ppf >= 36 ||
+              own ||
+              c.id === s.selected ||
+              s.multi.includes(c.id);
             const gainPts = [
               { frame: 0, db: dbAt(c, 0) },
               ...c.keys,
@@ -818,6 +995,7 @@ export function Timeline() {
                 role="button"
                 tabIndex={0}
                 data-clip-id={c.id}
+                title={detail ? undefined : (c.text ?? c.name)}
                 aria-label={"Select clip " + (c.text ?? c.name)}
                 key={c.id}
                 className={
@@ -828,7 +1006,11 @@ export function Timeline() {
                     : "") +
                   (c.disabled ? " disabled-clip" : "")
                 }
-                style={{ left: show.start * ppf, width: w }}
+                style={{
+                  left: show.start * ppf,
+                  width: show.duration * ppf,
+                  minWidth: 3,
+                }}
                 onPointerDown={(e) => begin(e, "move", c, t)}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -851,7 +1033,7 @@ export function Timeline() {
                 }}
               >
                 {sound && a ? (
-                  <Wave a={a} c={c} width={w} fps={p.fps} />
+                  <Wave a={a} c={c} fps={p.fps} />
                 ) : a && s.paths[a.id]?.thumb ? (
                   <span
                     className="thumbstrip"
@@ -861,151 +1043,161 @@ export function Timeline() {
                     }}
                   />
                 ) : null}
-                <span className="nle-name">{c.text ?? c.name}</span>
-                {sound && (
-                  <>
-                    <svg
-                      className="rubber"
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                    >
-                      <path
-                        d={[false, true]
-                          .map((out) => {
-                            const points = Array.from(
-                              { length: 25 },
-                              (_, i) => {
-                                const t = i / 24,
-                                  x =
-                                    (t * 100 * (out ? fadeOut : fadeIn)) /
-                                    c.duration;
-                                return (
-                                  (out ? 100 - x : x) +
-                                  " " +
-                                  (100 - 100 * fadeLevel(t, c.fadeCurve))
+                {detail && <span className="nle-name">{c.text ?? c.name}</span>}
+                {sound &&
+                  (detail ||
+                    c.keys.length > 0 ||
+                    fadeIn > 0 ||
+                    fadeOut > 0) && (
+                    <>
+                      <svg
+                        className="rubber"
+                        viewBox="0 0 100 100"
+                        preserveAspectRatio="none"
+                      >
+                        {(fadeIn > 0 || fadeOut > 0) && (
+                          <path
+                            d={[false, true]
+                              .map((out) => {
+                                const points = Array.from(
+                                  { length: 25 },
+                                  (_, i) => {
+                                    const t = i / 24,
+                                      x =
+                                        (t * 100 * (out ? fadeOut : fadeIn)) /
+                                        c.duration;
+                                    return (
+                                      (out ? 100 - x : x) +
+                                      " " +
+                                      (100 - 100 * fadeLevel(t, c.fadeCurve))
+                                    );
+                                  },
                                 );
-                              },
-                            );
-                            return (
-                              "M" +
-                              (out ? 100 : 0) +
-                              " 0 L" +
-                              points.join(" L") +
-                              " Z"
-                            );
-                          })
-                          .join(" ")}
-                        fill="#101d18"
-                        fillOpacity=".5"
-                        stroke="#cfdfcf"
-                        strokeOpacity=".6"
-                        strokeWidth=".7"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                      <polyline
-                        points={gainPts
-                          .map(
-                            (k) =>
-                              (100 *
-                                (own?.mode === "key" && c.keys[own.key] === k
-                                  ? own.start
-                                  : k.frame)) /
-                                c.duration +
-                              "," +
-                              100 *
-                                heightDB(
-                                  displayGain +
-                                    (own?.mode === "key" &&
-                                    c.keys[own.key] === k
-                                      ? own.db
-                                      : k.db),
-                                ),
-                          )
-                          .join(" ")}
-                        fill="none"
-                        className="gain-line"
-                        stroke="#fff7ed"
-                        strokeWidth="2"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                      <polyline
-                        aria-label="Volume line"
-                        points={gainPts
-                          .map(
-                            (k) =>
-                              (100 *
-                                (own?.mode === "key" && c.keys[own.key] === k
-                                  ? own.start
-                                  : k.frame)) /
-                                c.duration +
-                              "," +
-                              100 *
-                                heightDB(
-                                  displayGain +
-                                    (own?.mode === "key" &&
-                                    c.keys[own.key] === k
-                                      ? own.db
-                                      : k.db),
-                                ),
-                          )
-                          .join(" ")}
-                        fill="none"
-                        stroke="transparent"
-                        strokeWidth="10"
-                        vectorEffect="non-scaling-stroke"
-                        style={{ pointerEvents: "stroke", cursor: "ns-resize" }}
-                        onPointerDown={(e) =>
-                          begin(
-                            e as unknown as React.PointerEvent<HTMLElement>,
-                            "gain",
-                            c,
-                            t,
-                          )
-                        }
-                      />
-                    </svg>
-                    {c.keys.map((k, i) => (
-                      <i
-                        className="gain-key"
-                        role="button"
-                        aria-label={"Gain keyframe " + (i + 1)}
-                        key={i}
-                        style={{
-                          left:
-                            (own?.mode === "key" && own.key === i
-                              ? own.start
-                              : k.frame) * ppf,
-                          top:
-                            heightDB(
-                              c.gainDb +
-                                (own?.mode === "key" && own.key === i
-                                  ? own.db
-                                  : k.db),
-                            ) *
-                              100 +
-                            "%",
-                        }}
-                        onPointerDown={(e) => begin(e, "key", c, t, i)}
-                      />
-                    ))}
-                  </>
-                )}
-                {(["fadeIn", "fadeOut"] as const).map((edge) => (
-                  <i
-                    key={edge}
-                    title={
-                      (sound ? "Audio" : "Video") +
-                      (edge === "fadeIn" ? " fade in" : " fade out")
-                    }
-                    className="fade-handle"
-                    style={
-                      edge === "fadeIn"
-                        ? { left: Math.max(3, fadeIn * ppf) }
-                        : { right: Math.max(3, fadeOut * ppf) }
-                    }
-                    onPointerDown={(e) => begin(e, edge, c, t)}
-                  />
-                ))}
+                                return (
+                                  "M" +
+                                  (out ? 100 : 0) +
+                                  " 0 L" +
+                                  points.join(" L") +
+                                  " Z"
+                                );
+                              })
+                              .join(" ")}
+                            fill="#101d18"
+                            fillOpacity=".5"
+                            stroke="#cfdfcf"
+                            strokeOpacity=".6"
+                            strokeWidth=".7"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        )}
+                        <polyline
+                          points={gainPts
+                            .map(
+                              (k) =>
+                                (100 *
+                                  (own?.mode === "key" && c.keys[own.key] === k
+                                    ? own.start
+                                    : k.frame)) /
+                                  c.duration +
+                                "," +
+                                100 *
+                                  heightDB(
+                                    displayGain +
+                                      (own?.mode === "key" &&
+                                      c.keys[own.key] === k
+                                        ? own.db
+                                        : k.db),
+                                  ),
+                            )
+                            .join(" ")}
+                          fill="none"
+                          className="gain-line"
+                          stroke="#fff7ed"
+                          strokeWidth="2"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <polyline
+                          aria-label="Volume line"
+                          points={gainPts
+                            .map(
+                              (k) =>
+                                (100 *
+                                  (own?.mode === "key" && c.keys[own.key] === k
+                                    ? own.start
+                                    : k.frame)) /
+                                  c.duration +
+                                "," +
+                                100 *
+                                  heightDB(
+                                    displayGain +
+                                      (own?.mode === "key" &&
+                                      c.keys[own.key] === k
+                                        ? own.db
+                                        : k.db),
+                                  ),
+                            )
+                            .join(" ")}
+                          fill="none"
+                          stroke="transparent"
+                          strokeWidth="10"
+                          vectorEffect="non-scaling-stroke"
+                          style={{
+                            pointerEvents: "stroke",
+                            cursor: "ns-resize",
+                          }}
+                          onPointerDown={(e) =>
+                            begin(
+                              e as unknown as React.PointerEvent<HTMLElement>,
+                              "gain",
+                              c,
+                              t,
+                            )
+                          }
+                        />
+                      </svg>
+                      {c.keys.map((k, i) => (
+                        <i
+                          className="gain-key"
+                          role="button"
+                          aria-label={"Gain keyframe " + (i + 1)}
+                          key={i}
+                          style={{
+                            left:
+                              (own?.mode === "key" && own.key === i
+                                ? own.start
+                                : k.frame) * ppf,
+                            top:
+                              heightDB(
+                                c.gainDb +
+                                  (own?.mode === "key" && own.key === i
+                                    ? own.db
+                                    : k.db),
+                              ) *
+                                100 +
+                              "%",
+                          }}
+                          onPointerDown={(e) => begin(e, "key", c, t, i)}
+                        />
+                      ))}
+                    </>
+                  )}
+                {detail &&
+                  (["fadeIn", "fadeOut"] as const).map((edge) => (
+                    <i
+                      key={edge}
+                      title={
+                        (sound ? "Audio" : "Video") +
+                        (edge === "fadeIn" ? " fade in" : " fade out")
+                      }
+                      className="fade-handle"
+                      style={
+                        edge === "fadeIn"
+                          ? { left: Math.max(3, fadeIn * ppf) }
+                          : { right: Math.max(3, fadeOut * ppf) }
+                      }
+                      onPointerDown={(e) => begin(e, edge, c, t)}
+                    />
+                  ))}
                 {(c.beats || []).map((f) => (
                   <i
                     aria-hidden="true"
@@ -1082,6 +1274,12 @@ export function Timeline() {
     });
   }
   const interval = Math.max(1, Math.ceil(68 / (ppf * p.fps))) * p.fps;
+  const tickSpan = interval * ppf;
+  const firstTick = Math.max(0, Math.floor((offset - 256) / tickSpan));
+  const lastTick = Math.min(
+    Math.ceil((offset + view + 384) / tickSpan),
+    Math.ceil((total * spans) / interval),
+  );
   return (
     <section className="nle">
       <header className="nle-toolbar">
@@ -1174,7 +1372,7 @@ export function Timeline() {
             max={64}
             step={0.1}
             value={s.zoom}
-            onChange={(e) => ui({ zoom: +e.target.value })}
+            onChange={(e) => setZoom(+e.target.value)}
           />
         </label>
       </header>
@@ -1199,62 +1397,101 @@ export function Timeline() {
       <div
         className="nle-scroll"
         ref={scroller}
-        onScroll={(e) => scrollToX(e.currentTarget.scrollLeft)}
+        onScroll={(e) => {
+          const x = e.currentTarget.scrollLeft;
+          if (
+            !live.current &&
+            Math.floor(scroll.current / 128) !== Math.floor(x / 128)
+          )
+            refresh((k) => k + 1);
+          scroll.current = x;
+        }}
       >
-        <div className="nle-content" style={{ width: width + gutter }}>
-          <div className="nle-row ruler3">
-            <div className="track-head">
-              <TimecodeReadout fps={p.fps} />
-            </div>
-            <div
-              className="ticks"
-              onPointerDown={(e) => {
-                if (e.target instanceof HTMLButtonElement) return;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                ui({ playing: false, selected: "", join: "", marker: "" });
-                scrub(
-                  (e.clientX - e.currentTarget.getBoundingClientRect().left) /
-                    ppf,
-                );
-              }}
-              onPointerMove={(e) => {
-                if (e.buttons === 1)
-                  scrub(
-                    (e.clientX - e.currentTarget.getBoundingClientRect().left) /
-                      ppf,
-                  );
-              }}
-            >
-              <CacheLine project={p} ppf={ppf} width={width} />
-              {Array.from({ length: Math.ceil(total / interval) }, (_, i) => (
-                <span key={i} style={{ left: i * interval * ppf }}>
-                  {time(i * interval, p.fps).slice(0, 5)}
-                </span>
-              ))}
-              {beatFrames.map((f) => (
-                <i
-                  aria-hidden="true"
-                  key={f}
-                  className="beat-tick"
-                  style={{ left: f * ppf }}
-                />
-              ))}
-              {p.markers.map((m) => markerButton(m, m.frame * ppf))}
-            </div>
-          </div>
+        <div
+          ref={content}
+          data-detail={s.zoom > 2}
+          className="nle-content"
+          style={{ width: width + gutter }}
+        >
           <div
-            className="new-visual"
-            data-lane="new"
-            data-ppf={ppf}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => drop(e, "new")}
+            className="nle-strip"
+            style={{
+              width:
+                "calc(" + 100 * spans + "% - " + gutter * (spans - 1) + "px)",
+            }}
           >
-            Drop above V tracks to add a layer
+            <div className="nle-rows">
+              <div className="nle-row ruler3">
+                <div className="track-head">
+                  <TimecodeReadout fps={p.fps} />
+                </div>
+                <div
+                  className="ticks"
+                  style={{ width: width * spans }}
+                  onPointerDown={(e) => {
+                    if (e.target instanceof HTMLButtonElement || e.button !== 0)
+                      return;
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    ui({ playing: false, selected: "", join: "", marker: "" });
+                    scrub(
+                      (e.clientX -
+                        e.currentTarget.getBoundingClientRect().left) /
+                        ppf,
+                    );
+                  }}
+                  onPointerMove={(e) => {
+                    if (
+                      e.buttons === 1 &&
+                      e.currentTarget.hasPointerCapture(e.pointerId)
+                    ) {
+                      const rect = scroller.current!.getBoundingClientRect();
+                      const x = Math.max(
+                        rect.left + gutter,
+                        Math.min(rect.right - 1, e.clientX),
+                      );
+                      scrub(
+                        (x - e.currentTarget.getBoundingClientRect().left) /
+                          ppf,
+                      );
+                    }
+                  }}
+                >
+                  <CacheLine project={p} total={total * spans} />
+                  {Array.from({ length: lastTick - firstTick }, (_, index) => {
+                    const i = firstTick + index;
+                    return (
+                      <span key={i} style={{ left: i * tickSpan }}>
+                        {time(i * interval, p.fps).slice(0, 5)}
+                      </span>
+                    );
+                  })}
+                  {beatFrames.map((f) => (
+                    <i
+                      aria-hidden="true"
+                      key={f}
+                      className="beat-tick"
+                      style={{ left: f * ppf }}
+                    />
+                  ))}
+                  {p.markers.map((m) => markerButton(m, m.frame * ppf))}
+                </div>
+              </div>
+              <div
+                className="new-visual"
+                data-lane="new"
+                data-ppf={ppf}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => drop(e, "new")}
+              >
+                <span>Drop above V tracks to add a layer</span>
+              </div>
+              {[...visual].reverse().map((t, i) => row(t, visual.length - i))}
+              <div className="av-divider" />
+              {audio.map((t, i) => row(t, i + 1))}
+              <Cursor ppf={ppf} left={gutter} />
+            </div>
           </div>
-          {[...visual].reverse().map((t, i) => row(t, visual.length - i))}
-          <div className="av-divider" />
-          {audio.map((t, i) => row(t, i + 1))}
-          <Cursor ppf={ppf} left={gutter} />
         </div>
       </div>
     </section>

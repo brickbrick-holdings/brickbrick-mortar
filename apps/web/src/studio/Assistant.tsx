@@ -400,6 +400,31 @@ type Op =
   | { op: "director"; label: string; project: Project };
 const recipes = [
   [
+    "macro.pacing",
+    "Tighten pacing",
+    "Shape the first 30 seconds with editable speed keys.",
+  ],
+  [
+    "macro.beat_montage",
+    "Beat montage",
+    "Cut indexed shots to the music track.",
+  ],
+  [
+    "macro.jl_cut",
+    "J cut",
+    "Lead the picture by six frames. Type L cut for a trailing edit.",
+  ],
+  [
+    "macro.broll_on_transcript",
+    "B-roll on transcript",
+    "Select a cutaway. Quote a phrase in your request to target it.",
+  ],
+  [
+    "macro.mix_and_level",
+    "Mix and level",
+    "Select music to duck beneath dialogue. Target -16 LUFS.",
+  ],
+  [
     "match",
     "Smart match-cut ordering",
     "Order shots by their incoming and outgoing motion.",
@@ -443,6 +468,13 @@ const recipes = [
   ],
 ] as const;
 function recipeFor(text: string) {
+  if (/\b[jl][ -]cut\b/i.test(text)) return "macro.jl_cut";
+  if (/b.?roll.*(transcript|say|spoken|dialogue|")/i.test(text))
+    return "macro.broll_on_transcript";
+  if (/mix and level|level .*lufs/i.test(text)) return "macro.mix_and_level";
+  if (/beat montage/i.test(text)) return "macro.beat_montage";
+  if (/^tighten pacing(?: in the first \d+ seconds)?$/i.test(text))
+    return "macro.pacing";
   if (
     [/tighten|pacing/i, /zoom|punch.in/i, /duck/i, /match.?cut|b.roll/i].filter(
       (r) => r.test(text),
@@ -584,6 +616,7 @@ export function Assistant({ settings }: { settings: () => void }) {
       const recipe = recipeFor(raw);
       if (recipe && !vision) {
         if (
+          recipe === "macro.beat_montage" ||
           recipe === "match" ||
           recipe === "assemble" ||
           (recipe === "compound" && /match|b.roll/i.test(raw))

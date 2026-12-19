@@ -65,6 +65,15 @@ test("stdio resources, compact changes and history", () => {
       return msg.result;
     });
   assert(results[0].capabilities.resources);
+  for (const id of [
+    "jl_cut",
+    "broll_on_transcript",
+    "mix_and_level",
+    "pacing",
+    "beat_montage",
+  ]) {
+    assert(results[1].tools.some((t) => t.name === "macro." + id));
+  }
   assert(results[1].tools.every((t) => t.inputSchema.type === "object"));
   assert.equal(results[2].structuredContent.revision, 1);
   assert(JSON.stringify(results[3]).length < 4096);

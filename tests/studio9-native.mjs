@@ -194,6 +194,12 @@ export async function check({ page, invoke, root }) {
       const x = el.clientWidth * 0.4;
       const tick = () => new Promise((r) => requestAnimationFrame(r));
       const scale = () => parseFloat(timeline.style.width) - 144;
+      const cursor = document.querySelector(".playhead3");
+      const head = () =>
+        cursor.getBoundingClientRect().left -
+        timeline.getBoundingClientRect().left -
+        144;
+      const frameFraction = head() / scale();
       const measure = async (deltaY) => {
         const before = performance.now(),
           at = (x + el.scrollLeft) / scale();
@@ -206,11 +212,23 @@ export async function check({ page, invoke, root }) {
             cancelable: true,
           }),
         );
+        const handler = performance.now() - before;
         await tick();
         const elapsed = performance.now() - before;
         await tick();
-        return { elapsed, drift: Math.abs(at * scale() - el.scrollLeft - x) };
+        return {
+          elapsed,
+          handler,
+          headError: Math.abs(head() - frameFraction * scale()),
+          drift: Math.abs(at * scale() - el.scrollLeft - x),
+        };
       };
+      const idle = [];
+      for (let i = 0; i < 10; i++) {
+        const start = performance.now();
+        await tick();
+        idle.push(performance.now() - start);
+      }
       const initial = document.querySelectorAll(".nle-clip").length;
       await measure(-1090);
       const zoomed = document.querySelectorAll(".nle-clip").length;
@@ -218,17 +236,43 @@ export async function check({ page, invoke, root }) {
       for (let i = 0; i < 20; i++) a.push(await measure(i % 2 ? -80 : 80));
       const times = a.map((v) => v.elapsed).sort((a, b) => a - b);
       return {
+        idleMaxMs: Math.max(...idle),
+        maxHandlerMs: Math.max(...a.map((v) => v.handler)),
+        slowFrames: a.flatMap((v, i) =>
+          v.elapsed > 16.6 ? [[i, Math.round(v.elapsed * 10) / 10]] : [],
+        ),
         initial,
         zoomed,
         medianMs: times[10],
         maxMs: times.at(-1),
         maxDriftPx: Math.max(...a.map((v) => v.drift)),
+        maxPlayheadErrorPx: Math.max(...a.map((v) => v.headError)),
       };
     });
     console.log("Dense sequence measurements", JSON.stringify(perf));
+    const waveforms = await page.evaluate(() => {
+      const images = [
+        ...document.querySelectorAll(".nle-clip.sound .waveform"),
+      ];
+      return {
+        count: images.length,
+        distinct: new Set(images.map((i) => i.currentSrc)).size,
+        ready: images.every((i) => i.complete && i.naturalWidth === 512),
+      };
+    });
+    assert(waveforms.count > 0 && waveforms.ready);
+    assert.equal(waveforms.distinct, 1);
+    console.log(
+      "PASS repeated audio reuses a single decoded waveform",
+      waveforms.count,
+    );
     assert.equal(finished - start, 0);
     assert.equal(perf.initial, 500);
     assert(perf.zoomed < 100);
+    assert(
+      perf.maxPlayheadErrorPx < 0.5,
+      "Playhead moved off the current frame",
+    );
     assert(
       perf.maxMs <= 16.6 && perf.maxDriftPx === 0,
       "Dense timeline frame or position gate failed",

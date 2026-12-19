@@ -1,15 +1,20 @@
+pub mod http;
 use super::*;
 use mortar_context::editorial::{compound, diff, outline, report};
 use mortar_engine::model::Project;
 use std::{collections::VecDeque, sync::Arc};
 #[derive(Default)]
 pub struct Server {
+    pub library: Option<std::path::PathBuf>,
     current: Option<Session>,
     revision: u64,
     history: VecDeque<(u64, Arc<Project>)>,
 }
 fn tools() -> Value {
     let mut list = registry().as_array().unwrap().clone();
+    for (name, description) in mortar_context::macros::SKILLS {
+        list.push(json!({"name":name,"description":description,"inputSchema":mortar_context::macros::schema()}))
+    }
     let empty = json!({"type":"object","properties":{},"additionalProperties":false});
     for (name, desc, schema) in [
         (
@@ -98,7 +103,15 @@ impl Server {
             "critique.sequence_report" => return Ok(report(self.project()?)),
             _ => {}
         }
-        let (cmd, params) = if id == "macro.direct" {
+        let (cmd, params) = if mortar_context::macros::SKILLS.iter().any(|s| s.0 == id) {
+            let result = mortar_context::macros::run(
+                self.project()?.clone(),
+                id,
+                args,
+                self.library.as_deref(),
+            )?;
+            ("timeline.replace", json!({"project":result["project"]}))
+        } else if id == "macro.direct" {
             let ids = if args["ids"].is_null() {
                 Vec::<String>::new()
             } else {
@@ -181,5 +194,22 @@ impl Server {
             }
             _ => Err("Unknown method".into()),
         }
+    }
+}
+
+impl Server {
+    pub fn reply(&mut self, req: &Value) -> Value {
+        let mut res = json!({"jsonrpc":"2.0","id":req["id"]});
+        match self.call(req) {
+            Ok(v) => res["result"] = v,
+            Err(e) if req["method"] == "tools/call" => {
+                res["result"] = json!({"isError":true,"content":[{"type":"text","text":e}]})
+            }
+            Err(e) => {
+                res["error"] =
+                    json!({"code":if e=="Unknown method"{-32601}else{-32602},"message":e})
+            }
+        }
+        res
     }
 }

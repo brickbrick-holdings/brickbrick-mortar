@@ -19,9 +19,9 @@ export function Cursor({ ppf, left }: { ppf: number; left: number }) {
     const update = () => {
       if (ref.current)
         ref.current.style.transform =
-          "translate3d(" +
-          Math.round(ppf * usePlayhead.getState().frame) +
-          "px,0,0)";
+          "translate3d(calc(var(--gesture-scale, 1) * " +
+          ppf * usePlayhead.getState().frame +
+          "px),0,0)";
     };
     update();
     return usePlayhead.subscribe(update);

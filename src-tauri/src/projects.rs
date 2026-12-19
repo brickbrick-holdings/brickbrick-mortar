@@ -400,3 +400,130 @@ pub async fn normal_gain(
     }
     Ok((-1. - peak).clamp(-24., 24.))
 }
+
+// The only source of a document path is a native picker. Never use a path
+// supplied by a project, its media, the assistant, or a webview argument.
+pub fn documents(app: &tauri::AppHandle) -> R<PathBuf> {
+    use tauri::Manager;
+    let path = app
+        .path()
+        .document_dir()
+        .map_err(msg)?
+        .join("Mortar Projects");
+    std::fs::create_dir_all(&path).map_err(msg)?;
+    Ok(path)
+}
+
+pub fn filename(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .take(96)
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches([' ', '.']);
+    let base = stem
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && base.ends_with(|c: char| c.is_ascii_digit()));
+    if stem.is_empty() {
+        "Untitled.mortar".into()
+    } else if reserved {
+        format!("_{stem}.mortar")
+    } else {
+        format!("{stem}.mortar")
+    }
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Link {
+    pub path: PathBuf,
+    hash: String,
+}
+fn sidecar(st: &Studio, id: &str) -> R<PathBuf> {
+    if !valid_id(id) {
+        return Err("Invalid project ID".into());
+    }
+    Ok(st.root.join("projects").join(format!("{id}.link")))
+}
+fn digest(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+fn read_link(st: &Studio, id: &str) -> R<Option<Link>> {
+    let p = sidecar(st, id)?;
+    if !p.try_exists().map_err(msg)? {
+        return Ok(None);
+    }
+    let link: Link = serde_json::from_slice(&std::fs::read(p).map_err(msg)?).map_err(msg)?;
+    if !link.path.is_absolute() || !is_document(&link.path) {
+        return Err("Invalid file link. Use Save As.".into());
+    }
+    Ok(Some(link))
+}
+pub fn is_document(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("mortar"))
+}
+pub fn bind(st: &Studio, id: &str, path: &Path, bytes: &[u8]) -> R<()> {
+    let p = sidecar(st, id)?;
+    std::fs::create_dir_all(st.root.join("projects")).map_err(msg)?;
+    atomic(
+        &p,
+        &serde_json::to_vec(&Link {
+            path: path.into(),
+            hash: digest(bytes),
+        })
+        .map_err(msg)?,
+    )
+}
+pub fn destination(st: &Studio, id: &str) -> R<Option<PathBuf>> {
+    let Some(link) = read_link(st, id)? else {
+        return Ok(None);
+    };
+    if !link.path.is_file() {
+        return Ok(None);
+    }
+    if digest(&std::fs::read(&link.path).map_err(msg)?) != link.hash {
+        return Err("This file changed on disk. Reopen it or use Save As.".into());
+    }
+    Ok(Some(link.path))
+}
+#[tauri::command]
+pub async fn project_link(st: State<'_, Studio>, project: Project) -> R<Option<Value>> {
+    let Some(id) = project.project_id.as_deref() else {
+        return Ok(None);
+    };
+    let Some(link) = read_link(&st, id)? else {
+        return Ok(None);
+    };
+    let clean = std::fs::read(&link.path).ok().is_some_and(|b| {
+        digest(&b) == link.hash
+            && serde_json::from_slice::<Project>(&b)
+                .ok()
+                .is_some_and(|doc| {
+                    serde_json::to_value(doc).ok() == serde_json::to_value(&project).ok()
+                })
+    });
+    Ok(Some(json!({"path":link.path,"clean":clean})))
+}
+
+#[test]
+fn document_names() {
+    assert_eq!(filename(".. .."), "Untitled.mortar");
+    assert_eq!(filename(" LPT1. "), "_LPT1.mortar");
+    assert_eq!(filename("1/2:3?"), "1_2_3_.mortar");
+}

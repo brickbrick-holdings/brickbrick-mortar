@@ -68,6 +68,7 @@ def compare(label, source, height, count, reference, encoders, sound=None):
             require(size <= min(bound, ratio * baseline), dest.name + " size")
             require(psnr >= 38 and ssim >= .96, dest.name + " fidelity")
         elif height == 1080:
+            require(psnr >= 40, dest.name + " OS PSNR")
             require(size <= min(200000, 2.5 * baseline), dest.name + " OS size")
 
 

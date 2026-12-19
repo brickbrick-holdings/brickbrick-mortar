@@ -144,3 +144,119 @@ fn compact_five_turns() {
         p = next;
     }
 }
+
+#[test]
+fn split_edits_shift_audio_only_and_respect_handles() {
+    use mortar_context::macros::run;
+    let mut p = sequence();
+    let mut cuts = p.tracks[0].clips.clone();
+    for c in &mut cuts {
+        c.id.push_str("_audio")
+    }
+    p.tracks[1].clips = cuts;
+    for (direction, at) in [("J", 54), ("L", 66)] {
+        let v = run(
+            p.clone(),
+            "macro.jl_cut",
+            &json!({"direction":direction,"frames":6}),
+            None,
+        )
+        .unwrap();
+        let doc: Project = serde_json::from_value(v["project"].clone()).unwrap();
+        assert_eq!(doc.tracks[0].clips[1].start, 60);
+        assert_eq!(doc.tracks[1].clips[1].start, at);
+        assert_eq!(doc.transitions[0].kind, "power");
+        assert_eq!(doc.end(), 120);
+    }
+    p.tracks[1].clips[1].source_in = 0.;
+    assert!(run(p, "macro.jl_cut", &json!({"direction":"J"}), None).is_err());
+}
+#[test]
+fn pacing_and_measured_beats() {
+    use mortar_context::macros::run;
+    let mut p = sequence();
+    assert!(run(p.clone(), "macro.pacing", &json!({}), None).is_ok());
+    let end = mortar_engine::frame_ticks(p.fps) * 120;
+    p.shot_index = Some(
+        json!({"v1":[{"start":0,"end":end,"energy":0.5}],"v2":[{"start":0,"end":end,"energy":0.7}]}),
+    );
+    let v = run(p, "macro.beat_montage", &json!({}), None).unwrap();
+    let doc: Project = serde_json::from_value(v["project"].clone()).unwrap();
+    assert!(doc
+        .tracks
+        .iter()
+        .any(|t| t.id.starts_with("assembly_") && t.clips[0].duration == 15));
+}
+#[test]
+fn transcript_overlay_is_source_relative() {
+    let p = sequence();
+    let root = std::env::temp_dir().join(format!("mortar-utterance-{}", std::process::id()));
+    let dir = root.join("assets/a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("transcript.json");
+    std::fs::write(
+        &data,
+        br#"{"utterances":[{"start":2.0,"end":3.5,"text":"The city lights"}]}"#,
+    )
+    .unwrap();
+    let result = mortar_context::macros::run(
+        p,
+        "macro.broll_on_transcript",
+        &json!({"ids":["one"],"phrase":"CITY"}),
+        Some(&root),
+    );
+    std::fs::remove_file(data).unwrap();
+    for d in [&dir, &root.join("assets"), &root] {
+        let _ = std::fs::remove_dir(d);
+    }
+    let v = result.unwrap();
+    let clip = &v["project"]["tracks"][1]["clips"][0];
+    assert_eq!(clip["start"], 30);
+    assert_eq!(clip["duration"], 45);
+}
+#[cfg(windows)]
+#[test]
+fn mix_measures_the_ducked_bus() {
+    let mut p = sequence();
+    let mut voice = p.tracks[1].clone();
+    voice.id = "dialogue".into();
+    let c = &mut voice.clips[0];
+    c.id = "speech".into();
+    c.duration = 60;
+    c.beats.clear();
+    c.gain_db = 0.;
+    p.tracks.push(voice);
+    let root = std::env::temp_dir().join(format!("mortar-level-{}", std::process::id()));
+    let dir = root.join("assets/a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("source.wav");
+    let mut wav = b"RIFF".to_vec();
+    let size = 48000u32 * 6 * 4;
+    wav.extend((size + 36).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    for x in [16u32, 131073, 48000, 192000, 1048580] {
+        wav.extend(x.to_le_bytes())
+    }
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    for i in 0..size / 4 {
+        let sample = (6500. * (i as f32 * 0.0576).sin()) as i16;
+        for _ in 0..2 {
+            wav.extend(sample.to_le_bytes())
+        }
+    }
+    std::fs::write(&file, wav).unwrap();
+    let result = mortar_context::macros::run(
+        p,
+        "macro.mix_and_level",
+        &json!({"ids":["song"]}),
+        Some(&root),
+    );
+    std::fs::remove_file(file).unwrap();
+    for d in [&dir, &root.join("assets"), &root] {
+        let _ = std::fs::remove_dir(d);
+    }
+    let doc: Project = serde_json::from_value(result.unwrap()["project"].clone()).unwrap();
+    assert!(doc.master.db.abs() > 0.01);
+    assert!(doc.tracks[1].clips[0].keys.iter().any(|k| k.db < 0.));
+}

@@ -225,6 +225,17 @@ pub fn nv12_matrix(
     height: usize,
     matrix: ColorMatrix,
 ) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    nv12_into(rgb, width, height, matrix, &mut out)?;
+    Ok(out)
+}
+pub(crate) fn nv12_into(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    matrix: ColorMatrix,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
     let [yr, yg, yb, ur, ug, vgreen, vb] = match matrix {
         ColorMatrix::Bt709 => [47, 157, 16, -26, -87, -102, -10],
         ColorMatrix::Bt601 => [66, 129, 25, -38, -74, -94, -18],
@@ -236,27 +247,47 @@ pub fn nv12_matrix(
     {
         return Err("Invalid RGB frame".into());
     }
-    let mut out = vec![0; width * height * 3 / 2];
+    out.resize(width * height * 3 / 2, 0);
     let (y, uv) = out.split_at_mut(width * height);
-    for row in (0..height).step_by(2) {
-        for x in (0..width).step_by(2) {
-            let k = row * width + x;
-            let (mut r, mut g, mut b) = (0, 0, 0);
-            for i in [k, k + 1, k + width, k + width + 1] {
-                let (a, c, d) = (
-                    rgb[i * 3] as i32,
-                    rgb[i * 3 + 1] as i32,
-                    rgb[i * 3 + 2] as i32,
-                );
-                y[i] = (16 + ((yr * a + yg * c + yb * d + 128) >> 8)) as u8;
-                r += a;
-                g += c;
-                b += d;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8)
+        .min((height / 128).max(1));
+    let band = height.div_ceil(workers).next_multiple_of(2) * width;
+    let convert = |rgb: &[u8], y: &mut [u8], uv: &mut [u8]| {
+        for row in (0..y.len() / width).step_by(2) {
+            for x in (0..width).step_by(2) {
+                let k = row * width + x;
+                let (mut r, mut g, mut b) = (0, 0, 0);
+                for i in [k, k + 1, k + width, k + width + 1] {
+                    let (a, c, d) = (
+                        rgb[i * 3] as i32,
+                        rgb[i * 3 + 1] as i32,
+                        rgb[i * 3 + 2] as i32,
+                    );
+                    y[i] = (16 + ((yr * a + yg * c + yb * d + 128) >> 8)) as u8;
+                    r += a;
+                    g += c;
+                    b += d;
+                }
+                let j = row / 2 * width + x;
+                uv[j] = (128 + ((ur * r + ug * g + 112 * b + 512) >> 10)) as u8;
+                uv[j + 1] = (128 + ((112 * r + vgreen * g + vb * b + 512) >> 10)) as u8;
             }
-            let j = row / 2 * width + x;
-            uv[j] = (128 + ((ur * r + ug * g + 112 * b + 512) >> 10)) as u8;
-            uv[j + 1] = (128 + ((112 * r + vgreen * g + vb * b + 512) >> 10)) as u8;
         }
+    };
+    if workers == 1 {
+        convert(rgb, y, uv)
+    } else {
+        std::thread::scope(|s| {
+            for ((a, b), c) in y
+                .chunks_mut(band)
+                .zip(uv.chunks_mut(band / 2))
+                .zip(rgb.chunks(3 * band))
+            {
+                s.spawn(move || convert(c, a, b));
+            }
+        });
     }
-    Ok(out)
+    Ok(())
 }

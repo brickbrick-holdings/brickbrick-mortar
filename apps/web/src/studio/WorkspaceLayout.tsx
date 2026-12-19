@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import {
   ui,
+  documentAction,
+  error,
   useUI,
   useProject,
   beginTransaction,
@@ -129,6 +131,9 @@ export function WorkspaceButtons({
     if (open) ref.current?.showModal();
   }, [open]);
   const acts: [string, () => void][] = [
+    ["Save", () => void documentAction("save").catch(error)],
+    ["Save As .mortar", () => void documentAction("as").catch(error)],
+    ["Open .mortar", () => void documentAction("open").catch(error)],
     ["Settings", settings],
     ["Export sequence", exportMovie],
     ["Toggle media bin", () => update({ leftHidden: !s.leftHidden })],

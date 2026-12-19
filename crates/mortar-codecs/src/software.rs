@@ -49,6 +49,7 @@ impl Bits {
 pub struct Writer {
     out: BufWriter<File>,
     video: avc::Stream,
+    yuv: Vec<u8>,
     audio: aac::Stream,
     mux: mp4::Index,
 
@@ -78,6 +79,7 @@ impl Writer {
         Ok(Self {
             out,
             video,
+            yuv: vec![],
             audio: aac::Stream::new(),
             mux,
 
@@ -120,8 +122,18 @@ impl Writer {
         if pcm.len() % 2 != 0 {
             return Err("Incomplete stereo pair".into());
         }
-        let frame = crate::nv12(rgb, self.video.w, self.video.h)?;
-        let (bytes, key) = self.video.encode(&frame);
+        crate::nv12_into(
+            rgb,
+            self.video.w,
+            self.video.h,
+            if self.video.h >= 720 {
+                crate::ColorMatrix::Bt709
+            } else {
+                crate::ColorMatrix::Bt601
+            },
+            &mut self.yuv,
+        )?;
+        let (bytes, key) = self.video.encode(&self.yuv);
         self.mux
             .video(&mut self.out, &bytes, key)
             .map_err(|e| e.to_string())?;

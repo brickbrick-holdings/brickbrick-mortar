@@ -405,3 +405,67 @@
   width: 9px;
   height: 9px;
 }
+
+.bar3 .save9 {
+  position: relative;
+  flex-shrink: 0;
+  gap: 5px;
+}
+.save9[data-dirty="true"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent, #c8452d);
+}
+@media (max-width: 1050px) {
+  .save9 span {
+    display: none;
+  }
+}
+
+/* The sticky gutter also covers the drop zone, track divider and empty area. */
+.nle-scroll {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.nle-strip {
+  min-height: 100%;
+  position: relative;
+  display: grid;
+  grid-template-columns: 100%;
+  overflow: clip;
+}
+.nle-rows,
+.nle-strip::before {
+  grid-area: 1 / 1;
+}
+.nle-strip::before {
+  content: "";
+  position: sticky;
+  left: 0;
+  width: 144px;
+  z-index: 4;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.nle-scroll .playhead3 {
+  z-index: 3;
+}
+.nle-scroll .new-visual {
+  margin-left: 144px;
+}
+.new-visual > span {
+  position: sticky;
+  left: 152px;
+  pointer-events: none;
+}
+.nle-content :is(.ticks, .nle-lane) {
+  transform-origin: 0 0;
+}
+.nle-content[data-detail="true"] :is(.ticks, .nle-lane) {
+  will-change: transform;
+}

@@ -109,7 +109,15 @@ try {
   });
   await page.locator(".bar3").waitFor({ timeout: 600000 });
   console.log("Ready (ms)", Date.now() - start);
-  if (native) {
+  if (native && process.argv.includes("--transport")) {
+    await import("../tests/transport-native.mjs").then((m) =>
+      m.check({root,invoke,page}),
+    );
+  } else if (native && process.argv.includes("--save")) {
+    await import("../tests/save-native.mjs").then((m) =>
+      m.check({page,invoke,pid:child.pid,root}),
+    );
+  } else if (native) {
     await import("../tests/studio8-native.mjs").then((m) =>
       m.check({ root, invoke, page }),
     );

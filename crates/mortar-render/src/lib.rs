@@ -33,26 +33,49 @@ pub fn bezier([a, b, c, d]: [f64; 4], t: f64) -> (f64, f64) {
 #[cfg(feature = "gpu")]
 pub mod gpu {
     use super::*;
+    use std::sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    };
     use wgpu::{util::DeviceExt, *};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    #[derive(Clone)]
+    pub struct SurfaceHandle {
+        buffer: Arc<Buffer>,
+        id: u64,
+        len: usize,
+        owner: u64,
+    }
+    struct Group {
+        ids: [u64; 4],
+        fast: bool,
+        params: Buffer,
+        bind: BindGroup,
+    }
     struct Pool {
         surfaces: [Buffer; 2],
         cpu: Buffer,
-        layers: Vec<(Buffer, Buffer)>,
+        groups: Vec<Group>,
     }
     pub struct Compositor {
+        owner: u64,
         pool: std::sync::Mutex<Option<Pool>>,
         device: Device,
         queue: Queue,
         pipeline: ComputePipeline,
         layer: ComputePipeline,
+        normal: ComputePipeline,
         pub adapter: String,
     }
     impl Compositor {
         pub async fn new() -> Result<Self, String> {
-            let adapter = Instance::default()
-                .request_adapter(&RequestAdapterOptions::default())
-                .await
-                .ok_or("No GPU adapter")?;
+            let adapter = Instance::new(InstanceDescriptor {
+                backends: util::backend_bits_from_env().unwrap_or(Backends::all()),
+                ..Default::default()
+            })
+            .request_adapter(&RequestAdapterOptions::default())
+            .await
+            .ok_or("No GPU adapter")?;
             let (device, queue) = adapter
                 .request_device(&DeviceDescriptor::default(), None)
                 .await
@@ -76,11 +99,20 @@ pub mod gpu {
                 label: None,
                 layout: None,
                 module: &module,
-                entry_point: "layer",
+                entry_point: "layers4",
+                compilation_options: Default::default(),
+            });
+            let normal = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: "normal4",
                 compilation_options: Default::default(),
             });
             Ok(Self {
+                normal,
                 pool: Default::default(),
+                owner: NEXT.fetch_add(1, Ordering::Relaxed),
                 layer,
                 adapter: format!(
                     "{:?} {}",
@@ -95,25 +127,94 @@ pub mod gpu {
         pub fn layer(&self, bg: &[u8], src: &[u8], params: &[f32]) -> Result<Vec<u8>, String> {
             self.layers(bg, &[(src, params)])
         }
-        /// Alternate surfaces between dispatches. There is one submit and one readback.
+        pub fn upload_surface(&self, data: &[u8]) -> Result<SurfaceHandle, String> {
+            if data.is_empty() || data.len() > 128 << 20 {
+                return Err("Unsupported surface size".into());
+            }
+            let buffer = self.device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some("Mortar source"),
+                contents: data,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            });
+            Ok(SurfaceHandle {
+                buffer: Arc::new(buffer),
+                len: data.len(),
+                id: NEXT.fetch_add(1, Ordering::Relaxed),
+                owner: self.owner,
+            })
+        }
+        pub fn update_surface(&self, s: &mut SurfaceHandle, data: &[u8]) -> Result<(), String> {
+            if s.owner != self.owner {
+                return Err("Foreign device".into());
+            }
+            if data.len() != s.len || data.len() % 4 != 0 || Arc::strong_count(&s.buffer) > 1 {
+                *s = self.upload_surface(data)?;
+            } else {
+                self.queue.write_buffer(&s.buffer, 0, data)
+            }
+            Ok(())
+        }
         pub fn layers(&self, bg: &[u8], inputs: &[(&[u8], &[f32])]) -> Result<Vec<u8>, String> {
             if inputs.is_empty() {
                 return Ok(bg.to_vec());
             }
-            let bytes = bg.len() as u64;
-            if bg.is_empty() || bytes > 65535 * 1024 || inputs.len() > 64 {
-                return Err("Unsupported surface".into());
+            if inputs.len() > 64 {
+                return Err("Too many layers".into());
             }
+            let uploads = inputs
+                .iter()
+                .map(|(data, _)| self.upload_surface(data))
+                .collect::<Result<Vec<_>, _>>()?;
+            let layers = uploads
+                .iter()
+                .zip(inputs)
+                .map(|(h, (_, p))| (h, *p))
+                .collect::<Vec<_>>();
+            self.compose_surfaces(Some(bg), &layers)
+        }
+        pub fn compose_surfaces(
+            &self,
+            bg: Option<&[u8]>,
+            inputs: &[(&SurfaceHandle, &[f32])],
+        ) -> Result<Vec<u8>, String> {
+            let mut out = vec![];
+            self.layers_into(bg, inputs, &mut out)?;
+            Ok(out)
+        }
+        /// None starts from opaque black. One readback even for multiple batches.
+        pub fn layers_into(
+            &self,
+            bg: Option<&[u8]>,
+            inputs: &[(&SurfaceHandle, &[f32])],
+            out: &mut Vec<u8>,
+        ) -> Result<(), String> {
+            if inputs.is_empty() || inputs.len() > 64 {
+                return Err("Expected one to 64 layers".into());
+            }
+            let first = inputs[0].1;
             for &(src, p) in inputs {
-                if p.len() < 16
-                    || p[..4].iter().any(|v| !(1.0..=65536.).contains(v))
-                    || bg.len() != p[0] as usize * p[1] as usize * 4
-                    || src.len() != p[2] as usize * p[3] as usize * 4
-                    || src.len() > 128 << 20
+                if src.owner != self.owner
+                    || p.len() < 16
                     || p.len() > 1 << 20
+                    || p[..4]
+                        .iter()
+                        .any(|v| !(1.0..=65536.).contains(v) || v.fract() != 0.)
+                    || p[..2] != first[..2]
+                    || !(0.0..=64.).contains(&p[9])
+                    || p.len() < 16 + 3 * (p[9] as usize).pow(3)
                 {
-                    return Err("Unsupported layer surface".into());
+                    return Err("Unsupported layer".into());
                 }
+                let (w, h) = (p[2] as usize, p[3] as usize);
+                if src.len != w * h * 4
+                    && !(p[14] > 0. && (w | h) & 1 == 0 && src.len == w * h * 3 / 2)
+                {
+                    return Err("Inconsistent input dimensions".into());
+                }
+            }
+            let bytes = first[0] as u64 * first[1] as u64 * 4;
+            if bytes > 65535 * 1024 || bg.is_some_and(|b| b.len() as u64 != bytes) {
+                return Err("Unsupported output dimensions".into());
             }
             let d = &self.device;
             let mut cache = self.pool.lock().map_err(|_| "Compositor unavailable")?;
@@ -132,51 +233,87 @@ pub mod gpu {
                         make(bytes, storage | BufferUsages::COPY_SRC)
                     }),
                     cpu: make(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ),
-                    layers: vec![],
-                });
+                    groups: vec![],
+                })
             }
             let pool = cache.as_mut().unwrap();
-            self.queue.write_buffer(&pool.surfaces[0], 0, bg);
+            if let Some(bg) = bg {
+                self.queue.write_buffer(&pool.surfaces[0], 0, bg)
+            }
             let mut encoder = d.create_command_encoder(&Default::default());
-            pool.layers.truncate(inputs.len());
-            for (i, &(image, params)) in inputs.iter().enumerate() {
-                let size = image.len() as u64;
-                let len = std::mem::size_of_val(params) as u64;
-                if pool.layers.len() == i {
-                    pool.layers.push((make(size, storage), make(len, storage)))
+            pool.groups.truncate(inputs.len().div_ceil(4));
+            for (i, batch) in inputs.chunks(4).enumerate() {
+                let mut meta = vec![0f32; 16];
+                meta[0] = batch.len() as f32;
+                meta[1] = (i == 0 && bg.is_none()) as u8 as f32;
+                meta[2] = 1.;
+                let mut ids = [0; 4];
+                for (j, &(h, p)) in batch.iter().enumerate() {
+                    ids[j] = h.id;
+                    meta[4 + j * 3] = meta.len() as f32;
+                    meta[5 + j * 3] = p.len() as f32;
+                    meta[6 + j * 3] = (h.len != p[2] as usize * p[3] as usize * 4) as u8 as f32;
+                    if p[..2] != p[2..4]
+                        || p[4..8] != [0.5, 0.5, 1., 0.]
+                        || p[9..16].iter().any(|&x| x != 0.)
+                        || (p.len() >= 28
+                            && (p[16] != 0. || p[17] != 0. || p[24..28] != [0., 0., 1., 1.]))
+                    {
+                        meta[2] = 0.
+                    }
+                    meta.extend_from_slice(p);
                 }
-                let (top, mode) = &mut pool.layers[i];
-                if top.size() != size {
-                    *top = make(size, storage)
+                let fast = meta[2] != 0.;
+                let pipeline = if fast { &self.normal } else { &self.layer };
+                let size = meta.len() as u64 * 4;
+                if pool
+                    .groups
+                    .get(i)
+                    .is_none_or(|g| g.fast != fast || g.ids != ids || g.params.size() != size)
+                {
+                    let params = make(size, storage);
+                    let input = |n: usize| batch.get(n).unwrap_or(&batch[0]).0.buffer.as_ref();
+                    let bindings = [
+                        &pool.surfaces[i % 2],
+                        input(0),
+                        &params,
+                        &pool.surfaces[1 - i % 2],
+                        input(1),
+                        input(2),
+                        input(3),
+                    ];
+                    let entries = std::array::from_fn::<_, 7, _>(|k| BindGroupEntry {
+                        binding: k as u32,
+                        resource: bindings[k].as_entire_binding(),
+                    });
+                    let bind = d.create_bind_group(&BindGroupDescriptor {
+                        label: None,
+                        layout: &pipeline.get_bind_group_layout(0),
+                        entries: &entries,
+                    });
+                    let group = Group {
+                        fast,
+                        ids,
+                        params,
+                        bind,
+                    };
+                    if i < pool.groups.len() {
+                        pool.groups[i] = group
+                    } else {
+                        pool.groups.push(group)
+                    }
                 }
-                if mode.size() != len {
-                    *mode = make(len, storage)
-                }
-                self.queue.write_buffer(top, 0, image);
+                let group = &pool.groups[i];
                 self.queue
-                    .write_buffer(mode, 0, bytemuck::cast_slice(params));
-                let bindings = [
-                    &pool.surfaces[i % 2],
-                    &*top,
-                    &*mode,
-                    &pool.surfaces[1 - i % 2],
-                ];
-                let entries = std::array::from_fn::<_, 4, _>(|k| BindGroupEntry {
-                    binding: k as u32,
-                    resource: bindings[k].as_entire_binding(),
-                });
-                let group = d.create_bind_group(&BindGroupDescriptor {
-                    label: None,
-                    layout: &self.layer.get_bind_group_layout(0),
-                    entries: &entries,
-                });
+                    .write_buffer(&group.params, 0, bytemuck::cast_slice(&meta));
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.layer);
-                pass.set_bind_group(0, &group, &[]);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group.bind, &[]);
                 pass.dispatch_workgroups((bytes as u32 / 4).div_ceil(256), 1, 1)
             }
+            let last = &pool.surfaces[pool.groups.len() % 2];
             let cpu = &pool.cpu;
-            encoder.copy_buffer_to_buffer(&pool.surfaces[inputs.len() % 2], 0, cpu, 0, bytes);
+            encoder.copy_buffer_to_buffer(last, 0, cpu, 0, bytes);
             self.queue.submit([encoder.finish()]);
             let (tx, rx) = std::sync::mpsc::channel();
             cpu.slice(..).map_async(MapMode::Read, move |v| {
@@ -186,10 +323,10 @@ pub mod gpu {
             rx.recv()
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
-
-            let rgba = cpu.slice(..).get_mapped_range().to_vec();
+            out.clear();
+            out.extend_from_slice(&cpu.slice(..).get_mapped_range());
             cpu.unmap();
-            Ok(rgba)
+            Ok(())
         }
         pub fn compose(
             &self,
@@ -278,6 +415,28 @@ pub mod gpu {
             expected = reference::layer(&expected, &src, &p).unwrap()
         }
         assert!(stack.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2));
+        let gradient = (0..=255u8)
+            .flat_map(|x| [x, 255 - x, x.wrapping_mul(17), 255])
+            .collect::<Vec<_>>();
+        let mut resident = gpu.upload_surface(&gradient).unwrap();
+        let mut params = p;
+        params[0] = 256.;
+        params[2] = 256.;
+        params[8] = 1.;
+        let mut readback = vec![];
+        gpu.layers_into(None, &[(&resident, &params[..]); 4], &mut readback)
+            .unwrap();
+        assert!(gradient
+            .iter()
+            .zip(&readback)
+            .all(|(x, y)| x.abs_diff(*y) <= 1));
+        let storage = readback.as_ptr();
+        gpu.update_surface(&mut resident, &[9, 43, 77, 255].repeat(256))
+            .unwrap();
+        gpu.layers_into(None, &[(&resident, &params[..]); 4], &mut readback)
+            .unwrap();
+        assert_eq!(readback.as_ptr(), storage);
+        assert_eq!(&readback[..4], &[9, 43, 77, 255]);
         let bg = [25, 13, 201, 255].repeat(48 * 36);
         let fg = (0..32 * 18 * 4)
             .map(|x| ((x * 37 + 9) % 251) as u8)

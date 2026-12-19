@@ -5,6 +5,15 @@ import type { Clip, Strip } from "./model";
 let meter:
   | { master: GainNode; left: AnalyserNode; right: AnalyserNode }
   | undefined;
+let guard: AudioWorkletNode | undefined;
+let ready: Promise<void> | undefined;
+export function armTransport() {
+  guard?.port.postMessage("transport");
+}
+export function prepareTransport(ctx: AudioContext) {
+  bus(ctx);
+  return ready;
+}
 function bus(ctx: AudioContext) {
   if (meter) return meter;
   const master = ctx.createGain(),
@@ -13,7 +22,29 @@ function bus(ctx: AudioContext) {
     right = ctx.createAnalyser();
   master.channelCount = 2;
   master.channelCountMode = "explicit";
-  master.connect(ctx.destination);
+  const output = ctx.createGain();
+  output.connect(ctx.destination);
+  const connect = async () => {
+    try {
+      await ctx.audioWorklet.addModule("./transport-worklet.js");
+      guard = new AudioWorkletNode(ctx, "mortar-transport", {
+        channelCount: 2,
+        channelCountMode: "explicit",
+        outputChannelCount: [2],
+      });
+      guard.onprocessorerror = () => {
+        master.disconnect(guard!);
+        guard?.disconnect();
+        guard = undefined;
+        master.connect(output);
+      };
+      master.connect(guard).connect(output);
+    } catch {
+      // Older webviews still have the sample-scheduled GainNode ramps.
+      master.connect(output);
+    }
+  };
+  ready = connect();
   master.connect(split);
   split.connect(left, 0);
   split.connect(right, 1);
@@ -226,4 +257,11 @@ export function Grades({ clips }: { clips: Clip[] }) {
       </defs>
     </svg>
   );
+}
+
+export const rampSeconds = 0.008;
+export const silence = 0.0001;
+export function fadeBeforePause(gain: AudioParam, t: number) {
+  gain.linearRampToValueAtTime(silence, t + rampSeconds);
+  gain.setValueAtTime(0, t + rampSeconds + 0.0001);
 }

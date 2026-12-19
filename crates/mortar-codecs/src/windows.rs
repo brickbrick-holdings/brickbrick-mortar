@@ -36,6 +36,13 @@ fn apartment() -> Result<Apartment> {
     Ok(guard)
 }
 fn wide(p: &Path) -> Vec<u16> {
+    // MF treats verbatim drive paths from canonicalize as network URLs.
+    let p = p
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+        .map(Path::new)
+        .unwrap_or(p);
     p.as_os_str().encode_wide().chain([0]).collect()
 }
 unsafe fn attributes(hardware: bool) -> Win<IMFAttributes> {
@@ -347,6 +354,31 @@ impl Reader {
     }
 }
 
+unsafe fn tune(sink: &IMFSinkWriter, stream: u32, w: u32, h: u32, fps: f64) -> Win<()> {
+    use windows::{core::Interface, Win32::System::Variant::VARIANT};
+    let mut raw = std::ptr::null_mut();
+    sink.GetServiceForStream(stream, &GUID::zeroed(), &ICodecAPI::IID, &mut raw)?;
+    let api = ICodecAPI::from_raw(raw);
+    let set = |key: GUID, v: u32| api.SetValue(&key, &VARIANT::from(v));
+    if set(
+        CODECAPI_AVEncCommonRateControlMode,
+        eAVEncCommonRateControlMode_Quality.0 as u32,
+    )
+    .and_then(|_| set(CODECAPI_AVEncCommonQuality, 78))
+    .is_err()
+    {
+        let avg = (w as f64 * h as f64 * fps * 0.08) as u32;
+        let _ = set(
+            CODECAPI_AVEncCommonRateControlMode,
+            eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
+        );
+        let _ = set(CODECAPI_AVEncCommonMeanBitRate, avg);
+        let _ = set(CODECAPI_AVEncCommonMaxBitRate, avg.saturating_mul(2));
+    }
+    let _ = api.SetValue(&CODECAPI_AVEncH264CABACEnable, &VARIANT::from(true));
+    let _ = set(CODECAPI_AVEncMPVGOPSize, (fps * 2.).round() as u32);
+    Ok(())
+}
 unsafe fn video(w: u32, h: u32, fps: f64, avc: bool) -> Win<IMFMediaType> {
     let t = media(
         MFMediaType_Video,
@@ -363,12 +395,14 @@ unsafe fn video(w: u32, h: u32, fps: f64, avc: bool) -> Win<IMFMediaType> {
     )?;
     t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
     t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+    t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
     if h >= 720 {
         t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
         t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
         t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
     }
     if avc {
+        t.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
         t.SetUINT32(
             &MF_MT_AVG_BITRATE,
             ((w as f64 * h as f64 * fps * 0.019) as u32).clamp(500000, 100_000_000),
@@ -419,6 +453,7 @@ impl Writer {
             let a = sink.AddStream(&audio(true)?)?;
             sink.SetInputMediaType(v, &video(w, h, fps, false)?, None)?;
             sink.SetInputMediaType(a, &audio(false)?, None)?;
+            let _ = tune(&sink, v, w, h, fps);
             sink.BeginWriting()?;
             Win::Ok((sink, v, a))
         };

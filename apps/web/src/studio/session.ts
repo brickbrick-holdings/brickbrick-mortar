@@ -70,6 +70,9 @@ export const useUI = create(() => ({
   dock: "Assistant",
   bin: "Media",
   dirty: false,
+  fileDirty: true,
+  filePath: "",
+  fileBusy: false,
   workspace: "Edit",
   nest: "",
   rightHidden: false,
@@ -91,7 +94,6 @@ export const useUI = create(() => ({
   setup: "" as "" | "working" | "failed" | "relink",
   setupMessage: "",
   loaded: false,
-  zoom: 1,
   row: 42,
   snap: true,
   ripple: false,
@@ -386,7 +388,18 @@ function subscribeSave() {
   nativeCommit(useProject.getState().project, "timeline.open");
   unsubscribe = useProject.subscribe(({ project }, { project: old }) => {
     if (transaction) return;
-    if (!useUI.getState().dirty) ui({ dirty: true });
+    const state = useUI.getState();
+    if (
+      !state.dirty ||
+      !state.fileDirty ||
+      project === savedDoc ||
+      old.projectId !== project.projectId
+    )
+      ui({
+        dirty: true,
+        fileDirty: project !== savedDoc,
+        ...(old.projectId !== project.projectId ? { filePath: "" } : {}),
+      });
     nativeCommit(
       project,
       project.projectId !== old.projectId
@@ -461,6 +474,7 @@ export async function start() {
   useProject.temporal.getState().clear();
   written = data.project === p ? p : undefined;
   subscribeSave();
+  await restoreLink(p).catch(error);
   const legacy = await ipc<boolean>("legacy_media");
   ui({ loaded: true, busy: "", legacy });
   if (!data.project && legacy) {
@@ -554,6 +568,7 @@ export async function switchProject(doc: Project) {
     playing: false,
   });
   await flush();
+  await restoreLink(project);
 }
 
 export async function proTrim(
@@ -576,5 +591,54 @@ export async function proTrim(
     ui({ status: mode + " · " + delta + " frames" });
   } catch (e) {
     error(e);
+  }
+}
+
+let savedDoc: Project | undefined;
+async function restoreLink(project: Project) {
+  savedDoc = undefined;
+  ui({ filePath: "", fileDirty: true });
+  const link = await ipc<{ path: string; clean: boolean } | null>(
+    "project_link",
+    { project },
+  );
+  if (useProject.getState().project.projectId !== project.projectId) return;
+  if (link?.clean) savedDoc = project;
+  ui({
+    filePath: link?.path ?? "",
+    fileDirty: useProject.getState().project !== savedDoc,
+  });
+}
+export async function documentAction(action: "save" | "as" | "open") {
+  if (useUI.getState().fileBusy) return;
+  ui({ fileBusy: true, playing: false });
+  try {
+    commitTransaction();
+    await flush();
+    if (action === "open") {
+      if (stack.length)
+        throw Error("Return to the parent timeline before opening a file");
+      const doc = await ipc<Project | null>("project_file", { save: null });
+      if (doc) await switchProject(doc);
+      return;
+    }
+    const snapshot = useProject.getState().project;
+    const file = await ipc<{ name: string; path: string } | null>(
+      "project_file",
+      { save: rootProject(snapshot), saveAs: action === "as" },
+    );
+    if (
+      file &&
+      snapshot.projectId === useProject.getState().project.projectId
+    ) {
+      savedDoc = snapshot;
+      ui({
+        filePath: file.path,
+        fileDirty: useProject.getState().project !== savedDoc,
+        status: "Saved " + file.name,
+      });
+    }
+  } finally {
+    ui({ fileBusy: false });
   }
 }

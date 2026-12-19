@@ -1,6 +1,6 @@
 import { WorkspaceButtons, Deck, Splitter } from "./WorkspaceLayout";
 import { webm } from "./webm";
-import { historyStep } from "./session";
+import { documentAction, historyStep } from "./session";
 import { proTrim } from "./session";
 import { locate as trimTarget } from "./model";
 import { Projects, ProjectButton, rateList } from "./Projects";
@@ -8,6 +8,7 @@ import { ClipMenu, clipShortcut } from "./ClipMenu";
 import { clone, conform, dimensions, renderProject, playable } from "./edits";
 import { useEffect, useRef, useState } from "react";
 import {
+  Save,
   Layers,
   Film,
   Type,
@@ -603,6 +604,24 @@ export default function Studio() {
   }, []);
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
+      const shortcut = e.key.toLowerCase();
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        (shortcut === "s" || shortcut === "o")
+      ) {
+        e.preventDefault();
+        if (
+          !e.repeat &&
+          s.loaded &&
+          !modal &&
+          !document.querySelector("dialog[open]")
+        )
+          void documentAction(
+            shortcut === "o" ? "open" : e.shiftKey ? "as" : "save",
+          ).catch(error);
+        return;
+      }
       if (
         !s.loaded ||
         modal ||
@@ -741,6 +760,21 @@ export default function Studio() {
         ) : (
           <ProjectButton name={p.name} open={() => M("sequence")} />
         )}
+        <button
+          className="save9"
+          aria-label="Save project"
+          disabled={s.fileBusy}
+          data-dirty={s.fileDirty}
+          title={
+            "Save (Ctrl+S) · " +
+            (s.filePath || "Choose a .mortar file") +
+            (s.fileDirty ? " · Unsaved changes" : "")
+          }
+          onClick={() => void documentAction("save").catch(error)}
+        >
+          <Save size={15} />
+          <span>Save</span>
+        </button>
         <WorkspaceButtons
           settings={() => M("keys")}
           exportMovie={() => {
