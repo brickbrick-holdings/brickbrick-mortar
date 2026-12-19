@@ -1,4 +1,3 @@
-use crate::lifecycle::MediaChild;
 use crate::{
     media::{self, atomic, msg, Studio, R},
     model::{valid_id, Asset, Clip, Project},
@@ -375,30 +374,33 @@ pub async fn normal_gain(
     {
         return Err("Invalid audio range".into());
     }
-    let (l, r) = match fill.as_str() {
-        "stereo" => ("c0", "c1"),
-        "mono" => ("0.5*c0+0.5*c1", "0.5*c0+0.5*c1"),
-        "leftFromRight" => ("c1", "c1"),
-        "rightFromLeft" => ("c0", "c0"),
-        _ => return Err("Invalid channel fill".into()),
-    };
-    let ff = st.tools().await?.0;
-    let out=media::cmd(&ff).args(["-hide_banner","-nostdin","-ss",&start.to_string(),"-t",&duration.to_string(),"-i"]).arg(st.source(&id)?).args(["-vn","-af",&format!("aformat=channel_layouts=stereo,pan=stereo|c0={l}|c1={r},pan=stereo|c0={}*c0|c1={}*c1,volumedetect",1.-pan.max(0.),1.+pan.min(0.)),"-f","null","-"]).tracked_output().await.map_err(msg)?;
-    if !out.status.success() {
-        return Err("Cannot measure selected audio".into());
-    }
-    let stats = String::from_utf8_lossy(&out.stderr);
-    let peak = stats
-        .lines()
-        .find_map(|l| {
-            l.split_once("max_volume:")
-                .and_then(|(_, v)| v.split_whitespace().next()?.parse::<f64>().ok())
-        })
-        .ok_or("No measurable audio")?;
-    if peak < -90. {
-        return Err("The clip is silent".into());
-    }
-    Ok((-1. - peak).clamp(-24., 24.))
+    let file = st.source(&id)?;
+    tokio::task::spawn_blocking(move || {
+        let mut peak = 0f64;
+        mortar_codecs::decode_pcm(&file, start, duration, |_, pcm| {
+            for pair in pcm.chunks_exact(2) {
+                let (a, b) = (pair[0] as f64, pair[1] as f64);
+                let (l, r) = match fill.as_str() {
+                    "stereo" => (a, b),
+                    "mono" => ((a + b) * 0.5, (a + b) * 0.5),
+                    "leftFromRight" => (b, b),
+                    "rightFromLeft" => (a, a),
+                    _ => return Err("Invalid channel fill".into()),
+                };
+                peak = peak
+                    .max(l.abs() * (1. - pan.max(0.)))
+                    .max(r.abs() * (1. + pan.min(0.)));
+            }
+            Ok(())
+        })?;
+        let db = 20. * peak.log10();
+        if db < -90. {
+            return Err("The clip is silent".into());
+        }
+        Ok((-1. - db).clamp(-24., 24.))
+    })
+    .await
+    .map_err(msg)?
 }
 
 // The only source of a document path is a native picker. Never use a path

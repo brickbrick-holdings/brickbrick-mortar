@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef, useLayoutEffect } from "react";
 import { ipc, error } from "./session";
 type Face = {
   id: string;
@@ -47,6 +47,31 @@ export function FontPicker({
   useEffect(() => {
     void refresh().catch(error);
   }, []);
+  const wrap = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = wrap.current,
+      menu = node?.querySelector<HTMLElement>(".font10");
+    if (!node || !menu || !open) return;
+    const place = () => {
+      const r = node.getBoundingClientRect();
+      menu.style.left = Math.max(4, Math.min(r.left, innerWidth - 306)) + "px";
+      menu.style.top =
+        Math.max(4, Math.min(r.bottom + 4, innerHeight - 362)) + "px";
+    };
+    place();
+    menu.querySelector("input")?.focus();
+    const close = (e: PointerEvent) => {
+      if (!node.contains(e.target as Node)) show(false);
+    };
+    window.addEventListener("pointerdown", close, true);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("pointerdown", close, true);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
   const current = fonts.find((f) => f.id === id);
   const filtered = fonts.filter((f) =>
     (f.family + " " + f.style + " " + f.weight)
@@ -59,7 +84,31 @@ export function FontPicker({
         void load(f).catch(error);
   }, [open, fonts, q]);
   return (
-    <div className="font-picker">
+    <div
+      className="font-picker"
+      ref={wrap}
+      onKeyDown={(e) => {
+        if (!open) return;
+        if (e.key === "Escape") {
+          show(false);
+          wrap.current?.querySelector("button")?.focus();
+        }
+        if (["ArrowDown", "ArrowUp"].includes(e.key)) {
+          const list = [
+              ...e.currentTarget.querySelectorAll<HTMLButtonElement>(
+                ".font-results button",
+              ),
+            ],
+            i = list.indexOf(document.activeElement as HTMLButtonElement);
+          if (list.length)
+            list[
+              (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length
+            ].focus();
+          e.preventDefault();
+        }
+        e.stopPropagation();
+      }}
+    >
       <button
         type="button"
         aria-label="Choose font"
@@ -69,7 +118,7 @@ export function FontPicker({
         {current?.family || "Arial"} {current?.style} ▾
       </button>
       {open && (
-        <div>
+        <div className="font10">
           <input
             aria-label="Search fonts"
             placeholder="Search fonts"

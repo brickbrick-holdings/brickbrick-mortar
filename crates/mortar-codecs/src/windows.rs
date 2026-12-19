@@ -354,7 +354,7 @@ impl Reader {
     }
 }
 
-unsafe fn tune(sink: &IMFSinkWriter, stream: u32, w: u32, h: u32, fps: f64) -> Win<()> {
+unsafe fn tune(sink: &IMFSinkWriter, stream: u32, w: u32, h: u32, fps: f64, gop: u32) -> Win<()> {
     use windows::{core::Interface, Win32::System::Variant::VARIANT};
     let mut raw = std::ptr::null_mut();
     sink.GetServiceForStream(stream, &GUID::zeroed(), &ICodecAPI::IID, &mut raw)?;
@@ -376,7 +376,7 @@ unsafe fn tune(sink: &IMFSinkWriter, stream: u32, w: u32, h: u32, fps: f64) -> W
         let _ = set(CODECAPI_AVEncCommonMaxBitRate, avg.saturating_mul(2));
     }
     let _ = api.SetValue(&CODECAPI_AVEncH264CABACEnable, &VARIANT::from(true));
-    let _ = set(CODECAPI_AVEncMPVGOPSize, (fps * 2.).round() as u32);
+    set(CODECAPI_AVEncMPVGOPSize, gop)?;
     Ok(())
 }
 unsafe fn video(w: u32, h: u32, fps: f64, avc: bool) -> Win<IMFMediaType> {
@@ -437,6 +437,12 @@ pub struct Writer {
 }
 impl Writer {
     pub fn new(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
+        Self::open_gop(path, w, h, fps, None)
+    }
+    pub fn proxy(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
+        Self::open_gop(path, w, h, fps, Some(8))
+    }
+    fn open_gop(path: &Path, w: u32, h: u32, fps: f64, gop: Option<u32>) -> Result<Self> {
         if !(2..=8192).contains(&w)
             || !(2..=8192).contains(&h)
             || (w | h) % 2 != 0
@@ -453,7 +459,17 @@ impl Writer {
             let a = sink.AddStream(&audio(true)?)?;
             sink.SetInputMediaType(v, &video(w, h, fps, false)?, None)?;
             sink.SetInputMediaType(a, &audio(false)?, None)?;
-            let _ = tune(&sink, v, w, h, fps);
+            let configured = tune(
+                &sink,
+                v,
+                w,
+                h,
+                fps,
+                gop.unwrap_or((fps * 2.).round() as u32),
+            );
+            if gop.is_some() {
+                configured?;
+            }
             sink.BeginWriting()?;
             Win::Ok((sink, v, a))
         };

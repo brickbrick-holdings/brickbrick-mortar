@@ -1,5 +1,5 @@
 import { closeGaps } from "./edits";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import {
   attributes,
   clone,
@@ -223,7 +223,7 @@ export function ClipMenu() {
   useEffect(() => {
     if (picking || dialogue) dialog.current?.showModal();
   }, [picking, dialogue]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = menu.current;
     if (pos && el) {
       el.style.left =
@@ -323,7 +323,12 @@ export function ClipMenu() {
   if (pos?.track) {
     const track = p.tracks.find((t) => t.id === pos.track);
     return (
-      <div className="clip-menu" role="menu" ref={menu}>
+      <div
+        className="clip-menu"
+        role="menu"
+        ref={menu}
+        style={{ left: pos.x, top: pos.y }}
+      >
         <button
           role="menuitem"
           disabled={!track || track.locked}
@@ -370,7 +375,11 @@ export function ClipMenu() {
       }}
     >
       {label}
-      <kbd>{hint}</kbd>
+      <kbd>
+        {/Mac|iPhone|iPad/.test(navigator.platform)
+          ? hint.replace("Ctrl", "Cmd")
+          : hint}
+      </kbd>
     </button>
   );
   return (
@@ -385,7 +394,7 @@ export function ClipMenu() {
           e.stopPropagation();
           const rows = Array.from(
             menu.current!.querySelectorAll<HTMLButtonElement>("button:enabled"),
-          );
+          ).filter((b) => b.getClientRects().length);
           rows[
             (rows.indexOf(document.activeElement as HTMLButtonElement) +
               (e.key === "ArrowDown" ? 1 : -1) +
@@ -418,13 +427,19 @@ export function ClipMenu() {
         </>
       )}
       <hr />
-      {button("copy", "Copy", "Ctrl+C")}
-      {button("cut", "Cut", "Ctrl+X")}
-      {button("paste", "Paste", "Ctrl+V", !copied)}
-      {button("duplicate", "Duplicate", "Ctrl+D")}
+      <details open className="group10">
+        <summary>Edit</summary>
+        {button("copy", "Copy", "Ctrl+C")}
+        {button("cut", "Cut", "Ctrl+X")}
+        {button("paste", "Paste", "Ctrl+V", !copied)}
+        {button("duplicate", "Duplicate", "Ctrl+D")}
+      </details>
       <hr />
-      {button("attributes", "Copy attributes")}
-      {button("picker", "Paste attributes...", "", !copiedAttributes)}
+      <details className="group10">
+        <summary>Attributes</summary>
+        {button("attributes", "Copy attributes")}
+        {button("picker", "Paste attributes...", "", !copiedAttributes)}
+      </details>
       <hr />
       {button(
         "split",

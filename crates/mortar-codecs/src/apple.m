@@ -82,7 +82,8 @@ void mort_avc_close(VideoDevice *d){
  if(d->sample)CFRelease(d->sample);
  free(d);
 }
-VideoDevice *mort_avc_open(int w,int h,int rate){@autoreleasepool{
+VideoDevice *mort_avc_open(int w,int h,int rate,int keyint,int candidate){@autoreleasepool{
+ if(candidate!=0)return NULL;
  VideoDevice *d=calloc(1,sizeof(VideoDevice));
  if(!d)return NULL;
  d->w=w;d->h=h;d->rate=rate;
@@ -93,7 +94,7 @@ VideoDevice *mort_avc_open(int w,int h,int rate){@autoreleasepool{
  }
  VTSessionSetProperty(d->session,kVTCompressionPropertyKey_RealTime,kCFBooleanTrue);
  VTSessionSetProperty(d->session,kVTCompressionPropertyKey_AllowFrameReordering,kCFBooleanFalse);
- VTSessionSetProperty(d->session,kVTCompressionPropertyKey_MaxKeyFrameInterval,(__bridge CFNumberRef)@60);
+ VTSessionSetProperty(d->session,kVTCompressionPropertyKey_MaxKeyFrameInterval,(__bridge CFNumberRef)@(keyint));
  VTSessionSetProperty(d->session,kVTCompressionPropertyKey_MaxFrameDelayCount,(__bridge CFNumberRef)@0);
  if(VTCompressionSessionPrepareToEncodeFrames(d->session)){mort_avc_close(d);return NULL;}
  return d;
@@ -125,3 +126,47 @@ int mort_avc_packet(VideoDevice *d,const uint8_t *src,uint8_t *out,int capacity,
  if(ok){*cfglen=(int)avcc.length;memcpy(config,avcc.bytes,avcc.length);}
  CFRelease(sample);return ok?(int)n:-1;
 }}
+
+// Input and output use the same 48 kHz stereo layout as the MP4 sample entry.
+typedef struct {const float *samples; UInt32 remaining;} MortarPcm;
+static OSStatus mortar_audio_input(AudioConverterRef converter,UInt32 *packets,AudioBufferList *data,
+ AudioStreamPacketDescription **descriptions,void *context){
+ MortarPcm *cursor=context;
+ UInt32 n=MIN(cursor->remaining,*packets);
+ *packets=n;
+ data->mNumberBuffers=1;
+ data->mBuffers[0]=(AudioBuffer){2,n*8,(void*)cursor->samples};
+ cursor->remaining-=n;cursor->samples+=2*n;
+ return noErr;
+}
+AudioConverterRef mort_aac_open(void){
+ AudioStreamBasicDescription in={0},out={0};
+ in.mFormatID=kAudioFormatLinearPCM;
+ in.mSampleRate=out.mSampleRate=48000;
+ in.mChannelsPerFrame=out.mChannelsPerFrame=2;
+ in.mFormatFlags=kAudioFormatFlagsNativeFloatPacked;
+ in.mBytesPerPacket=in.mBytesPerFrame=8;
+ in.mFramesPerPacket=1;in.mBitsPerChannel=32;
+ out.mFormatID=kAudioFormatMPEG4AAC;
+ out.mFormatFlags=kMPEG4Object_AAC_LC;
+ out.mFramesPerPacket=1024;
+ AudioConverterRef converter=NULL;
+ if(AudioConverterNew(&in,&out,&converter)!=noErr)return NULL;
+ UInt32 rate=160000,prime=kConverterPrimeMethod_None;
+ if(AudioConverterSetProperty(converter,kAudioConverterEncodeBitRate,sizeof(rate),&rate)!=noErr ||
+    AudioConverterSetProperty(converter,kAudioConverterPrimeMethod,sizeof(prime),&prime)!=noErr){
+   AudioConverterDispose(converter);return NULL;
+ }
+ return converter;
+}
+int mort_aac_packet(AudioConverterRef converter,const float *samples,uint8_t *dst,int capacity){
+ MortarPcm cursor={samples,1024};
+ AudioBufferList out={0};out.mNumberBuffers=1;
+ out.mBuffers[0]=(AudioBuffer){2,(UInt32)capacity,dst};
+ UInt32 count=1;
+ AudioStreamPacketDescription desc={0};
+ OSStatus result=AudioConverterFillComplexBuffer(converter,mortar_audio_input,&cursor,&count,&out,&desc);
+ if(result||count!=1||cursor.remaining||!out.mBuffers[0].mDataByteSize||out.mBuffers[0].mDataByteSize>capacity)return -1;
+ return (int)out.mBuffers[0].mDataByteSize;
+}
+void mort_aac_close(AudioConverterRef converter){if(converter)AudioConverterDispose(converter);}

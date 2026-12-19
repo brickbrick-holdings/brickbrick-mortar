@@ -114,7 +114,7 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
             m.blend as f32,
             m.shape as f32,
             m.invert as u8 as f32,
-            m.feather as f32,
+            sample("feather", m.feather),
             sample("maskX", m.x),
             sample("maskY", m.y),
             sample("maskWidth", m.width).max(0.001),
@@ -125,6 +125,12 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
             1. - sample("cropBottom", m.bottom),
         ]);
     }
+    if c.curves.contains_key("stretchY") {
+        if c.matte.is_none() {
+            p.extend([0., 0., 0., 0., 0.5, 0.5, 1., 1., 0., 0., 1., 1.]);
+        }
+        p.push(value(c, "stretchY", t.frame, 1.).clamp(0.05, 8.) as f32);
+    }
     p
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -134,6 +140,7 @@ enum Output {
 }
 #[derive(Default)]
 struct Scene {
+    preview: bool,
     resident: HashMap<String, (String, SurfaceHandle, usize)>,
     cpu_only: bool,
     bus: Bus,
@@ -234,15 +241,60 @@ impl Scene {
                 let mut yuv = false;
                 let mut identity = String::new();
                 let img = if let Some(id) = &c.asset_id {
-                    if !self.readers.contains_key(id) {
+                    let proxy = if self.preview {
+                        match p.proxy_mode.as_deref() {
+                            Some(mode @ ("half" | "quarter")) => {
+                                Some(st.dir(id)?.join(format!("scrub-{mode}-{}.mp4", p.fps)))
+                                    .filter(|v| v.is_file())
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let key = if let Some(path) = &proxy {
+                        format!("{id}:{}", path.display())
+                    } else {
+                        id.clone()
+                    };
+                    if !self.readers.contains_key(&key) {
+                        let path = if let Some(path) = proxy {
+                            path
+                        } else {
+                            st.source(id)?
+                        };
                         self.readers
-                            .insert(id.clone(), mortar_codecs::Reader::surface(&st.source(id)?)?);
+                            .insert(key.clone(), mortar_codecs::Reader::surface(&path)?);
                     }
-                    let reader = self.readers.get_mut(id).unwrap();
+                    let reader = self.readers.get_mut(&key).unwrap();
                     yuv = reader.is_yuv();
                     let still = p.assets.iter().any(|a| a.id == *id && a.kind == "image");
-                    identity = format!("asset:{id}:{}", if still { 0 } else { at.to_bits() });
+                    identity = format!("asset:{key}:{}", if still { 0 } else { at.to_bits() });
                     reader.at(at)?
+                } else if let Some(slot) = &c.placeholder {
+                    let key = format!("slot:{w}:{h}:{}:{}", slot.index, slot.label);
+                    if !self.titles.contains_key(&key) {
+                        let mut slate = RgbaImage::from_pixel(w, h, image::Rgba([25, 26, 28, 255]));
+                        let glyph = fonts::glyphs(
+                            &st.root,
+                            "",
+                            &format!("#{}  /  {}", slot.index, slot.label),
+                            "#eceae6",
+                            h as f32 / 16.,
+                            w,
+                            h,
+                            &c.title_style,
+                        )?;
+                        image::imageops::overlay(
+                            &mut slate,
+                            &glyph,
+                            (w as i64 - glyph.width() as i64) / 2,
+                            (h as i64 - glyph.height() as i64) / 2,
+                        );
+                        self.titles.insert(key.clone(), slate);
+                    }
+                    identity = key.clone();
+                    &self.titles[&key]
                 } else if let Some(s) = &c.text {
                     let key = format!(
                         "{w}:{h}:{}:{}:{}:{:?}:{s}",
@@ -284,6 +336,29 @@ impl Scene {
                     &surface
                 } else {
                     continue;
+                };
+                let animated;
+                let c = if [
+                    "contrast",
+                    "exposure",
+                    "saturation",
+                    "temperature",
+                    "intensity",
+                ]
+                .iter()
+                .any(|k| c.curves.contains_key(*k))
+                {
+                    let mut active = c.clone();
+                    active.exposure = value(c, "exposure", t.frame, c.exposure).clamp(-3., 3.);
+                    active.temperature =
+                        value(c, "temperature", t.frame, c.temperature).clamp(-1., 1.);
+                    active.contrast = value(c, "contrast", t.frame, c.contrast).clamp(0., 3.);
+                    active.saturation = value(c, "saturation", t.frame, c.saturation).clamp(0., 3.);
+                    active.intensity = value(c, "intensity", t.frame, c.intensity).clamp(0., 1.);
+                    animated = active;
+                    &animated
+                } else {
+                    c
                 };
                 let grade = if !c.look.is_empty()
                     || c.temperature != 0.
@@ -422,6 +497,7 @@ pub async fn preview_frame(
             use tauri::Manager;
             if !send.is_closed() {
                 let st = app.state::<Studio>();
+                scene.preview = true;
                 let _ = send.send(scene.image(&st, &project, frame, width, height, true));
             }
         }))
@@ -564,7 +640,7 @@ pub async fn index_shots(
 ) -> R<Vec<serde_json::Value>> {
     let path = st.source(&id)?;
     let src = path.clone();
-    let analysis_root = st.root.join("analysis").join("shots-v1");
+    let analysis_root = st.root.join("analysis").join("shots-v2");
     let media_path = src.clone();
     let cache = tokio::task::spawn_blocking(move || -> R<PathBuf> {
         use sha2::{Digest, Sha256};

@@ -1,4 +1,5 @@
 pub mod curves;
+pub mod interchange;
 pub mod mixer;
 pub mod model;
 use model::*;
@@ -160,6 +161,10 @@ pub fn window(c: &mut Clip, left: i64, right: i64, fps: f64) -> Result<(), Strin
             (0..n).contains(&k.frame)
         })
     }
+    c.beat_marks.retain_mut(|m| {
+        m.frame -= left;
+        (0..n).contains(&m.frame)
+    });
     c.beats.retain_mut(|b| {
         *b -= left;
         (0..n).contains(b)
@@ -233,8 +238,13 @@ fn trim(p: &mut Project, id: &str, a: &Trim) -> Result<(), String> {
                     k.frame = map(k.frame)
                 }
                 for k in &mut c.beats {
-                    *k = map(*k)
+                    *k = map(*k).min(n - 1)
                 }
+                c.beats.dedup();
+                for m in &mut c.beat_marks {
+                    m.frame = map(m.frame).min(n - 1)
+                }
+                c.beat_marks.dedup_by_key(|m| m.frame);
                 for keys in c.curves.values_mut() {
                     for k in keys.iter_mut() {
                         k.frame = map(k.frame).min(n - 1)

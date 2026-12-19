@@ -1,7 +1,9 @@
+import { MonitorOverlay } from "./MonitorOverlay";
+import { at as curveValue } from "./animation";
 import { TimecodeReadout } from "./Readouts";
 import { presenter } from "./Preview";
 import { lookPreview } from "./LookPreview";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Play, Pause, SkipBack, SkipForward } from "lucide-react";
 import {
   amplitude,
@@ -107,6 +109,42 @@ function release(src: Source) {
   src.stopping = window.setTimeout(finish, 16);
 }
 export function Monitor() {
+  const [zoom, Z] = useState(0),
+    [guide, G] = useState(""),
+    [pan, P] = useState({ x: 0, y: 0 });
+  const space = useRef(false),
+    panOrigin = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    function down(e: KeyboardEvent) {
+      if (
+        (e.target as HTMLElement)?.closest(
+          "input,textarea,select,[contenteditable=true]",
+        )
+      )
+        return;
+      if (e.code === "KeyD" && e.shiftKey && !e.repeat) {
+        e.preventDefault();
+        ui({ gradeBypass: !useUI.getState().gradeBypass });
+      }
+      if (e.code === "Space" && !e.altKey) space.current = true;
+    }
+    const up = (e: KeyboardEvent) => {
+      if (e.code === "Space") space.current = false;
+    };
+    const blur = () => {
+      space.current = false;
+      panOrigin.current = null;
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+    };
+  }, []);
+  const [overlay, handles] = useState("");
   const canvas = useRef<HTMLCanvasElement>(null);
   const project = useProject((s) => s.project),
     s = useUI();
@@ -226,7 +264,20 @@ export function Monitor() {
         carry -= tick;
         if (tick) {
           const frame = usePlayhead.getState().frame + tick * st.shuttle;
-          if (frame < 0 || frame >= total)
+          const stop = Math.min(st.rangeOut, total);
+          if (
+            st.loopRange &&
+            st.rangeIn >= 0 &&
+            stop > st.rangeIn &&
+            (frame < st.rangeIn || frame >= stop)
+          ) {
+            const length = stop - st.rangeIn;
+            usePlayhead.setState({
+              frame:
+                st.rangeIn +
+                ((((frame - st.rangeIn) % length) + length) % length),
+            });
+          } else if (frame < 0 || frame >= total)
             ui({ playing: false, frame: Math.max(0, Math.min(total, frame)) });
           else usePlayhead.setState({ frame });
         }
@@ -237,9 +288,9 @@ export function Monitor() {
         f = frame === total ? Math.max(0, total - 1) : frame,
         [pw, ph] = dimensions(p),
         useNative = !fallback && !st.legacy && !drag.current,
-        factor = Math.min(1, (useNative ? 720 : 1280) / Math.max(pw, ph)),
-        w = Math.max(1, Math.round(pw * factor)),
-        h = Math.max(1, Math.round(ph * factor));
+        factor = Math.min(1, (useNative ? 1920 : 1280) / Math.max(pw, ph)),
+        w = Math.max(1, Math.round(pw * factor * st.previewFactor)),
+        h = Math.max(1, Math.round(ph * factor * st.previewFactor));
       if (
         !playing &&
         !waiting &&
@@ -321,7 +372,10 @@ export function Monitor() {
               const offset =
                   (c.reverse ? 0 : c.sourceIn) + (s.local * c.speed) / p.fps,
                 rate = c.speed * s.rate;
-              el.playbackRate = Math.max(0.0625, rate);
+              el.playbackRate = Math.min(
+                16,
+                Math.max(0.0625, rate * Math.abs(shuttle)),
+              );
               if (
                 el.readyState >= 1 &&
                 !el.seeking &&
@@ -380,6 +434,22 @@ export function Monitor() {
             else waiting = true;
           }
           if (c.adjustment) drawable = surface;
+          if (c.placeholder) {
+            ctx.save();
+            ctx.fillStyle = "#191a1c";
+            ctx.fillRect(0, 0, w, h);
+            ctx.fillStyle = "#eceae6";
+            ctx.font = "600 " + Math.max(12, h / 16) + "px sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText(
+              "#" + c.placeholder.index + "  /  " + c.placeholder.label,
+              w / 2,
+              h / 2,
+            );
+            ctx.restore();
+            screen.drawImage(layer, 0, 0);
+            continue;
+          }
           if (sound || (!drawable && !c.text)) continue;
           ctx.save();
           const pose = transformAt(c, s.local);
@@ -486,7 +556,8 @@ export function Monitor() {
               ih = a?.height || h;
             const scale = Math.min(w / iw, h / ih) * pose.scale;
             ww = iw * scale;
-            hh = ih * scale;
+            hh =
+              ih * scale * curveValue(c.curves?.stretchY || [], s.local, 1)[0];
             if (c.look && c.intensity !== 0) {
               const gw = Math.max(
                   1,
@@ -605,6 +676,11 @@ export function Monitor() {
         next.selected !== prev.selected ||
         next.frame !== prev.frame ||
         next.paths !== prev.paths ||
+        next.proxyRevision !== prev.proxyRevision ||
+        next.gradeBypass !== prev.gradeBypass ||
+        next.compare !== prev.compare ||
+        next.wipe !== prev.wipe ||
+        next.previewFactor !== prev.previewFactor ||
         next.legacy !== prev.legacy
       ) {
         previous = null;
@@ -643,71 +719,205 @@ export function Monitor() {
       />
       <div className="monitor-head">
         <strong>Program</strong>
+        <select
+          aria-label="On-screen controls"
+          value={overlay}
+          onChange={(e) => handles(e.target.value)}
+        >
+          <option value="">Gizmo</option>
+          <option>Transform</option>
+          <option>Crop</option>
+          <option>Mask</option>
+        </select>
+        <select
+          value={zoom}
+          aria-label="Viewport zoom"
+          onChange={(e) => {
+            Z(+e.target.value);
+            P({ x: 0, y: 0 });
+          }}
+        >
+          <option value={0}>Fit</option>
+          {[50, 100, 200].map((n) => (
+            <option key={n} value={n}>
+              {n}%
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Preview quality"
+          value={s.previewFactor}
+          onChange={(e) => ui({ previewFactor: +e.target.value })}
+        >
+          <option value={1}>Full</option>
+          <option value={0.5}>1/2</option>
+          <option value={0.25}>1/4</option>
+        </select>
+        <select
+          aria-label="Monitor guides"
+          value={guide}
+          onChange={(e) => G(e.target.value)}
+        >
+          <option value="">Guides</option>
+          <option value="grid">Grid</option>
+          <option value="safe">Safe margins</option>
+        </select>
+        <button
+          aria-pressed={s.gradeBypass}
+          onClick={() => ui({ gradeBypass: !s.gradeBypass })}
+          title="Grade bypass (Shift+D)"
+        >
+          Bypass
+        </button>
+        <button
+          aria-pressed={s.compare}
+          title="Compare before and after"
+          onClick={() => ui({ compare: !s.compare, gradeBypass: false })}
+        >
+          A/B
+        </button>
+        {s.compare && (
+          <input
+            type="range"
+            min="0"
+            max="100"
+            aria-label="Comparison wipe"
+            value={s.wipe}
+            onChange={(e) => ui({ wipe: +e.target.value })}
+          />
+        )}
+        <button
+          title="Fullscreen"
+          onClick={(e) =>
+            void (document.fullscreenElement
+              ? document.exitFullscreen()
+              : e.currentTarget.closest(".screen")?.requestFullscreen())
+          }
+        >
+          Full screen
+        </button>
         <span>{project.fps} FPS</span>
       </div>
-      <div className="viewport">
-        <canvas
-          aria-label="Program preview"
-          ref={canvas}
-          style={{ aspectRatio: dimensions(project).join(" / ") }}
-          onPointerDown={(e) => {
-            const pt = pos(e),
-              w = e.currentTarget.width,
-              h = e.currentTarget.height;
-            const hbox = [...hit.current]
-              .reverse()
-              .find(
-                (hb) =>
-                  Math.abs(pt.x * w - hb.x) <= hb.w / 2 &&
-                  Math.abs(pt.y * h - hb.y) <= hb.h / 2,
-              );
-            if (!hbox) return;
-            ui({
-              selected: hbox.id,
-              playing: false,
-              panel: "Clip",
-              marker: "",
-              join: "",
-            });
-            drag.current = {
-              id: hbox.id,
-              x: hbox.x / w,
-              y: hbox.y / h,
-              offsetX: pt.x - hbox.x / w,
-              offsetY: pt.y - hbox.y / h,
-            };
-            e.currentTarget.setPointerCapture(e.pointerId);
+      <div
+        className="viewport"
+        onPointerDownCapture={(e) => {
+          if (!space.current) return;
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          panOrigin.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+        }}
+        onPointerMove={(e) => {
+          const a = panOrigin.current;
+          if (a) P({ x: e.clientX - a.x, y: e.clientY - a.y });
+        }}
+        onLostPointerCapture={() => (panOrigin.current = null)}
+      >
+        <div
+          className="plane10"
+          style={{
+            aspectRatio: dimensions(project).join(" / "),
+            width: zoom
+              ? (dimensions(project)[0] * zoom) / 100
+              : "min(100cqw, calc(100cqh * " +
+                dimensions(project)[0] / dimensions(project)[1] +
+                "))",
+            transform: "translate(" + pan.x + "px," + pan.y + "px)",
           }}
-          onPointerMove={(e) => {
-            const d = drag.current;
-            if (d) {
-              const pt = pos(e);
-              d.x = Math.max(0, Math.min(1, pt.x - d.offsetX));
-              d.y = Math.max(0, Math.min(1, pt.y - d.offsetY));
-            }
-          }}
-          onPointerCancel={() => (drag.current = null)}
-          onPointerUp={() => {
-            const d = drag.current;
-            drag.current = null;
-            if (d)
-              edit((p) => {
-                const c = p.tracks
-                  .flatMap((t) => t.clips)
-                  .find((c) => c.id === d.id);
-                if (c?.motion?.length) {
-                  const at = Math.max(
-                    0,
-                    Math.min(c.duration - 1, useUI.getState().frame - c.start),
-                  );
-                  setTransform(c, { ...transformAt(c, at), x: d.x, y: d.y });
-                } else if (c) {
-                  c.x = d.x;
-                  c.y = d.y;
+        >
+          {!!overlay && !s.playing && (
+            <MonitorOverlay
+              mode={overlay}
+              project={project}
+              id={s.selected}
+              frame={s.frame}
+            />
+          )}
+          {guide && (
+            <svg
+              className="guides10"
+              viewBox="0 0 300 300"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <path
+                vectorEffect="non-scaling-stroke"
+                d={
+                  guide === "safe"
+                    ? "M15 15H285V285H15Z M30 30H270V270H30Z"
+                    : "M100 0V300M200 0V300M0 100H300M0 200H300"
                 }
+              />
+            </svg>
+          )}
+          {s.compare && !s.gradeBypass && (
+            <i className="wipe10" style={{ left: s.wipe + "%" }} />
+          )}
+          <canvas
+            aria-label="Program preview"
+            ref={canvas}
+            style={{ aspectRatio: dimensions(project).join(" / ") }}
+            onPointerDown={(e) => {
+              const pt = pos(e),
+                w = e.currentTarget.width,
+                h = e.currentTarget.height;
+              const hbox = [...hit.current]
+                .reverse()
+                .find(
+                  (hb) =>
+                    Math.abs(pt.x * w - hb.x) <= hb.w / 2 &&
+                    Math.abs(pt.y * h - hb.y) <= hb.h / 2,
+                );
+              if (!hbox) return;
+              ui({
+                selected: hbox.id,
+                playing: false,
+                panel: "Clip",
+                marker: "",
+                join: "",
               });
-          }}
-        />
+              drag.current = {
+                id: hbox.id,
+                x: hbox.x / w,
+                y: hbox.y / h,
+                offsetX: pt.x - hbox.x / w,
+                offsetY: pt.y - hbox.y / h,
+              };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const d = drag.current;
+              if (d) {
+                const pt = pos(e);
+                d.x = Math.max(0, Math.min(1, pt.x - d.offsetX));
+                d.y = Math.max(0, Math.min(1, pt.y - d.offsetY));
+              }
+            }}
+            onPointerCancel={() => (drag.current = null)}
+            onPointerUp={() => {
+              const d = drag.current;
+              drag.current = null;
+              if (d)
+                edit((p) => {
+                  const c = p.tracks
+                    .flatMap((t) => t.clips)
+                    .find((c) => c.id === d.id);
+                  if (c?.motion?.length) {
+                    const at = Math.max(
+                      0,
+                      Math.min(
+                        c.duration - 1,
+                        useUI.getState().frame - c.start,
+                      ),
+                    );
+                    setTransform(c, { ...transformAt(c, at), x: d.x, y: d.y });
+                  } else if (c) {
+                    c.x = d.x;
+                    c.y = d.y;
+                  }
+                });
+            }}
+          />
+        </div>
       </div>
       <div className="transport3">
         <VU />

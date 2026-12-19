@@ -47,17 +47,26 @@ async fn measure(st: &Studio, p: &mut Project, ids: &[String]) -> R<()> {
         .flat_map(|t| &mut t.clips)
         .find(|c| c.id == song)
         .unwrap();
-    if c.beats.is_empty() {
+    if c.beat_marks.is_empty() {
         let interval = c.duration as f64 * c.speed / fps;
-        let beats =
-            rhythm::beats(st, c.asset_id.as_deref().unwrap(), c.source_in, interval).await?;
-        c.beats = beats
-            .into_iter()
-            .map(|b| ((if c.reverse { interval - b } else { b }) * fps / c.speed).round() as i64)
-            .filter(|b| *b >= 0 && *b < c.duration)
-            .collect();
-        c.beats.sort();
-        c.beats.dedup();
+        c.beat_marks = rhythm::marks(
+            st,
+            c.asset_id.as_deref().ok_or("Choose music first")?,
+            c.source_in,
+            interval,
+            fps,
+        )
+        .await?;
+        for m in &mut c.beat_marks {
+            m.frame = (m.frame as f64 / c.speed).round() as i64;
+            if c.reverse {
+                m.frame = c.duration - 1 - m.frame;
+            }
+        }
+        c.beat_marks.retain(|m| (0..c.duration).contains(&m.frame));
+        c.beat_marks.sort_by_key(|m| m.frame);
+        c.beat_marks.dedup_by_key(|m| m.frame);
+        c.beats = c.beat_marks.iter().map(|m| m.frame).collect();
     }
     Ok(())
 }
@@ -107,7 +116,15 @@ async fn director(
                 stride,
             );
         }
-        mortar_context::direct(project, &ids, &recipe, strength, stride, half)
+        mortar_context::direct_filtered(
+            project,
+            &ids,
+            &recipe,
+            strength,
+            stride,
+            half,
+            prompt.as_deref().and_then(mortar_context::requested_drum),
+        )
     })
     .await
     .map_err(msg)??;
@@ -283,12 +300,16 @@ async fn media_paths(st: State<'_, Studio>, app: AppHandle, id: String) -> R<Val
         .allow_file(&original)
         .map_err(msg)?;
     let thumb = dir.join("thumb.jpg");
+    let strip = dir.join("filmstrip.jpg");
+    if strip.is_file() {
+        app.asset_protocol_scope().allow_file(&strip).map_err(msg)?;
+    }
     app.asset_protocol_scope().allow_file(&proxy).map_err(msg)?;
     if thumb.exists() {
         app.asset_protocol_scope().allow_file(&thumb).map_err(msg)?
     }
     Ok(
-        json!({"proxy":proxy,"original":original,"ready":!st.legacy()||dir.join("scrub.mp4").is_file(),"thumb":if thumb.exists(){Some(thumb)}else{None}}),
+        json!({"filmstrip":strip.is_file().then_some(strip),"proxy":proxy,"original":original,"ready":!st.legacy()||dir.join("scrub.mp4").is_file(),"thumb":if thumb.exists(){Some(thumb)}else{None}}),
     )
 }
 #[tauri::command]
@@ -569,7 +590,21 @@ async fn transcribe(
 }
 #[tauri::command]
 async fn detect_beats(st: State<'_, Studio>, id: String, start: f64, duration: f64) -> R<Vec<f64>> {
-    rhythm::beats(&st, &id, start, duration).await
+    Ok(rhythm::beats(&st, &id, start, duration)
+        .await?
+        .iter()
+        .map(|v| v.seconds)
+        .collect())
+}
+#[tauri::command]
+async fn classify_beats(
+    st: State<'_, Studio>,
+    id: String,
+    start: f64,
+    duration: f64,
+    fps: f64,
+) -> R<Vec<model::BeatMark>> {
+    rhythm::marks(&st, &id, start, duration, fps).await
 }
 #[tauri::command]
 async fn transcribe_clip(
@@ -676,7 +711,9 @@ fn cancel_example() {
     example_cancel().send_modify(|n| *n = n.wrapping_add(1));
 }
 async fn prepare_example(st: &Studio) -> R<Vec<Asset>> {
-    st.tools().await?;
+    if st.legacy() {
+        st.tools().await?;
+    }
     let tmp = tempfile::tempdir_in(&st.root).map_err(msg)?;
     let mut v = vec![];
     for (name, b) in [
@@ -873,9 +910,12 @@ fn main() {
             native::preview_frame,
             native::graphics_driver,
             native::index_shots,
+            template_video,
+            template_file,
             native::cancel_export,
             webm::webm_pull,
             webm::webm_packets,
+            looks::match_grade,
             looks::export_grade,
             master_audio,
             timeline_command,
@@ -888,6 +928,7 @@ fn main() {
             import_media,
             media_paths,
             prepare_scrub,
+            build_proxy,
             lifecycle::set_dirty,
             cancel_example,
             updates::check_update,
@@ -921,6 +962,7 @@ fn main() {
             inspect_frame,
             transcribe_clip,
             detect_beats,
+            classify_beats,
             dictate,
             prepare_speech,
             demo_media,
@@ -932,3 +974,111 @@ fn main() {
 
 #[cfg(test)]
 mod tests;
+
+#[tauri::command]
+async fn template_video(
+    st: State<'_, Studio>,
+    id: String,
+    fps: f64,
+    include_beats: bool,
+) -> R<Value> {
+    let src = st.source(&id)?;
+    let info = mortar_codecs::inspect(&src)?;
+    let rows = native::index_shots(st.clone(), id.clone(), fps, false, None).await?;
+    let beats = if include_beats && info.audio {
+        rhythm::marks(&st, &id, 0., info.seconds, fps).await?
+    } else {
+        vec![]
+    };
+    mortar_context::template::plan(fps, &rows, &beats)
+}
+#[tauri::command]
+async fn template_file(plan: Option<Value>) -> R<Option<Value>> {
+    let picker = rfd::AsyncFileDialog::new().add_filter("Mortar template", &["mortar-template"]);
+    if let Some(v) = plan {
+        let Some(f) = picker
+            .set_file_name("Edit.mortar-template")
+            .save_file()
+            .await
+        else {
+            return Ok(None);
+        };
+        let bytes = serde_json::to_vec_pretty(&v).map_err(msg)?;
+        if bytes.len() > 8 << 20 || f.path().extension().is_none_or(|s| s != "mortar-template") {
+            return Err("Choose a .mortar-template under 8 MB".into());
+        }
+        atomic(f.path(), &bytes)?;
+        return Ok(Some(v));
+    }
+    let Some(f) = picker.pick_file().await else {
+        return Ok(None);
+    };
+    if f.path().metadata().map_err(msg)?.len() > 8 << 20 {
+        return Err("Template exceeds 8 MB".into());
+    }
+    Ok(Some(serde_json::from_slice(&f.read().await).map_err(msg)?))
+}
+
+#[tauri::command]
+async fn build_proxy(st: State<'_, Studio>, id: String, mode: String, fps: f64) -> R<()> {
+    if !(1.0..=120.).contains(&fps) {
+        return Err("Unsupported proxy frame rate".into());
+    }
+    let div = match mode.as_str() {
+        "half" => 2,
+        "quarter" => 4,
+        _ => return Err("Choose half or quarter resolution".into()),
+    };
+    static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _permit = ONE.acquire().await.map_err(msg)?;
+    let dir = st.dir(&id)?;
+    let target = dir.join(format!("scrub-{mode}-{fps}.mp4"));
+    if target.is_file() {
+        return Ok(());
+    }
+    let src = st.source(&id)?;
+    tokio::task::spawn_blocking(move || -> R<()> {
+        let info = mortar_codecs::inspect(&src)?;
+        if info.still || info.width == 0 || !(0.001..=86400.).contains(&info.seconds) {
+            return Err("Choose video to create a proxy".into());
+        }
+        let w = (info.width / div / 4 * 4).max(4);
+        let h = (info.height / div / 2 * 2).max(2);
+        let tmp = tempfile::Builder::new()
+            .suffix(".mp4")
+            .tempfile_in(&dir)
+            .map_err(msg)?
+            .into_temp_path();
+        let encode = |hw: bool| -> R<()> {
+            let mut source = mortar_codecs::Reader::open(&src)?;
+            let mut writer = if hw {
+                Ok(mortar_codecs::Writer::proxy(&tmp, w, h, fps)?)
+            } else {
+                Err(mortar_codecs::software::Writer::new(&tmp, w, h, fps)?.key_interval(8))
+            };
+            for i in 0..(info.seconds * fps).floor().max(1.) as usize {
+                let pic = source.at(i as f64 / fps)?;
+                let rgb = image::DynamicImage::ImageRgba8(image::imageops::thumbnail(pic, w, h))
+                    .to_rgb8();
+                match &mut writer {
+                    Ok(v) => v.frame(&rgb, &[])?,
+                    Err(v) => v.frame(&rgb, &[])?,
+                }
+            }
+            match writer {
+                Ok(v) => v.finish()?,
+                Err(v) => v.finish()?,
+            };
+            let probe = mortar_codecs::inspect(&tmp)?;
+            if (probe.width, probe.height) != (w, h) {
+                return Err("Invalid proxy dimensions".into());
+            }
+            Ok(())
+        };
+        encode(true).or_else(|_| encode(false))?;
+        tmp.persist(&target).map_err(msg)?;
+        Ok(())
+    })
+    .await
+    .map_err(msg)?
+}

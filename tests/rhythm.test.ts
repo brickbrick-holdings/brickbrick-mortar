@@ -88,12 +88,20 @@ test("shake tool detects real source range and maps reversed audio to the video"
     { op: "add_camera_shake", clipId: v.id },
     v.id,
     async (cmd, args) => {
-      assert.equal(cmd, "detect_beats");
-      assert.deepEqual(args, { id: "song", start: 1, duration: 8 });
-      return [2, 4, 6] as never;
+      assert.equal(cmd, "classify_beats");
+      assert.deepEqual(args, { id: "song", start: 1, duration: 8, fps: 30 });
+      return [2, 4, 6].map((n) => ({
+        frame: n * 30,
+        kind: "kick",
+        strength: 1,
+      })) as never;
     },
   );
   applyAutomation(p, result);
   assert.deepEqual(a.beats, [29, 59, 89]);
+  assert.deepEqual(
+    a.beatMarks?.map((m) => m.frame),
+    a.beats,
+  );
   assert.ok(v.motion!.some((k) => k.frame === 14 && k.rotation !== 0));
 });

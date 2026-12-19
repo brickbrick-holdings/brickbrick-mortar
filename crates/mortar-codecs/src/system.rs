@@ -116,7 +116,7 @@ pub fn pcm(p: &Path, at: f64, duration: f64) -> Result<Vec<f32>> {
 }
 
 extern "C" {
-    fn mort_avc_open(w: i32, h: i32, rate: i32) -> *mut c_void;
+    fn mort_avc_open(w: i32, h: i32, rate: i32, keyint: i32, candidate: i32) -> *mut c_void;
     fn mort_avc_close(d: *mut c_void);
     fn mort_avc_packet(
         d: *mut c_void,
@@ -138,25 +138,50 @@ pub struct Writer {
     inner: crate::software::Writer,
     device: Option<Device>,
     first: bool,
+    candidate: i32,
+    rate: i32,
+    keyint: i32,
     w: usize,
     h: usize,
     packet: Vec<u8>,
 }
 impl Writer {
     pub fn new(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        let inner = crate::software::Writer::new(path, w, h, fps)?;
-        let device = NonNull::new(unsafe {
-            mort_avc_open(w as i32, h as i32, (fps * 1000.).round() as i32)
-        })
-        .map(Device);
+        Self::with_gop(path, w, h, fps, (fps * 2.).round() as i32)
+    }
+    pub fn proxy(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
+        Self::with_gop(path, w, h, fps, 8)
+    }
+    fn with_gop(path: &Path, w: u32, h: u32, fps: f64, keyint: i32) -> Result<Self> {
+        let mut inner =
+            crate::software::Writer::new(path, w, h, fps)?.key_interval(keyint as usize);
+        #[cfg(target_os = "macos")]
+        inner.enable_audio_toolbox();
+        let mut candidate = 0;
+        let rate = (fps * 1000.).round() as i32;
+        let device = Self::next_device(&mut candidate, w as i32, h as i32, rate, keyint);
         Ok(Self {
             inner,
             device,
+            candidate,
+            keyint,
+            rate,
             first: true,
             w: w as usize,
             h: h as usize,
             packet: vec![],
         })
+    }
+    fn next_device(index: &mut i32, w: i32, h: i32, rate: i32, keyint: i32) -> Option<Device> {
+        while *index < 4 {
+            let candidate = *index;
+            *index += 1;
+            if let Some(ptr) = NonNull::new(unsafe { mort_avc_open(w, h, rate, keyint, candidate) })
+            {
+                return Some(Device(ptr));
+            }
+        }
+        None
     }
     pub fn frame(&mut self, rgb: &[u8], audio: &[f32]) -> Result<()> {
         if self.device.is_none() {
@@ -192,8 +217,14 @@ impl Writer {
                     "Hardware encoder stopped. Retry with the Mortar software encoder.".into(),
                 );
             }
-            self.device = None;
-            return self.inner.frame_nv12(data, audio);
+            self.device = Self::next_device(
+                &mut self.candidate,
+                self.w as i32,
+                self.h as i32,
+                self.rate,
+                self.keyint,
+            );
+            return self.frame_nv12(data, audio);
         }
         self.first = false;
         self.inner.encoded(

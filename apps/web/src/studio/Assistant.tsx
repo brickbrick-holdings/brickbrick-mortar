@@ -1,3 +1,4 @@
+import { TemplateTools } from "./TemplateTools";
 import { historyStep } from "./session";
 import { selectedIds } from "./session";
 import { UpdateCheck } from "./Updates";
@@ -492,6 +493,14 @@ function recipeFor(text: string) {
   if (/tik.?tok|short.form|hype/i.test(text)) return "hype";
   if (/talking.head/i.test(text)) return "talk";
   if (/cinematic|slow.burn/i.test(text)) return "cinema";
+  if (
+    /\b(kicks?|snares?|claps?|(?:hi[- ]?)?hats?|cymbals?|downbeats?|accents?)\b/i.test(
+      text,
+    )
+  ) {
+    if (/\bflash(?:es)?\b/i.test(text)) return "flash";
+    if (/\b(cut|cuts|sync|split)\b/i.test(text)) return "sync";
+  }
   if (/sync.*beat|cut.*beat|beat.*sync/i.test(text)) return "sync";
 }
 function apply(p: Project, list: Op[], selected: string) {
@@ -926,9 +935,9 @@ export function Assistant({ settings }: { settings: () => void }) {
     let holdTimer: number | undefined;
     const down = (e: KeyboardEvent) => {
       if (
-        e.key.toLowerCase() !== "v" ||
+        e.code !== "Space" ||
         e.ctrlKey ||
-        e.altKey ||
+        !e.altKey ||
         e.metaKey ||
         e.repeat ||
         document.querySelector("dialog[open]") ||
@@ -937,6 +946,7 @@ export function Assistant({ settings }: { settings: () => void }) {
         )
       )
         return;
+      e.preventDefault();
       held.current = true;
       holdTimer = window.setTimeout(() => {
         if (held.current) void dictate(true);
@@ -950,7 +960,7 @@ export function Assistant({ settings }: { settings: () => void }) {
       }
     };
     const keyup = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() === "v") up();
+      if (e.code === "Space" || e.key === "Alt") up();
     };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", keyup);
@@ -973,6 +983,7 @@ export function Assistant({ settings }: { settings: () => void }) {
       <div className="thread3" ref={log}>
         <details className="director-tools">
           <summary>Director · Shot tools and recipes</summary>
+          <TemplateTools />
           <small>
             Motion indexing stays local. Requests for close-ups, framing,
             subjects or lighting send contact sheets to your Gemini provider.
@@ -1177,6 +1188,8 @@ export function Assistant({ settings }: { settings: () => void }) {
         <button
           type="button"
           disabled={!!busy}
+          title="Hold Alt+Space to dictate"
+          data-recording={recording}
           aria-label={recording ? "Stop dictation" : "Dictate"}
           onClick={() => void dictate()}
         >

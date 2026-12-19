@@ -75,10 +75,12 @@ fn applyLayer(i:u32,bottom:u32)->u32{
  let xy=vec2f(f32(i%u32(params[start+0])),f32(i/u32(params[start+0])))+0.5;
  let uv=xy/wh;let d=xy-vec2f(params[start+4],params[start+5])*wh;
  let a=cos(params[start+7]);let b=sin(params[start+7]);
- let s=vec2f(a*d.x+b*d.y,-b*d.x+a*d.y)/params[start+6]+size*0.5;
+ let n=u32(params[start+9]);let k=16u+3u*n*n*n;
+ var stretch=1.0;
+ if(u32(params[5u+layerIndex*3u])>=k+13u){stretch=max(0.05,params[start+k+12u]);}
+ let s=vec2f(a*d.x+b*d.y,(-b*d.x+a*d.y)/stretch)/params[start+6]+size*0.5;
 
  if(any(s<vec2f(0))||any(s>=size)){return bottom;}
- let n=u32(params[start+9]);let k=16u+3u*n*n*n;
  var coverage=1.0;var mode=0u;
  if(u32(params[5u+layerIndex*3u])>=k+12u){
    mode=u32(params[start+k]);let pos=s/size;

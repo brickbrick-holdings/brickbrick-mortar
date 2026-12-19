@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "getrandom",
  "httparse",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-codecs"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "ebur128",
  "hound",
@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-context"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "mortar-codecs",
  "mortar-engine",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-engine"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-render"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "mortar-web"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "mortar-engine",
  "serde_json",

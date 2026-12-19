@@ -51,6 +51,8 @@ pub struct Writer {
     video: avc::Stream,
     yuv: Vec<u8>,
     audio: aac::Stream,
+    #[cfg(all(target_os = "macos", feature = "system-media"))]
+    platform_audio: Option<platform_aac::Stream>,
     mux: mp4::Index,
 
     buf: Vec<f32>,
@@ -81,6 +83,8 @@ impl Writer {
             video,
             yuv: vec![],
             audio: aac::Stream::new(),
+            #[cfg(all(target_os = "macos", feature = "system-media"))]
+            platform_audio: None,
             mux,
 
             buf: vec![],
@@ -103,12 +107,32 @@ impl Writer {
     fn flush_pcm(&mut self) -> std::io::Result<()> {
         let mut consumed = 0;
         for block in self.buf.chunks_exact(2048) {
+            #[cfg(all(target_os = "macos", feature = "system-media"))]
+            if let Some(encoder) = &mut self.platform_audio {
+                if let Some(bytes) = encoder.packet(block) {
+                    self.mux.audio(&mut self.out, &bytes)?;
+                    consumed += 2048;
+                    continue;
+                }
+                if encoder.started {
+                    return Err(std::io::Error::other("AudioToolbox stopped encoding AAC"));
+                }
+                self.platform_audio = None;
+            }
             let data = self.audio.packet(block);
             self.mux.audio(&mut self.out, &data)?;
             consumed += 2048;
         }
         self.buf.drain(..consumed);
         Ok(())
+    }
+    #[cfg(all(target_os = "macos", feature = "system-media"))]
+    pub(crate) fn enable_audio_toolbox(&mut self) {
+        self.platform_audio = platform_aac::Stream::new()
+    }
+    pub fn key_interval(mut self, keyint: usize) -> Self {
+        self.video.keyint = keyint.min(240);
+        self
     }
     pub fn audio_kbps(mut self, rate: usize) -> Self {
         self.audio.kbps = rate.clamp(96, 320);
@@ -155,5 +179,47 @@ impl Writer {
         self.flush_pcm().map_err(|e| e.to_string())?;
         self.mux.close(&mut self.out).map_err(|e| e.to_string())?;
         self.out.flush().map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "system-media"))]
+mod platform_aac {
+    use std::ffi::c_void;
+    extern "C" {
+        fn mort_aac_open() -> *mut c_void;
+        fn mort_aac_packet(c: *mut c_void, src: *const f32, dst: *mut u8, capacity: i32) -> i32;
+        fn mort_aac_close(c: *mut c_void);
+    }
+    pub struct Stream {
+        inner: std::ptr::NonNull<c_void>,
+        pub started: bool,
+    }
+    impl Stream {
+        pub fn new() -> Option<Self> {
+            Some(Self {
+                inner: std::ptr::NonNull::new(unsafe { mort_aac_open() })?,
+                started: false,
+            })
+        }
+        pub fn packet(&mut self, pcm: &[f32]) -> Option<Vec<u8>> {
+            if pcm.len() != 2048 {
+                return None;
+            }
+            let mut data = vec![0; 8192];
+            let count = unsafe {
+                mort_aac_packet(self.inner.as_ptr(), pcm.as_ptr(), data.as_mut_ptr(), 8192)
+            };
+            if count <= 0 || count > 8192 {
+                return None;
+            }
+            data.truncate(count as usize);
+            self.started = true;
+            Some(data)
+        }
+    }
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            unsafe { mort_aac_close(self.inner.as_ptr()) }
+        }
     }
 }

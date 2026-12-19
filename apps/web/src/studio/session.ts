@@ -79,6 +79,11 @@ export const useUI = create(() => ({
   leftHidden: false,
   dual: false,
   legacy: false,
+  gradeBypass: false,
+  compare: false,
+  wipe: 50,
+  proxyRevision: 0,
+  previewFactor: 1,
   renderPct: -1,
   frame: 0,
   playing: false,
@@ -87,7 +92,10 @@ export const useUI = create(() => ({
   multi: [] as string[],
   join: "",
   marker: "",
-  tool: "move" as "move" | "razor",
+  tool: "move" as "move" | "razor" | "roll" | "slip" | "slide" | "stretch",
+  rangeIn: -1,
+  rangeOut: -1,
+  loopRange: false,
   panel: "Media",
   status: "",
   busy: "",
@@ -99,7 +107,7 @@ export const useUI = create(() => ({
   ripple: false,
   paths: {} as Record<
     string,
-    { proxy: string; original: string; thumb: string }
+    { proxy: string; original: string; filmstrip?: string; thumb: string }
   >,
 }));
 type UIState = ReturnType<typeof useUI.getState>;
@@ -209,6 +217,7 @@ export async function paths(assets: Asset[]) {
         proxy: string;
         original: string;
         ready: boolean;
+        filmstrip?: string | null;
         thumb: string | null;
       }>("media_paths", { id: a.id });
       return [
@@ -216,6 +225,9 @@ export async function paths(assets: Asset[]) {
         {
           proxy: window.__TAURI__.core.convertFileSrc(p.proxy),
           original: window.__TAURI__.core.convertFileSrc(p.original),
+          filmstrip: p.filmstrip
+            ? window.__TAURI__.core.convertFileSrc(p.filmstrip)
+            : undefined,
           thumb: p.thumb ? window.__TAURI__.core.convertFileSrc(p.thumb) : "",
         },
       ];

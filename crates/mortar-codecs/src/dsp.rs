@@ -118,3 +118,118 @@ fn integrated_mix_at_target() {
     check.observe(&song).unwrap();
     assert!((check.0.loudness_global().unwrap() + 16.).abs() < 0.5)
 }
+
+/// Streaming waveform similarity overlap-add on stereo 48 kHz samples.
+/// Both channels share a lag so the stereo image stays coherent.
+#[derive(Default)]
+pub struct Wsola {
+    tail: Vec<f32>,
+    pending: std::collections::VecDeque<f32>,
+    next: Option<i64>,
+}
+impl Wsola {
+    pub fn render(
+        &mut self,
+        input: &[f32],
+        offset: f64,
+        rate: f64,
+        output_start: i64,
+        frames: usize,
+    ) -> Vec<f32> {
+        const H: usize = 480;
+        if self.next != Some(output_start) {
+            self.pending.clear();
+            self.tail.clear();
+        }
+        self.next = Some(output_start + frames as i64);
+        let dir = if rate < 0. { -1 } else { 1 };
+        let read = |pos: i64, channel: usize| {
+            if pos < 0 {
+                return 0.;
+            }
+            input.get(pos as usize * 2 + channel).copied().unwrap_or(0.)
+        };
+        while self.pending.len() < frames * 2 {
+            let expected = (offset + rate * (self.pending.len() / 2) as f64).round() as i64;
+            let mut best = expected;
+            if !self.tail.is_empty() {
+                let score = |p: i64| {
+                    let (mut dot, mut energy) = (0f32, 0f32);
+                    for j in (0..H).step_by(4) {
+                        for ch in 0..2 {
+                            let a = read(p + dir * j as i64, ch);
+                            let b = self.tail[2 * j + ch];
+                            dot += a * b;
+                            energy += a * a + b * b;
+                        }
+                    }
+                    2. * dot / (energy + 1e-9) - (p - expected).abs() as f32 * 0.00002
+                };
+                let mut top = score(best);
+                for delta in (-240..=240).step_by(4) {
+                    let v = score(expected + delta);
+                    if v > top {
+                        best = expected + delta;
+                        top = v
+                    }
+                }
+                for p in best - 3..=best + 3 {
+                    let v = score(p);
+                    if v > top {
+                        best = p;
+                        top = v
+                    }
+                }
+            }
+            let no_tail = self.tail.is_empty();
+            self.tail.resize(H * 2, 0.);
+            for j in 0..H {
+                let weight = if no_tail {
+                    1.
+                } else {
+                    0.5 - 0.5 * (std::f32::consts::PI * j as f32 / H as f32).cos()
+                };
+                for ch in 0..2 {
+                    let k = 2 * j + ch;
+                    let old = self.tail[k];
+                    self.pending
+                        .push_back(old + (read(best + dir * j as i64, ch) - old) * weight);
+                    self.tail[k] = read(best + dir * (j + H) as i64, ch);
+                }
+            }
+        }
+        self.pending.drain(..frames * 2).collect()
+    }
+}
+#[cfg(test)]
+mod pitch_tests {
+    use super::*;
+    #[test]
+    fn pitch_survives_block_boundaries() {
+        let samples = (0..144000)
+            .flat_map(|i| [(std::f32::consts::TAU * 440. * i as f32 / 48000.).sin(); 2])
+            .collect::<Vec<_>>();
+        for rate in [0.5, 1.5, 2., -1.5] {
+            let mut synth = Wsola::default();
+            let mut out = vec![];
+            for f in 0..30 {
+                out.extend(synth.render(
+                    &samples,
+                    if rate > 0. { 1000. } else { 120000. } + rate * (f * 1600) as f64,
+                    rate,
+                    f * 1600,
+                    1600,
+                ))
+            }
+            let count = out
+                .chunks_exact(2)
+                .map(|v| v[0])
+                .collect::<Vec<_>>()
+                .windows(2)
+                .filter(|v| v[0] <= 0. && v[1] > 0.)
+                .count();
+            assert!(count.abs_diff(440) < 4, "{rate} produced {count} Hz");
+            assert!(out.chunks_exact(2).all(|p| p[0] == p[1]));
+        }
+    }
+}

@@ -143,7 +143,8 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
         let (dx, dy) = (x - p[4] * p[0], y - p[5] * p[1]);
         let (x, y) = (
             (cos * dx + sin * dy) / p[6] + p[2] * 0.5,
-            (-sin * dx + cos * dy) / p[6] + p[3] * 0.5,
+            (-sin * dx + cos * dy) / (p[6] * extra.get(12).copied().unwrap_or(1.).max(0.05))
+                + p[3] * 0.5,
         );
         if !(0.0..p[2]).contains(&x) || !(0.0..p[3]).contains(&y) {
             continue;

@@ -31,8 +31,15 @@ pub fn valid(c: &Clip) -> bool {
                 "x" | "y"
                     | "rotation"
                     | "scale"
+                    | "stretchY"
                     | "opacity"
                     | "speed"
+                    | "exposure"
+                    | "contrast"
+                    | "temperature"
+                    | "saturation"
+                    | "intensity"
+                    | "feather"
                     | "maskX"
                     | "maskY"
                     | "maskWidth"
@@ -46,6 +53,8 @@ pub fn valid(c: &Clip) -> bool {
                 && keys.iter().all(|k| {
                     k.frame >= 0
                         && k.value.abs() <= 100000.
+                        && (!matches!(name.as_str(), "scale" | "stretchY")
+                            || (0.05..=8.).contains(&k.value))
                         && (name != "speed" || (0.05..=16.).contains(&k.value))
                         && matches!(
                             k.mode.as_str(),

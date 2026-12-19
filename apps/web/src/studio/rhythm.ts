@@ -1,3 +1,24 @@
+import type { BeatMark } from "./model";
+export const drumColors = {
+  kick: "#f5c542",
+  snare: "#4da6ff",
+  hat: "#5eead4",
+  accent: "#f97316",
+};
+export type Filter = BeatMark["kind"] | "all";
+export function marks(c: Clip, filter: Filter) {
+  if (!c.beatMarks?.length)
+    return filter === "all"
+      ? (c.beats || []).map((frame) => ({
+          frame,
+          kind: undefined,
+          strength: 1,
+        }))
+      : [];
+  return filter === "all"
+    ? c.beatMarks
+    : c.beatMarks.filter((m) => m.kind === filter);
+}
 import {
   dbAt,
   transformAt,
@@ -29,6 +50,7 @@ export type Automation = {
   changes: {
     clipId: string;
     beats?: number[];
+    beatMarks?: BeatMark[];
     motion?: TransformKey[];
     keys?: Point[];
   }[];
@@ -130,7 +152,10 @@ export function applyAutomation(p: Project, a: Automation) {
     const h = locate(p, change.clipId);
     if (!h || h.t.locked) throw Error("Unlock the affected tracks first");
     if (change.motion) h.c.motion = change.motion;
-    if (change.beats) h.c.beats = change.beats;
+    if (change.beats) {
+      h.c.beats = change.beats;
+      h.c.beatMarks = change.beatMarks;
+    }
     if (change.keys) h.c.keys = change.keys;
   }
 }
@@ -175,25 +200,32 @@ export async function analyze(
     duration: (a.duration * a.speed) / p.fps,
   });
   const detect = async (music: Clip) => {
-    const seconds = await invoke<number[]>("detect_beats", params(music));
-    const frames = unique(
-      seconds
-        .map((sec) => {
-          const f = Math.round((sec * p.fps) / music.speed);
-          return music.reverse ? music.duration - 1 - f : f;
-        })
-        .filter((f) => f >= 0 && f < music.duration),
-    );
+    const hits = await invoke<BeatMark[]>("classify_beats", {
+      ...params(music),
+      fps: p.fps,
+    });
+    const compact = new Map<number, BeatMark>();
+    for (const hit of hits) {
+      const n = Math.round(hit.frame / music.speed);
+      const frame = music.reverse ? music.duration - 1 - n : n;
+      if (
+        frame >= 0 &&
+        frame < music.duration &&
+        hit.strength > (compact.get(frame)?.strength ?? -1)
+      )
+        compact.set(frame, { ...hit, frame });
+    }
+    const frames = [...compact.keys()].sort((a, b) => a - b);
     if (!frames.length)
       throw Error("No distinct beats were detected in the selected audio");
-    return frames;
+    return { beats: frames, beatMarks: frames.map((f) => compact.get(f)!) };
   };
   if (req.op === "detect_beats") {
-    const beats = await detect(c);
+    const { beats, beatMarks } = await detect(c);
     return {
       op: "automation",
       label: "Mark " + beats.length + " beats on " + c.name,
-      changes: [{ clipId: c.id, beats }],
+      changes: [{ clipId: c.id, beats, beatMarks }],
     };
   }
   if (req.op === "auto_duck_audio") {
@@ -259,8 +291,11 @@ export async function analyze(
         audioClips.find((a) => !a.link) ||
         audioClips[0];
     if (!music) throw Error("Add an audio clip underneath the video");
-    const beats = music.beats?.length ? music.beats : await detect(music);
-    if (!music.beats?.length) changes.push({ clipId: music.id, beats });
+    const { beats, beatMarks } = music.beats?.length
+      ? { beats: music.beats, beatMarks: music.beatMarks }
+      : await detect(music);
+    if (!music.beats?.length)
+      changes.push({ clipId: music.id, beats, beatMarks });
     ticks = beats.map((b) => music.start + b - c.start);
   }
   ticks = ticks.filter((f) => f >= 0 && f < c.duration);

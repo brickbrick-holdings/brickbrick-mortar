@@ -64,6 +64,7 @@ pub struct Bus {
     master: mortar_engine::mixer::Strip,
     clocks: HashMap<String, Clock>,
     audio: HashMap<String, Audio>,
+    stretch: HashMap<String, mortar_codecs::dsp::Wsola>,
 }
 impl Bus {
     pub fn source(&mut self, c: &Clip, t: f64, fps: f64) -> f64 {
@@ -115,22 +116,39 @@ impl Bus {
                 let a = self.source(c, t.frame, p.fps) * 48000.;
                 let b = self.source(c, tail, p.fps) * 48000.;
                 let key = &c.id;
+                let keep = c.maintain_pitch
+                    && ((c.speed - 1.).abs() > 0.0001 || c.curves.contains_key("speed"));
+                let margin = if keep { 1600 } else { 0 };
                 if !self.audio.get(key).is_some_and(|v| {
-                    v.base <= a.min(b) as i64 && a.max(b) < (v.base + v.pcm.len() as i64 / 2) as f64
+                    v.base <= (a.min(b) as i64 - margin).max(0)
+                        && a.max(b) < (v.base + v.pcm.len() as i64 / 2 - margin) as f64
                 }) {
-                    let base = (a.min(b) as i64 - if c.reverse { 192000 } else { 2 }).max(0);
+                    let base =
+                        (a.min(b) as i64 - if c.reverse { 192000 } else { margin + 2 }).max(0);
                     let file = source(id)?;
                     let mut pcm = mortar_codecs::pcm(&file, base as f64 / 48000., 5.)?;
                     pcm.resize(480000, 0.);
                     self.audio.insert(key.clone(), Audio { base, pcm });
                 }
                 let data = &self.audio[key];
+                let stretched = keep.then(|| {
+                    self.stretch.entry(key.clone()).or_default().render(
+                        &data.pcm,
+                        a - data.base as f64,
+                        (b - a) / (end - start) as f64,
+                        start,
+                        (end - start) as usize,
+                    )
+                });
                 for (j, pair) in mix.chunks_exact_mut(2).enumerate() {
                     let u = j as f64 / (end - start) as f64;
                     let local = t.frame + (tail - t.frame) * u;
                     let pos = (a + (b - a) * u - data.base as f64).max(0.);
                     let i = pos as usize * 2;
                     let sample = |k: usize| {
+                        if let Some(samples) = &stretched {
+                            return samples[2 * j + k];
+                        }
                         let x = data.pcm.get(i + k).copied().unwrap_or(0.);
                         x + (data.pcm.get(i + k + 2).copied().unwrap_or(x) - x) * pos.fract() as f32
                     };

@@ -35,7 +35,35 @@ pub struct Marker {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct BeatMark {
+    pub frame: i64,
+    pub kind: Drum,
+    pub strength: f32,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Drum {
+    Kick,
+    Snare,
+    Hat,
+    Accent,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceholderMeta {
+    pub index: u32,
+    pub label: String,
+    pub motion: String,
+    pub framing: String,
+    pub energy: f32,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Clip {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<PlaceholderMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beat_marks: Vec<BeatMark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matte: Option<Matte>,
     pub id: String,
@@ -295,7 +323,7 @@ impl Project {
                     || !(1..=648000).contains(&c.duration)
                     || c.start > 648000 - c.duration
                     || !(0.25..=4.0).contains(&c.speed)
-                    || !(0.05..=4.0).contains(&c.scale)
+                    || !(0.05..=8.0).contains(&c.scale)
                     || !(0.0..=1.0).contains(&c.intensity)
                     || c.adjustment
                         && (t.kind != "visual"
@@ -303,8 +331,8 @@ impl Project {
                             || c.asset_id.is_some()
                             || c.compound.is_some())
                     || !(0.0..=1.0).contains(&c.opacity)
-                    || !(0.0..=1.0).contains(&c.x)
-                    || !(0.0..=1.0).contains(&c.y)
+                    || !(-8.0..=9.0).contains(&c.x)
+                    || !(-8.0..=9.0).contains(&c.y)
                     || !(8.0..=300.0).contains(&c.font_size)
                     || !(-60.0..=24.0).contains(&c.gain_db)
                     || !(-1.0..=1.0).contains(&c.pan)
@@ -324,6 +352,22 @@ impl Project {
                     || c.fade_out > c.duration
                 {
                     return Err(format!("Invalid clip timing or controls: {}", c.name));
+                }
+                if let Some(slot) = &c.placeholder {
+                    if slot.index == 0
+                        || slot.label.trim().is_empty()
+                        || slot.label.len() > 160
+                        || slot.motion.len() > 40
+                        || slot.framing.len() > 80
+                        || !(0.0..=1.).contains(&slot.energy)
+                        || t.kind != "visual"
+                        || c.text.is_some()
+                        || c.asset_id.is_some()
+                        || c.adjustment
+                        || c.compound.is_some()
+                    {
+                        return Err("Invalid template placeholder".into());
+                    }
                 }
                 end = c.start + c.duration;
                 if let Some(id) = &c.asset_id {
@@ -357,7 +401,9 @@ impl Project {
                         return Err("Compound exceeds its content".into());
                     }
                 } else if t.kind != "visual"
-                    || !c.adjustment && c.text.as_ref().is_none_or(|s| s.chars().count() > 2000)
+                    || !c.adjustment
+                        && c.placeholder.is_none()
+                        && c.text.as_ref().is_none_or(|s| s.chars().count() > 2000)
                 {
                     return Err("Missing visual content".into());
                 }
@@ -383,7 +429,12 @@ impl Project {
                 {
                     return Err("Invalid transform keyframe".into());
                 }
-                if c.beats.windows(2).any(|w| w[1] <= w[0])
+                if c.beat_marks.windows(2).any(|w| w[0].frame >= w[1].frame)
+                    || c.beat_marks.iter().any(|m| {
+                        !(0.0..=1.0).contains(&m.strength)
+                            || c.beats.binary_search(&m.frame).is_err()
+                    })
+                    || c.beats.windows(2).any(|w| w[1] <= w[0])
                     || c.beats.iter().any(|k| *k < 0 || *k >= c.duration)
                 {
                     return Err("Invalid beat positions".into());

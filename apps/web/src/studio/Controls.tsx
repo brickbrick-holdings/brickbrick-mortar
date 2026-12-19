@@ -1,7 +1,15 @@
+import { ScrubInput } from "./ScrubInput";
 import { useState, useRef } from "react";
 import { type Axis, type Clip, type CurveKey, transformAt } from "./model";
 import { at } from "./animation";
-import { ipc, seek, error, ui } from "./session";
+import {
+  beginTransaction,
+  commitTransaction,
+  ipc,
+  seek,
+  error,
+  ui,
+} from "./session";
 type Write = (key: keyof Clip, v: unknown) => void;
 export function Graph({
   c,
@@ -18,7 +26,7 @@ export function Graph({
     [velocity, V] = useState(false);
   const drag = useRef<{
     i: number;
-    side: "incoming" | "outgoing";
+    side: "incoming" | "outgoing" | "point";
     lo: number;
     hi: number;
   } | null>(null);
@@ -84,14 +92,49 @@ export function Graph({
       </div>
       <svg
         viewBox="0 0 280 116"
-        onPointerUp={() => (drag.current = null)}
-        onPointerCancel={() => (drag.current = null)}
+        onPointerUp={() => {
+          if (drag.current) commitTransaction();
+          drag.current = null;
+        }}
+        onLostPointerCapture={() => {
+          if (drag.current) commitTransaction(true);
+          drag.current = null;
+        }}
         onPointerMove={(e) => {
           const d = drag.current;
           if (!d || !e.buttons) return;
           const r = e.currentTarget.getBoundingClientRect(),
             mx = ((e.clientX - r.left) * 280) / r.width,
             my = ((e.clientY - r.top) * 116) / r.height;
+          if (d.side === "point") {
+            const first = (keys[d.i - 1]?.frame ?? -1) + 1,
+              last = (keys[d.i + 1]?.frame ?? c.duration) - 1;
+            const f = Math.min(
+              last,
+              Math.max(first, Math.round(((mx - 10) * end) / 260)),
+            );
+            const [min, max] =
+              axis === "scale"
+                ? [0.05, 8]
+                : axis === "speed"
+                  ? [0.05, 16]
+                  : axis === "opacity"
+                    ? [0, 1]
+                    : axis === "rotation"
+                      ? [-360, 360]
+                      : [-8, 9];
+            const v = Math.max(
+              min,
+              Math.min(max, lo + ((106 - my) * (hi - lo)) / 96),
+            );
+            change(
+              keys.map((k, j) =>
+                j === d.i ? { ...k, frame: f, value: v } : k,
+              ),
+            );
+            seek(c.start + f);
+            return;
+          }
           const k = keys[d.i],
             incoming = d.side === "incoming",
             other = keys[d.i + (incoming ? -1 : 1)];
@@ -114,6 +157,11 @@ export function Graph({
           change(keys.map((p, j) => (j === d.i ? v : p)));
         }}
       >
+        <path
+          d="M10 10H270 M10 34H270 M10 58H270 M10 82H270 M75 10V106 M140 10V106 M205 10V106"
+          stroke="currentColor"
+          opacity=".14"
+        />
         <path
           d={"M10 106H270 M" + x(frame) + " 6V110"}
           stroke="currentColor"
@@ -159,6 +207,7 @@ export function Graph({
                         e.currentTarget.ownerSVGElement!.setPointerCapture(
                           e.pointerId,
                         );
+                        beginTransaction();
                         drag.current = { i: j, side, lo, hi };
                       }}
                     />
@@ -170,7 +219,14 @@ export function Graph({
               cy={y(velocity ? at(keys, k.frame)[1] : k.value)}
               r="4"
               fill={frame === k.frame ? "#e39159" : "currentColor"}
-              onClick={() => seek(c.start + k.frame)}
+              style={{ cursor: velocity ? "pointer" : "move" }}
+              onPointerDown={(e) => {
+                seek(c.start + k.frame);
+                if (velocity) return;
+                beginTransaction();
+                e.currentTarget.ownerSVGElement!.setPointerCapture(e.pointerId);
+                drag.current = { i: j, side: "point", lo, hi };
+              }}
             />
           </g>
         ))}
@@ -273,14 +329,14 @@ export function Wheels({ c, write }: { c: Clip; write: Write }) {
                   style={{ left: 50 + x * 50 + "%", top: 50 + y * 50 + "%" }}
                 />
               </div>
-              <input
-                aria-label={label + " lightness"}
-                type="range"
-                min="-1"
-                max="1"
-                step=".01"
+              <ScrubInput
+                label={label + " lightness"}
+                min={-1}
+                max={1}
+                step={0.01}
+                reset={0}
                 value={b}
-                onChange={(e) => change(i, [x, y, +e.target.value])}
+                change={(v) => change(i, [x, y, v])}
               />
             </div>
           );

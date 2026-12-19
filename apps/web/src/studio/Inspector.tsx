@@ -1,7 +1,8 @@
+import { MatchReference } from "./MatchReference";
 import { MatteControls } from "./MatteControls";
 import { openNest, paths } from "./session";
 import type { Asset } from "./model";
-import { proTrim } from "./session";
+import { ScrubInput, AnimatedInput } from "./ScrubInput";
 import { FontPicker } from "./FontPicker";
 import { useState } from "react";
 import { Graph, Wheels } from "./Controls";
@@ -10,9 +11,6 @@ import { retime, expand, linkClips } from "./edits";
 import { edit, error, ipc, ui, useProject, useUI } from "./session";
 export function Inspector() {
   const [eq, Eq] = useState({ hz: 2700, q: 1, gain: 2, threshold: -18 });
-  const [mode, Mode] = useState("roll"),
-    [edge, Edge] = useState<"in" | "out">("out"),
-    [amount, Amount] = useState(1);
   const p = useProject((s) => s.project),
     id = useUI((s) => s.selected),
     playhead = useUI((s) => s.frame),
@@ -65,12 +63,6 @@ export function Inspector() {
       ? ticks.sort((a, b) => Math.abs(a - relative) - Math.abs(b - relative))[0]
       : relative;
   const pose = transformAt(c, keyframe);
-  const setPose = (change: Partial<typeof pose>) =>
-    edit((p) => {
-      const h = locate(p, c.id)!;
-      if (h.t.locked) throw Error("Unlock the track");
-      setTransform(h.c, { ...transformAt(h.c, keyframe), ...change });
-    });
   const field = (k: keyof Clip, v: unknown) =>
     edit((p) => {
       const h = locate(p, target.id)!;
@@ -115,17 +107,15 @@ export function Inspector() {
     max: number,
     step = 1,
   ) => (
-    <label>
-      {label} {style[key] ?? 0}
-      <input
-        type="range"
-        min="0"
-        max={max}
-        step={step}
-        value={style[key] ?? 0}
-        onChange={(e) => patch({ [key]: +e.target.value })}
-      />
-    </label>
+    <ScrubInput
+      label={label}
+      min={0}
+      max={max}
+      step={step}
+      reset={0}
+      value={style[key] ?? 0}
+      change={(v) => patch({ [key]: v })}
+    />
   );
   const range = (
     label: string,
@@ -144,25 +134,33 @@ export function Inspector() {
     min: number,
     max: number,
     step: number,
-  ) => (
-    <label className="slider3">
-      {label}
-      <output>
-        {k === "pan"
-          ? Math.round(target[k] * 100) + "%"
-          : Number(target[k].toFixed(2))}
-      </output>
-      <input
-        aria-label={label}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={target[k]}
-        onChange={(e) => field(k, +e.target.value)}
+  ) => {
+    const props = {
+      label,
+      min,
+      max,
+      step,
+      value: target[k],
+      reset:
+        k === "fontSize"
+          ? 76
+          : ["opacity", "contrast", "saturation", "scale"].includes(k)
+            ? 1
+            : 0,
+      change: (v: number) => field(k, v),
+    };
+    return ["gainDb", "pan", "fontSize"].includes(k) ? (
+      <ScrubInput {...props} />
+    ) : (
+      <AnimatedInput
+        {...props}
+        c={target}
+        frame={relative}
+        axis={k}
+        write={field}
       />
-    </label>
-  );
+    );
+  };
   return (
     <>
       <h2>{c.name}</h2>
@@ -241,17 +239,16 @@ export function Inspector() {
                   ["threshold", "Compressor threshold (dB)", -60, 0, 1],
                 ] as const
               ).map(([k, name, min, max, step]) => (
-                <label key={k}>
-                  {name} {eq[k]}
-                  <input
-                    type="range"
-                    min={min}
-                    max={max}
-                    step={step}
-                    value={eq[k]}
-                    onChange={(e) => Eq({ ...eq, [k]: +e.target.value })}
-                  />
-                </label>
+                <ScrubInput
+                  key={k}
+                  label={name}
+                  min={min}
+                  max={max}
+                  step={step}
+                  reset={{ hz: 2700, q: 1, gain: 2, threshold: -18 }[k]}
+                  value={eq[k]}
+                  change={(v) => Eq({ ...eq, [k]: v })}
+                />
               ))}
               <p>
                 4:1 compression, -1 dB ceiling. Creates an editable copy and
@@ -336,6 +333,9 @@ export function Inspector() {
           </>
         ) : active === "Color" ? (
           <>
+            {c.assetId && (
+              <MatchReference key={c.id} c={c} p={p} at={relative} />
+            )}
             <label>
               Film look
               <select
@@ -377,19 +377,19 @@ export function Inspector() {
               Import .cube LUT
             </button>
             {c.look && (
-              <label>
-                Intensity {Math.round((c.intensity ?? 1) * 100)}%
-                <input
-                  aria-label="LUT intensity"
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={(c.intensity ?? 1) * 100}
-                  onChange={(e) =>
-                    field("intensity", Number(e.target.value) / 100)
-                  }
-                />
-              </label>
+              <AnimatedInput
+                c={c}
+                axis="intensity"
+                write={field}
+                frame={relative}
+                label="LUT intensity"
+                min={0}
+                max={1}
+                step={0.01}
+                reset={1}
+                value={c.intensity ?? 1}
+                change={(v) => field("intensity", v)}
+              />
             )}
             {c.adjustment && (
               <button
@@ -452,47 +452,29 @@ export function Inspector() {
                 />
               </>
             )}
-            <div className="motion-keys">
-              <button onClick={() => setPose({})}>
-                Add transform keyframe
-              </button>
-              {!!c.motion?.length && (
-                <>
-                  <select
-                    aria-label="Transform keyframes"
-                    value={
-                      c.motion.some((k) => k.frame === relative) ? relative : ""
-                    }
-                    onChange={(e) =>
-                      ui({
-                        frame: c.start + Number(e.target.value),
-                        playing: false,
-                      })
-                    }
-                  >
-                    <option value="" disabled>
-                      Select keyframe
-                    </option>
-                    {c.motion.map((k) => (
-                      <option key={k.frame} value={k.frame}>
-                        Frame {c.start + k.frame}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    disabled={!c.motion.some((k) => k.frame === keyframe)}
-                    onClick={() =>
-                      field(
-                        "motion",
-                        c.motion?.filter((k) => k.frame !== keyframe),
-                      )
-                    }
-                  >
-                    Remove key
-                  </button>
-                </>
-              )}
-            </div>
+            {!!c.motion?.length && (
+              <select
+                aria-label="Transform keyframes"
+                value={
+                  c.motion.some((k) => k.frame === relative) ? relative : ""
+                }
+                onChange={(e) =>
+                  ui({
+                    frame: c.start + Number(e.target.value),
+                    playing: false,
+                  })
+                }
+              >
+                <option value="" disabled>
+                  Motion keys
+                </option>
+                {c.motion.map((k) => (
+                  <option key={k.frame} value={k.frame}>
+                    Frame {c.start + k.frame}
+                  </option>
+                ))}
+              </select>
+            )}
             {(["scale", "rotation", "x", "y"] as const).map((k) => {
               const label = {
                 scale: "Scale",
@@ -505,28 +487,24 @@ export function Inspector() {
                   ? [0.05, 8, 0.01]
                   : k === "rotation"
                     ? [-360, 360, 0.1]
-                    : c.motion?.length
-                      ? [-1, 2, 0.01]
-                      : [0, 1, 0.01];
+                    : [-8, 9, 0.01];
               return (
-                <label key={k} className="slider3">
-                  {label}
-                  <output>{Number(pose[k].toFixed(2))}</output>
-                  <input
-                    aria-label={label}
-                    type="range"
-                    min={min}
-                    max={max}
-                    step={step}
-                    value={pose[k]}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (c.motion?.length || k === "rotation")
-                        setPose({ [k]: v });
-                      else field(k, v);
-                    }}
-                  />
-                </label>
+                <AnimatedInput
+                  key={k}
+                  c={c}
+                  axis={k}
+                  write={field}
+                  frame={keyframe}
+                  label={label}
+                  min={min}
+                  max={max}
+                  step={step}
+                  reset={k === "scale" ? 1 : k === "rotation" ? 0 : 0.5}
+                  value={pose[k]}
+                  change={(v) => {
+                    if (k !== "rotation") field(k, v);
+                  }}
+                />
               );
             })}
             <MatteControls c={c} frame={relative} write={field} />
@@ -605,47 +583,6 @@ export function Inspector() {
             )}
           </>
         )}
-        <details className="trim-options">
-          <summary>Precision trim</summary>
-          <label>
-            Mode
-            <select value={mode} onChange={(e) => Mode(e.target.value)}>
-              {["roll", "ripple", "slip", "slide", "stretch"].map((m) => (
-                <option key={m} value={m}>
-                  {m === "stretch" ? "Rate stretch" : m}
-                </option>
-              ))}
-            </select>
-          </label>
-          {mode !== "slip" && mode !== "slide" && (
-            <label>
-              Edge
-              <select
-                value={edge}
-                onChange={(e) => Edge(e.target.value === "in" ? "in" : "out")}
-              >
-                <option value="in">In</option>
-                <option value="out">Out</option>
-              </select>
-            </label>
-          )}
-          <label>
-            Frames
-            <input
-              value={amount}
-              type="number"
-              min={1}
-              max={648000}
-              onChange={(e) => Amount(Math.max(1, Math.round(+e.target.value)))}
-            />
-          </label>
-          <button onClick={() => void proTrim(mode, id, edge, -amount)}>
-            Earlier
-          </button>
-          <button onClick={() => void proTrim(mode, id, edge, amount)}>
-            Later
-          </button>
-        </details>
         {c.link && (
           <button onClick={() => edit((p) => linkClips(p, [id]))}>
             Unlink audio and video

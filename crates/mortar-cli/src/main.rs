@@ -17,6 +17,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             println!("{n} frames");
         }
+        Some("import") | Some("export") => {
+            use mortar_engine::interchange::*;
+            use std::io::Read;
+            let format = a.get(2).ok_or("Choose srt, vtt or otio")?.as_str();
+            let mut input = String::new();
+            io::stdin().read_to_string(&mut input)?;
+            if a[1] == "import" {
+                let fps = a
+                    .get(3)
+                    .map(|v| v.parse::<f64>())
+                    .transpose()?
+                    .unwrap_or(30.);
+                let p = match format {
+                    "srt" | "vtt" => read_captions(&input, fps)?,
+                    "otio" => read_otio(&serde_json::from_str(&input)?, fps)?,
+                    _ => return Err("Unknown interchange format".into()),
+                };
+                println!("{}", serde_json::to_string(&p)?)
+            } else {
+                let p = serde_json::from_str(&input)?;
+                match format {
+                    "srt" | "vtt" => print!("{}", captions(&p, format == "vtt")?),
+                    "otio" => println!("{}", otio(&p)?),
+                    _ => return Err("Unknown interchange format".into()),
+                }
+            }
+        }
         Some("commands") => println!("{}", registry()),
         Some("exec") => {
             let mut s = Session::new(serde_json::from_reader(io::stdin().lock())?)?;

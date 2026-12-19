@@ -130,11 +130,15 @@ fn jl(p: &mut Project, ids: &[String], j: bool, n: i64) -> Result<String, String
                     for k in &mut c.markers {
                         k.frame -= shift
                     }
+                    for m in &mut c.beat_marks {
+                        m.frame -= shift
+                    }
                     for k in &mut c.beats {
                         *k -= shift
                     }
                 }
                 if c.id == left || c.id == right {
+                    c.beat_marks.retain(|m| (0..c.duration).contains(&m.frame));
                     c.beats.retain(|k| *k >= 0 && *k < c.duration);
                     if c.keys.iter().any(|k| k.frame < 0 || k.frame >= c.duration)
                         || c.markers
@@ -234,6 +238,7 @@ fn broll(p: &mut Project, ids: &[String], root: &Path, phrase: &str) -> Result<S
     for (i, m) in clip.markers.iter_mut().enumerate() {
         m.id = format!("broll_{n}_{i}")
     }
+    clip.beat_marks.retain(|m| m.frame < clip.duration);
     clip.beats.retain(|k| *k < clip.duration);
     clip.motion.retain(|k| k.frame < clip.duration);
     clip.keys.retain(|k| k.frame < clip.duration);

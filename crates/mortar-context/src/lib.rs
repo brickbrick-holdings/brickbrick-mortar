@@ -2,6 +2,7 @@ pub mod audio;
 pub mod editorial;
 pub mod macros;
 pub mod shots;
+pub mod template;
 use mortar_engine::{model::*, window, Session};
 use serde_json::{json, Value};
 pub fn song(p: &Project, ids: &[String]) -> Option<String> {
@@ -270,9 +271,47 @@ pub fn direct(
     stride: usize,
     half: bool,
 ) -> Result<Value, String> {
+    direct_filtered(p, ids, recipe, strength, stride, half, None)
+}
+pub fn requested_drum(text: &str) -> Option<Drum> {
+    let lower = text.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_alphabetic())
+        .find_map(|s| match s {
+            "kicks" | "kick" => Some(Drum::Kick),
+            "snares" | "snare" | "claps" | "clap" => Some(Drum::Snare),
+            "hats" | "hat" | "cymbal" | "cymbals" | "hihat" | "hihats" => Some(Drum::Hat),
+            "downbeat" | "downbeats" | "accents" => Some(Drum::Accent),
+            _ => None,
+        })
+}
+pub fn direct_filtered(
+    p: Project,
+    ids: &[String],
+    recipe: &str,
+    strength: f64,
+    stride: usize,
+    half: bool,
+    drum: Option<Drum>,
+) -> Result<Value, String> {
     let mut session = Session::new(p)?;
     let mut beats = grid(&session.project, ids);
-    if half {
+    if let Some(kind) = drum {
+        let song = song(&session.project, ids).ok_or("Choose a music track")?;
+        let c = clips(&session.project)
+            .find(|c| c.id == song)
+            .ok_or("Music clip missing")?;
+        beats = c
+            .beat_marks
+            .iter()
+            .filter(|m| m.kind == kind)
+            .map(|m| m.frame + c.start)
+            .collect();
+        if beats.is_empty() {
+            return Err(format!("No {kind:?} hits detected in the music clip"));
+        }
+    }
+    if half && drum.is_none() {
         let extra = beats
             .windows(2)
             .map(|w| (w[0] + w[1]) / 2)
@@ -341,7 +380,10 @@ pub fn direct(
             }
         }
     } else {
-        if !matches!(recipe, "hype" | "anime" | "talk" | "cinema" | "sync") {
+        if !matches!(
+            recipe,
+            "hype" | "anime" | "talk" | "cinema" | "sync" | "flash"
+        ) {
             return Err("Unknown recipe".into());
         }
         if beats.is_empty() && matches!(recipe, "hype" | "anime" | "sync") {
@@ -453,7 +495,7 @@ pub fn direct(
                         }
                         part.link = None
                     }
-                    if recipe != "sync" {
+                    if !matches!(recipe, "sync" | "flash") {
                         impact(
                             &mut part,
                             recipe,
@@ -463,8 +505,10 @@ pub fn direct(
                         changed += 1
                     }
                     if let Some(left) = previous {
-                        if matches!(recipe, "anime" | "hype" | "cinema") {
-                            let kind = if recipe == "cinema" {
+                        if matches!(recipe, "anime" | "hype" | "cinema" | "flash") {
+                            let kind = if recipe == "flash" {
+                                "flash"
+                            } else if recipe == "cinema" {
                                 "fade"
                             } else if serial % 2 == 0 {
                                 "whip"
@@ -689,6 +733,7 @@ pub fn assemble(
         c.keys.clear();
         c.motion.clear();
         c.beats.clear();
+        c.beat_marks.clear();
         c.markers.clear();
         c.curves.clear();
         c.fade_in = 0;

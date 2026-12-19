@@ -1,6 +1,7 @@
+import { AnimatedInput } from "./ScrubInput";
 import type { Clip, Matte } from "./model";
 import { at } from "./animation";
-const defaults: Matte = {
+export const defaults: Matte = {
   shape: 0,
   invert: false,
   feather: 0,
@@ -53,43 +54,22 @@ export function MatteControls({
     const axis = axes[k],
       keys = c.curves?.[axis] || [],
       value = at(keys, frame, m[k])[0];
-    const key = keys.find((a) => a.frame === frame);
-    const setKey = (v?: number) => {
-      const next = keys.filter((a) => a.frame !== frame);
-      if (v != null)
-        next.push({ frame, value: v, mode: key?.mode || "Linear" });
-      write("curves", {
-        ...c.curves,
-        [axis]: next.sort((a, b) => a.frame - b.frame),
-      });
-    };
     const label = axis.replace(/[A-Z]/, (v) => " " + v.toLowerCase());
     return (
-      <div key={k}>
-        <span>{k}</span>
-        <input
-          type="range"
-          aria-label={label}
-          min={["width", "height"].includes(k) ? 0.01 : 0}
-          max={axis.startsWith("crop") ? 0.49 : 1}
-          step={0.005}
-          value={value}
-          onChange={(e) =>
-            keys.length
-              ? setKey(e.target.valueAsNumber)
-              : patch({ [k]: e.target.valueAsNumber })
-          }
-        />
-        <output>{Math.round(value * 100)}%</output>
-        <button
-          title={key ? "Delete key" : "Set key"}
-          aria-label={label + " keyframe"}
-          aria-pressed={!!key}
-          onClick={() => setKey(key ? undefined : value)}
-        >
-          {key ? "◆" : "◇"}
-        </button>
-      </div>
+      <AnimatedInput
+        key={k}
+        axis={axis}
+        c={c}
+        frame={frame}
+        write={write}
+        label={label}
+        min={["width", "height"].includes(k) ? 0.01 : 0}
+        max={axis.startsWith("crop") ? 0.49 : 1}
+        step={0.005}
+        value={value}
+        reset={defaults[k]}
+        change={(v) => patch({ [k]: v })}
+      />
     );
   };
   return (
@@ -125,17 +105,19 @@ export function MatteControls({
           {slider("y")}
           {slider("width")}
           {slider("height")}
-          <label>
-            Feather
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={m.feather}
-              onChange={(e) => patch({ feather: e.target.valueAsNumber })}
-            />
-          </label>
+          <AnimatedInput
+            c={c}
+            axis="feather"
+            frame={frame}
+            write={write}
+            label="Feather"
+            min={0}
+            max={1}
+            step={0.01}
+            reset={0}
+            value={m.feather}
+            change={(v) => patch({ feather: v })}
+          />
           <label>
             <input
               type="checkbox"

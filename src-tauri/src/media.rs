@@ -305,6 +305,29 @@ async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
                     .to_rgb8()
                     .save(temp.path().join("thumb.jpg"))
                     .map_err(msg)?;
+                if !info.still && info.seconds > 0. {
+                    use mortar_codecs::Encoder;
+                    let mut strip = image::RgbImage::new(12 * 128, 72);
+                    let mut decoded = true;
+                    for i in 0..12 {
+                        let t = info.seconds * (i as f64 + 0.5) / 12.;
+                        let Ok(frame) = source.at(t) else {
+                            decoded = false;
+                            break;
+                        };
+                        let tile = image::DynamicImage::ImageRgba8(image::imageops::thumbnail(
+                            frame, 128, 72,
+                        ))
+                        .to_rgb8();
+                        image::imageops::replace(&mut strip, &tile, i * 128, 0);
+                    }
+                    if decoded {
+                        atomic(
+                            &temp.path().join("filmstrip.jpg"),
+                            &mortar_codecs::Jpeg(83).encode(&strip, 1536, 72)?,
+                        )?;
+                    }
+                }
             }
             let (mut peaks, mut rms) = (vec![], vec![]);
             if info.audio {

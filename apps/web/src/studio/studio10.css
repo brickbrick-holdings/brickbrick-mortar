@@ -1,0 +1,315 @@
+.screen .monitor-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.screen .monitor-head :is(button, select, input) {
+  font-size: 11px;
+  min-height: 24px;
+  padding: 2px 4px;
+  width: auto;
+  flex: none;
+  white-space: nowrap;
+}
+.screen .monitor-head input {
+  width: 76px;
+}
+.screen .monitor-head select {
+  max-width: 78px;
+}
+.screen .viewport {
+  position: relative;
+  overflow: hidden;
+  grid-template: 100% / 100%;
+}
+.plane10 {
+  position: relative;
+  flex: none;
+}
+.viewport .plane10 canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+}
+.guides10,
+.wipe10 {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+  pointer-events: none;
+  stroke: #ffffffbc;
+  fill: none;
+}
+.wipe10 {
+  width: 1px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #0005;
+}
+.screen:fullscreen {
+  background: var(--panel);
+  height: 100vh;
+}
+.match10 {
+  display: grid;
+  gap: 6px;
+}
+.match10 select {
+  min-width: 0;
+  max-width: 100%;
+}
+.match10 label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.nle-clip .trim-edge {
+  width: 8px;
+}
+.nle-clip .trim-edge:hover::before {
+  content: "[";
+  color: white;
+  font: bold 15px monospace;
+  position: absolute;
+  top: 35%;
+  left: 0;
+}
+.nle-clip .trim-edge.out:hover::before {
+  content: "]";
+}
+.nle-clip .beat-tick[data-drum] {
+  height: 100%;
+  width: 2px;
+  box-shadow: 0 0 0 1px #0004;
+}
+.ticks .beat-tick[data-drum] {
+  height: 8px;
+  top: auto;
+  bottom: 0;
+  width: 2px;
+}
+
+.template10 {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--line);
+  margin: 6px 0;
+  min-width: 0;
+}
+.template10 select,
+.template10 button {
+  max-width: 100%;
+  width: 100%;
+  white-space: normal;
+  line-height: 1.3;
+  height: auto;
+  min-height: 24px;
+}
+.nle-clip[data-slot] {
+  background: var(--panel);
+  border: 1px dashed var(--muted);
+  color: var(--ink);
+}
+.nle-clip[data-slot]::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 1px;
+  height: 5px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M0 6L6 0' stroke='%2389847b'/%3E%3C/svg%3E");
+}
+.nle-clip[data-slot].replace10::after {
+  content: "Drop to replace #" attr(data-slot);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: white;
+  z-index: 4;
+}
+
+.scrub10.scrub10.scrub10 {
+  display: flex;
+  gap: 1px;
+  height: 24px;
+  align-items: center;
+  margin: 2px 0;
+  min-width: 0;
+  width: 100%;
+}
+.scrub10.scrub10 button {
+  height: 24px;
+  width: 18px;
+  min-width: 0;
+  padding: 0;
+  flex: none;
+  color: var(--ink);
+  font-size: 13px;
+  justify-content: center;
+}
+.scrub10.scrub10 button.reset10 {
+  width: 14px;
+  color: var(--muted);
+}
+.scrub10.scrub10 .reset10[data-edited="true"] {
+  color: var(--accent);
+}
+.scrub10.scrub10 input,
+.scrub10.scrub10 button.drag10 {
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  background: var(--well);
+  color: var(--ink);
+  overflow: hidden;
+}
+.scrub10.scrub10 button.drag10 {
+  cursor: ew-resize;
+  touch-action: none;
+  font-size: 11px;
+}
+.scrub10 .drag10 i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--ink);
+  opacity: 0.08;
+  pointer-events: none;
+}
+.scrub10 .drag10 span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.scrub10 .drag10 b {
+  font:
+    500 11px "JetBrains Mono",
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+.scrub10 button:focus-visible,
+.template10 button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.range10 {
+  position: absolute;
+  top: 1px;
+  padding: 0 3px;
+  color: white;
+  background: var(--accent);
+  pointer-events: none;
+}
+.nle-lane[data-tool="razor"],
+.nle-lane[data-tool="razor"] .nle-clip {
+  cursor: crosshair;
+}
+.nle-lane:is(
+    [data-tool="roll"],
+    [data-tool="stretch"],
+    [data-tool="slip"],
+    [data-tool="slide"]
+  )
+  .nle-clip {
+  cursor: ew-resize;
+}
+button[data-recording="true"] {
+  background: #ab2e24;
+  color: white;
+}
+button[data-recording="true"]::after {
+  content: "REC";
+  font-size: 10px;
+}
+.badges10 {
+  position: absolute;
+  bottom: 2px;
+  right: 4px;
+  font: 600 10px monospace;
+  color: #fff;
+  background: #191a1cde;
+  pointer-events: none;
+}
+.badges10:empty {
+  display: none;
+}
+.nle-clip .diamond10 {
+  position: absolute;
+  bottom: 1px;
+  transform: translateX(-50%);
+  width: 14px;
+  height: 14px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  color: white;
+  background: #191a1ca0;
+}
+
+.overlay10 {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: #fff;
+  filter: drop-shadow(0 0 1px #000);
+  touch-action: none;
+}
+.overlay10 * {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.2;
+}
+.overlay10 [data-handle] {
+  pointer-events: all;
+  fill: #fff;
+  stroke: #1b1a18;
+}
+.overlay10 .move10 {
+  cursor: move;
+  fill: transparent;
+  stroke: white;
+}
+.overlay10 [data-handle]:hover:not(.move10) {
+  fill: #c8452d;
+}
+.font10 {
+  position: fixed;
+  z-index: 140;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 20px #0003;
+  max-height: min(356px, 90vh);
+  width: 300px;
+  padding: 8px;
+  overflow: auto;
+}
+.font10 .font-results {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.group10 summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 3px 8px;
+}
+.group10 button {
+  width: 100%;
+}

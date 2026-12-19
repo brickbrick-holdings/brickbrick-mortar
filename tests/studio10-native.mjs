@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { expect } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+export async function check({ root, invoke, page }) {
+  const wait = (ms) => page.waitForTimeout(ms),
+    btn = (name) => page.getByRole("button", { name, exact: true });
+  const state = async () => (await invoke("load_project")).project;
+  const path = join(root, "rhythm.mp4");
+  execFileSync(
+    resolve(".tools/ffmpeg.exe"),
+    [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=black:s=640x360:r=30:d=4,drawbox=color=white:t=fill:enable='between(t,1,1.99)+gte(t,3)'",
+      "-f",
+      "lavfi",
+      "-i",
+      "aevalsrc='if(lt(mod(t,0.5),0.065),0.7*sin(2*PI*t*if(lt(mod(t,1.5),0.5),75,if(lt(mod(t,1.5),1),270,10500))),0)':s=48000:d=4",
+      "-ac",
+      "2",
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      path,
+    ],
+    { windowsHide: true },
+  );
+  const a = await invoke("import_media", { path });
+  const tools = join(root, "tools", "ffmpeg-9.1", "ffmpeg.exe");
+  const { existsSync } = await import("node:fs");
+  assert.ok(existsSync(join(root, "assets", a.id, "filmstrip.jpg")));
+  assert.ok(
+    Number.isFinite(
+      await invoke("normal_gain", {
+        id: a.id,
+        start: 0,
+        duration: 2,
+        fill: "stereo",
+        pan: 0,
+      }),
+    ),
+  );
+  for (const mode of ["half", "quarter"]) {
+    await invoke("build_proxy", { id: a.id, mode, fps: 30 });
+    const file = join(root, "assets", a.id, "scrub-" + mode + "-30.mp4");
+    const frames = JSON.parse(
+      execFileSync(
+        resolve(".tools/ffprobe.exe"),
+        [
+          "-v",
+          "error",
+          "-select_streams",
+          "v",
+          "-show_entries",
+          "frame=key_frame,width",
+          "-of",
+          "json",
+          file,
+        ],
+        { windowsHide: true },
+      ),
+    ).frames;
+    assert.equal(frames.length, 120);
+    assert.equal(frames[0].width, mode === "half" ? 320 : 160);
+    let last = -8;
+    frames.forEach((v, i) => {
+      if (v.key_frame) last = i;
+      assert.ok(i - last < 8, "GOP at frame " + i);
+    });
+  }
+  const demo = await invoke("demo_media");
+  assert.equal(demo.length, 4);
+  assert.equal(existsSync(tools), false);
+  console.log(
+    "PASS native filmstrip, peak gain, 8-frame proxies and example with no external runtime",
+  );
+  const plan = await invoke("template_video", {
+    id: a.id,
+    fps: 30,
+    includeBeats: true,
+  });
+  console.log(
+    "Template slots",
+    plan.slots.map((s) => [
+      s.start,
+      s.duration,
+      s.transition,
+      s.marks.map((m) => m.kind),
+    ]),
+  );
+  assert.deepEqual(
+    plan.slots.map((s) => s.start),
+    [0, 30, 60, 90],
+  );
+  const disk = JSON.parse(
+    await readFile(join(root, "assets", a.id, "analysis.v1.json"), "utf8"),
+  );
+  const kinds = [...new Set(disk.beatMarks.map((m) => m.kind))].sort();
+  for (const kind of ["kick", "snare", "hat"])
+    assert.ok(kinds.includes(kind), kind);
+  const { project, revision } = await invoke("load_project");
+  project.assets = [a];
+  await invoke("save_project", { project, revision });
+  await page.reload();
+  const media = page.locator(".asset3").first();
+  await media.waitFor();
+  await page
+    .getByText("Director · Shot tools and recipes", { exact: true })
+    .click();
+  await page.getByLabel("Example video", { exact: true }).selectOption(a.id);
+  await btn("Create Template from Example Video").click();
+  await expect(page.locator("[data-slot]")).toHaveCount(4, { timeout: 12000 });
+  await wait(500);
+  const before = await state(),
+    track = (p) => p.tracks.at(-1),
+    slot = page.locator('[data-slot="1"]');
+  assert.equal(track(before).clips[0].placeholder.index, 1);
+  assert.ok(before.transitions.length);
+  console.log("PASS local template analysis, placeholders and transitions");
+  for (const [kind, color] of Object.entries({
+    kick: "rgb(245, 197, 66)",
+    snare: "rgb(77, 166, 255)",
+    hat: "rgb(94, 234, 212)",
+  })) {
+    await page.getByLabel("Snap to percussion").selectOption(kind);
+    const ticks = page.locator(".ticks [data-drum]");
+    await expect(ticks.first()).toHaveCSS("background-color", color);
+    assert.ok(
+      (await ticks.evaluateAll((xs) => xs.map((x) => x.dataset.drum))).every(
+        (v) => v === kind,
+      ),
+    );
+  }
+  await page.getByLabel("Snap to percussion").selectOption("all");
+  console.log("PASS classified colors, ruler filtering, per-asset sidecar");
+  await slot.scrollIntoViewIfNeeded();
+  const drag = async (from, to) => {
+    const a = await from.boundingBox(),
+      b = await to.boundingBox();
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 14 });
+    await expect(to).toHaveClass(/replace10/);
+    await page.mouse.up();
+  };
+  await drag(media, slot);
+  await expect(page.locator("[data-slot]")).toHaveCount(3);
+  await wait(550);
+  const after = await state(),
+    c = track(after).clips[0];
+  assert.equal(c.assetId, a.id);
+  assert.equal(c.duration, 30);
+  assert.deepEqual(after.transitions, before.transitions);
+  assert.deepEqual(c.curves, track(before).clips[0].curves);
+  console.log("PASS bin pointer drop to replace and preserve transitions");
+  await page.locator('[data-clip-id="' + c.id + '"]').click();
+  await btn("Clip panel")
+    .click()
+    .catch(() => {});
+  if (!(await btn("Video").isVisible())) await btn("Clip panel").click();
+  await btn("Video").click();
+  const scrub = page.getByRole("slider", { name: "Scale", exact: true });
+  const box = await scrub.boundingBox();
+  assert.ok(box);
+  await page.mouse.move(box.x + box.width / 2, box.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 26, box.y + 12, { steps: 10 });
+  await page.mouse.up();
+  await wait(480);
+  assert.ok(track(await state()).clips[0].scale > 1);
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Control+z");
+  await wait(480);
+  assert.equal(track(await state()).clips[0].scale, 1);
+  await page.keyboard.press("Control+y");
+  await wait(450);
+  assert.ok(track(await state()).clips[0].scale > 1);
+  await btn("Reset Scale").click();
+  await wait(460);
+  assert.equal(track(await state()).clips[0].scale, 1);
+  await scrub.click();
+  await page.getByLabel("Scale exact value").fill("1.17");
+  await page.keyboard.press("Enter");
+  await wait(480);
+  assert.equal(track(await state()).clips[0].scale, 1.17);
+  console.log("PASS single undo, redo, reset, typed scale");
+  const gizmo = page.getByLabel("On-screen controls");
+  await gizmo.selectOption("Transform");
+  const gesture = async (name, x, y) => {
+    const target = page.locator('[data-handle="' + name + '"]').last();
+    await expect(target).toBeVisible();
+    const r = await target.boundingBox();
+    const a = r.x + r.width / 2,
+      b = r.y + r.height / 2;
+    await page.mouse.move(a, b);
+    await page.mouse.down();
+    await page.mouse.move(a + x, b + y, { steps: 8 });
+    await page.mouse.up();
+    await wait(440);
+  };
+  const exact = async (v) => {
+    await scrub.click();
+    await page.getByLabel("Scale exact value").fill(String(v));
+    await page.keyboard.press("Enter");
+    await wait(400);
+  };
+  await exact(0.65);
+  await gesture("Scale bottom right", 22, 14);
+  assert.ok(track(await state()).clips[0].scale > 0.65);
+  await gesture("Rotate", 30, 5);
+  assert.ok(track(await state()).clips[0].curves.rotation[0].value > 0);
+  await gizmo.selectOption("Crop");
+  await gesture("Crop left", 40, 0);
+  assert.ok(track(await state()).clips[0].matte.left > 0.02);
+  const monitor = page.getByLabel("Program preview");
+  assert.ok((await monitor.getAttribute("data-gpu"))?.length);
+  assert.ok(Number(await monitor.getAttribute("data-presented")) > 1);
+  await page.screenshot({ path: join(root, "crop.png") });
+  await gizmo.selectOption("");
+  console.log("PASS native transform, rotation, crop and GPU presentation");
+  await btn("Color").click();
+  await page.getByLabel("Reference source").selectOption(c.id);
+  await page.getByLabel("Frame in clip").fill("24");
+  await btn("Match Reference Frame").click();
+  await wait(1200);
+  assert.equal(track(await state()).clips[0].look?.length, 64);
+  await btn("A/B").click();
+  await expect(page.getByLabel("Comparison wipe")).toBeVisible();
+  await page.screenshot({ path: join(root, "matched.png") });
+  console.log("PASS live desktop reference grade and compare controls", root);
+}

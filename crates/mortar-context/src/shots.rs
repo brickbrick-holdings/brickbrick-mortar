@@ -54,6 +54,11 @@ pub fn detect(
         return Err("Invalid scene range".into());
     }
     let mut shots = vec![];
+    let mut first_energy = 0.;
+    let mut last_energy = 0.;
+    let light = |v: &Luma| v.iter().map(|&v| v as f64).sum::<f64>() / (W * H) as f64;
+    let mut low_run = 0;
+    let mut high_run = 0;
     let mut prev = fetch(0.)?;
     let (mut start, mut count, mut sum) = (0i64, 0, 0.);
     let (mut incoming, mut outgoing) = ("static", "static");
@@ -69,8 +74,39 @@ pub fn detect(
             .map(|(a, b)| a.abs_diff(b) as usize)
             .sum::<usize>() as f64
             / (W * H) as f64;
+        let luma = light(&prev);
+        if luma < 30. {
+            low_run += 1
+        } else {
+            low_run = 0
+        }
+        if luma > 224. {
+            high_run += 1
+        } else {
+            high_run = 0
+        }
         if last || diff > 43. && i - start >= (fps * 0.15).round() as i64 {
-            shots.push(json!({"start":start*ticks,"end":i*ticks,"incoming":incoming,"outgoing":outgoing,"energy":sum/count.max(1)as f64}));
+            let transition = if last {
+                ""
+            } else if high_run > 0 || light(&cur) > 232. {
+                "flash"
+            } else if low_run > 0 || light(&cur) < 20. {
+                "fade"
+            } else if matches!(outgoing, "left" | "right") && last_energy > 0.22 {
+                "whip"
+            } else {
+                ""
+            };
+            let ramp = if count >= 3 {
+                last_energy - first_energy
+            } else {
+                0.
+            };
+            shots.push(json!({"start":start*ticks,"end":i*ticks,"incoming":incoming,"outgoing":outgoing,"energy":sum/count.max(1)as f64,"transition":transition,"ramp":ramp}));
+            low_run = 0;
+            high_run = 0;
+            first_energy = 0.;
+            last_energy = 0.;
             start = i;
             count = 0;
             sum = 0.;
@@ -79,8 +115,10 @@ pub fn detect(
         } else if i - start <= 2 || i % every == 0 {
             let (dir, e) = motion(&prev, &cur);
             if count == 0 {
+                first_energy = e;
                 incoming = dir
             }
+            last_energy = e;
             outgoing = dir;
             count += 1;
             sum += e;

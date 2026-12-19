@@ -24,7 +24,9 @@ export function Projects({ close }: { close: () => void }) {
     [aspect, A] = useState(p.aspect),
     [width, W] = useState(dimensions(p)[0]),
     [height, H] = useState(dimensions(p)[1]),
-    [proxy, setProxy] = useState(p.proxyMode || "auto"),
+    [proxy, setProxy] = useState(
+      p.proxyMode === "auto" ? "off" : p.proxyMode || "off",
+    ),
     [fps, F] = useState(p.fps),
     [err, E] = useState(""),
     [busy, B] = useState(false),
@@ -188,9 +190,12 @@ export function Projects({ close }: { close: () => void }) {
                   Proxy Mode
                   <select
                     value={proxy}
-                    onChange={(e) => setProxy(e.target.value as "auto" | "off")}
+                    onChange={(e) =>
+                      setProxy(e.target.value as "half" | "quarter" | "off")
+                    }
                   >
-                    <option value="auto">Auto</option>
+                    <option value="half">Half resolution</option>
+                    <option value="quarter">Quarter resolution</option>
                     <option value="off">Off</option>
                   </select>
                 </label>

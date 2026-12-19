@@ -22,7 +22,15 @@ function hash(c: Clip) {
   return id;
 }
 function key(p: Project, f: number) {
-  const parts = [p.fps, p.aspect, p.width, p.height, f].join("/");
+  const parts = [
+    p.proxyMode,
+    useUI.getState().proxyRevision,
+    p.fps,
+    p.aspect,
+    p.width,
+    p.height,
+    f,
+  ].join("/");
   return (
     parts +
     "/" +
@@ -67,7 +75,16 @@ export function presenter(
     },
     draw(p: Project, f: number) {
       current = p;
-      const k = key(p, f),
+      const { compare, wipe, gradeBypass } = useUI.getState();
+      const fraction = gradeBypass ? 1 : compare ? wipe / 100 : 0;
+      const k =
+          key(p, f) +
+          "@" +
+          surface.width +
+          "x" +
+          surface.height +
+          "/" +
+          fraction,
         cached = cache.get(k);
       if (cached) {
         cache.delete(k);
@@ -82,20 +99,56 @@ export function presenter(
       const width = surface.width,
         height = surface.height;
       pending = true;
-      void ipc<ArrayBuffer>("preview_frame", {
-        project: {
-          ...p,
-          assets: [],
-          markers: [],
-          editDna: undefined,
-          shotIndex: undefined,
-          tracks,
-        },
-        frame: f,
-        width,
-        height,
-      })
+      const render = (raw: boolean) =>
+        ipc<ArrayBuffer>("preview_frame", {
+          project: {
+            ...p,
+            assets: [],
+            markers: [],
+            editDna: undefined,
+            shotIndex: undefined,
+            tracks: raw
+              ? tracks.map((t) => ({
+                  ...t,
+                  clips: t.clips.map((c) => ({
+                    ...c,
+                    exposure: 0,
+                    saturation: 1,
+                    temperature: 0,
+                    contrast: 1,
+                    look: "",
+                    wheels: undefined,
+                    curves: Object.fromEntries(
+                      Object.entries(c.curves || {}).filter(
+                        ([k]) =>
+                          ![
+                            "exposure",
+                            "temperature",
+                            "saturation",
+                            "contrast",
+                            "intensity",
+                          ].includes(k),
+                      ),
+                    ),
+                  })),
+                }))
+              : tracks,
+          },
+          frame: f,
+          width,
+          height,
+        });
+      void render(fraction === 1)
         .then(async (data) => {
+          if (fraction > 0 && fraction < 1) {
+            const left = new Uint8Array(await render(true)),
+              target = new Uint8Array(data),
+              n = Math.round(width * fraction) * 4;
+            for (let row = 0; row < height; row++) {
+              const offset = row * width * 4;
+              target.set(left.subarray(offset, offset + n), offset);
+            }
+          }
           const bitmap = await createImageBitmap(
             new ImageData(new Uint8ClampedArray(data), width, height),
           );

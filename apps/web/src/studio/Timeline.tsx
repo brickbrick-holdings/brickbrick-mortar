@@ -1,5 +1,7 @@
+import { replaceSlot } from "./template";
+import { marks, drumColors, type Filter } from "./rhythm";
 import { flushSync } from "react-dom";
-import { openNest, closeNest } from "./session";
+import { proTrim, openNest, closeNest } from "./session";
 import { Cursor, TimecodeReadout } from "./Readouts";
 import { useLayoutEffect as layoutEffect } from "react";
 import { CacheLine } from "./Preview";
@@ -8,6 +10,8 @@ import { items, moveSelection, expand, removeClips } from "./edits";
 import { selectedIds } from "./session";
 import { memo, useMemo, useEffect, useRef, useState } from "react";
 import {
+  Eye,
+  EyeOff,
   MousePointer2,
   Scissors,
   Flag,
@@ -68,7 +72,19 @@ export function libraryPointer(
     x = e.clientX,
     y = e.clientY;
   el.setPointerCapture(e.pointerId);
+  let slot: HTMLElement | null = null;
   const move = (p: PointerEvent) => {
+    if (asset) {
+      const next =
+        document
+          .elementFromPoint(p.clientX, p.clientY)
+          ?.closest<HTMLElement>("[data-slot]") ?? null;
+      if (next !== slot) {
+        slot?.classList.remove("replace10");
+        slot = next;
+        slot?.classList.add("replace10");
+      }
+    }
     if (Math.hypot(p.clientX - x, p.clientY - y) > 5)
       el.classList.add("dragging");
   };
@@ -76,6 +92,7 @@ export function libraryPointer(
     el.removeEventListener("pointermove", move);
     el.removeEventListener("pointerup", up);
     el.removeEventListener("pointercancel", clear);
+    slot?.classList.remove("replace10");
     el.classList.remove("dragging");
   };
   const up = (p: PointerEvent) => {
@@ -164,6 +181,7 @@ type LanePaint = {
   x: number;
   w: number;
   thumb?: string;
+  strip?: boolean;
 };
 const stills = new WeakMap<Asset, { url: string; image: HTMLImageElement }>();
 const LaneRaster = memo(
@@ -229,7 +247,7 @@ const LaneRaster = memo(
         ).getPropertyValue(sound ? "--clip-audio" : "--clip-video");
         ctx.setTransform(el.width / width, 0, 0, el.height / height, 0, 0);
         ctx.clearRect(0, 0, width, height);
-        for (const { asset, c, x, w, thumb } of items) {
+        for (const { asset, c, x, w, thumb, strip } of items) {
           const left = x,
             right = x + Math.max(3, w);
           if (right <= 0 || left >= width) continue;
@@ -254,7 +272,9 @@ const LaneRaster = memo(
             } else if (img.naturalWidth && img.naturalHeight) {
               const step = Math.max(
                 1,
-                (height * img.naturalWidth) / img.naturalHeight,
+                (height * img.naturalWidth) /
+                  img.naturalHeight /
+                  (strip ? 12 : 1),
               );
               ctx.beginPath();
               ctx.rect(left, 0, right - left, height);
@@ -263,7 +283,30 @@ const LaneRaster = memo(
               // Start at the first visible repeat, including on hour-long clips.
               const from = left + Math.max(0, Math.floor(-left / step)) * step;
               for (let x = from; x < Math.min(width, right); x += step)
-                ctx.drawImage(img, x, 0, step, height);
+                if (strip) {
+                  const pos = Math.min(
+                    1,
+                    (x - left + step / 2) / (right - left),
+                  );
+                  const at =
+                    c.sourceIn +
+                    ((c.reverse ? 1 - pos : pos) * c.duration * c.speed) / fps;
+                  const index = Math.max(
+                    0,
+                    Math.min(11, Math.floor((at / asset.durationSec) * 12)),
+                  );
+                  ctx.drawImage(
+                    img,
+                    index * 128,
+                    0,
+                    128,
+                    72,
+                    x,
+                    0,
+                    step,
+                    height,
+                  );
+                } else ctx.drawImage(img, x, 0, step, height);
             }
           }
           ctx.restore();
@@ -350,6 +393,9 @@ type PointerMode =
   | "join";
 type Drag = {
   mode: PointerMode;
+  precision?: string;
+  edge?: "in" | "out";
+  delta?: number;
   id: string;
   owner: string;
   x: number;
@@ -406,6 +452,9 @@ export function Timeline() {
   const p = useProject((s) => s.project),
     s = {
       zoom: timelineZoom,
+      rangeIn: useUI((v) => v.rangeIn),
+      rangeOut: useUI((v) => v.rangeOut),
+      loopRange: useUI((v) => v.loopRange),
       row: useUI((v) => v.row),
       snap: useUI((v) => v.snap),
       tool: useUI((v) => v.tool),
@@ -424,6 +473,14 @@ export function Timeline() {
     [ghost, G] = useState<Drag | null>(null),
     drag = useRef<Drag | null>(null),
     [hover, H] = useState<{ id: string; f: number } | null>(null);
+  useEffect(() => {
+    const fit = () => {
+      setZoom(1);
+      if (scroller.current) scroller.current.scrollLeft = 0;
+    };
+    window.addEventListener("fit-sequence", fit);
+    return () => window.removeEventListener("fit-sequence", fit);
+  }, []);
   const [box, setBox] = useState<{
     x: number;
     y: number;
@@ -651,17 +708,40 @@ export function Timeline() {
     () => new Map(p.assets.map((a) => [a.id, a])),
     [p.assets],
   );
+  const [drum, setDrum] = useState<Filter>("all");
+  const beatMap = useMemo(() => {
+    const out = new Map<number, ReturnType<typeof marks>[number]>();
+    for (const t of p.tracks)
+      for (const c of t.clips)
+        for (const m of marks(c, drum)) {
+          const f = m.frame + c.start;
+          if ((out.get(f)?.strength ?? -1) < m.strength) out.set(f, m);
+        }
+    return out;
+  }, [p.tracks, drum]);
   const beatFrames = useMemo(
-    () =>
-      [
-        ...new Set(
-          p.tracks.flatMap((t) =>
-            t.clips.flatMap((c) => (c.beats || []).map((b) => c.start + b)),
-          ),
-        ),
-      ].sort((a, b) => a - b),
-    [p.tracks],
+    () => [...beatMap.keys()].sort((a, b) => a - b),
+    [beatMap],
   );
+  function tick(
+    m: ReturnType<typeof marks>[number],
+    frame: number,
+    left: string,
+  ) {
+    return (
+      <i
+        aria-hidden="true"
+        key={frame}
+        className="beat-tick"
+        data-drum={m.kind}
+        style={{
+          left,
+          backgroundColor: m.kind ? drumColors[m.kind] : undefined,
+          opacity: 0.65 + m.strength * 0.35,
+        }}
+      />
+    );
+  }
   function snap(n: number, id?: string) {
     n = Math.max(0, Math.round(n));
     if (!s.snap) return n;
@@ -718,7 +798,7 @@ export function Timeline() {
     }
     const lane = e.currentTarget.closest<HTMLElement>("[data-lane]")!;
     const f = Math.floor((e.clientX - lane.getBoundingClientRect().left) / ppf);
-    if (mode === "move" && s.tool === "razor") {
+    if (["move", "in", "out"].includes(mode) && s.tool === "razor") {
       edit((p) => split(p, c.id, snap(f, c.id)));
       return;
     }
@@ -767,6 +847,16 @@ export function Timeline() {
       dest: t.id,
       scrollX: scroll.current,
     };
+    if (
+      ["move", "in", "out"].includes(mode) &&
+      !["move", "razor"].includes(s.tool)
+    ) {
+      d.precision = s.tool;
+      d.edge =
+        mode === "in" || (mode === "move" && f < c.start + c.duration / 2)
+          ? "in"
+          : "out";
+    }
     drag.current = d;
     e.currentTarget.setPointerCapture(e.pointerId);
   }
@@ -784,6 +874,15 @@ export function Timeline() {
           : d.id,
       )!.c;
     const val = { ...d };
+    if (d.precision) {
+      const edge = c.start + (d.edge === "in" ? 0 : c.duration);
+      val.delta =
+        d.precision === "slip" ? delta : snap(edge + delta, c.id) - edge;
+      val.label =
+        d.precision + " " + (val.delta > 0 ? "+" : "") + val.delta + "f";
+      G(val);
+      return val;
+    }
     if (d.mode === "move") {
       const group = items(p, selectedIds(), true),
         lo = Math.min(...group.map((g) => g.c.start)),
@@ -857,6 +956,10 @@ export function Timeline() {
     G(null);
     if (!d || !v || Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 2)
       return;
+    if (d.precision && d.edge) {
+      void proTrim(d.precision, d.id, d.edge, v.delta ?? 0);
+      return;
+    }
     edit((p) => {
       const c = locate(p, d.id)?.c;
       if (d.mode === "join") {
@@ -950,7 +1053,17 @@ export function Timeline() {
           return;
         }
         const a = p.assets.find((a) => a.id === asset);
-        if (t && a) insert(p, a, snap(pos.frame), t.id);
+        const slot = t?.clips.find(
+          (k) =>
+            k.placeholder &&
+            k.start <= pos.frame &&
+            k.start + k.duration > pos.frame,
+        );
+        if (slot && a) {
+          if (t?.locked) throw Error("Unlock the template track");
+          replaceSlot(slot, a, p.fps);
+          ui({ selected: slot.id, multi: [] });
+        } else if (t && a) insert(p, a, snap(pos.frame), t.id);
       } else if (fx && t) {
         const sorted = [...t.clips].sort((a, b) => a.start - b.start);
         const pairs = sorted
@@ -1029,7 +1142,7 @@ export function Timeline() {
             <span aria-hidden="true" className="track-add-space" />
           )}
           <button
-            title="Mute track"
+            title={sound ? "Mute track" : t.muted ? "Show track" : "Hide track"}
             aria-pressed={t.muted}
             onClick={() =>
               edit((p) => {
@@ -1037,7 +1150,7 @@ export function Timeline() {
               })
             }
           >
-            M
+            {sound ? "M" : t.muted ? <EyeOff /> : <Eye />}
           </button>
           {sound && (
             <button
@@ -1077,6 +1190,7 @@ export function Timeline() {
         </div>
         <div
           className="nle-lane"
+          data-tool={s.tool}
           data-lane={t.id}
           onContextMenu={(e) => {
             if (e.target === e.currentTarget) trackMenu(e, t.id);
@@ -1106,9 +1220,7 @@ export function Timeline() {
               const el = e.currentTarget;
               H({
                 id: t.id,
-                f: Math.floor(
-                  (e.clientX - el.getBoundingClientRect().left) / ppf,
-                ),
+                f: snap((e.clientX - el.getBoundingClientRect().left) / ppf),
               });
             }
           }}
@@ -1151,7 +1263,8 @@ export function Timeline() {
                     : ghost && movingIds.has(c.id)
                       ? { ...c, start: c.start + ghost.start - ghost.base }
                       : c;
-              const thumb = a && s.paths[a.id]?.thumb;
+              const strip = a && s.paths[a.id]?.filmstrip;
+              const thumb = strip || (a && s.paths[a.id]?.thumb);
               const painted = !!a && (sound || !!thumb);
               if (a && painted)
                 paint.push({
@@ -1159,6 +1272,7 @@ export function Timeline() {
                   c,
                   x: show.start * ppf - tileLeft,
                   w: show.duration * ppf,
+                  strip: !!strip,
                   thumb: thumb || undefined,
                 });
               const displayGain = own?.mode === "gain" ? own.db : c.gainDb;
@@ -1181,6 +1295,7 @@ export function Timeline() {
                 <div
                   role="button"
                   tabIndex={0}
+                  data-slot={c.placeholder?.index}
                   data-clip-id={c.id}
                   data-overview={!detail || undefined}
                   title={detail ? undefined : (c.text ?? c.name)}
@@ -1242,9 +1357,52 @@ export function Timeline() {
                     G(null);
                   }}
                 >
-                  {detail && (
+                  {(detail || c.placeholder) && (
                     <span className="nle-name">{c.text ?? c.name}</span>
                   )}
+                  {detail && !sound && (
+                    <div className="badges10">
+                      {c.placeholder
+                        ? "TPL"
+                        : c.compound
+                          ? "CMP"
+                          : c.adjustment
+                            ? "ADJ"
+                            : ""}
+                      {c.speed !== 1
+                        ? " " + Number(c.speed.toFixed(2)) + "x"
+                        : ""}
+                      {c.look ? " LUT" : ""}
+                      {c.link ? " ∞" : ""}
+                    </div>
+                  )}
+                  {detail &&
+                    !sound &&
+                    [
+                      ...new Set(
+                        Object.values(c.curves || {}).flatMap(
+                          (ks) => ks?.map((k) => k.frame) ?? [],
+                        ),
+                      ),
+                    ].map((frame) => (
+                      <button
+                        key={frame}
+                        className="diamond10"
+                        style={{ left: percent(frame, c.duration) }}
+                        title={"Go to keyframe " + frame}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          ui({
+                            selected: c.id,
+                            frame: c.start + frame,
+                            playing: false,
+                          });
+                        }}
+                      >
+                        ◆
+                      </button>
+                    ))}
                   {sound &&
                     (detail ||
                       c.keys.length > 0 ||
@@ -1399,13 +1557,13 @@ export function Timeline() {
                           edge === "fadeIn"
                             ? {
                                 left:
-                                  "max(3px," +
+                                  "max(10px," +
                                   percent(fadeIn, show.duration) +
                                   ")",
                               }
                             : {
                                 right:
-                                  "max(3px," +
+                                  "max(10px," +
                                   percent(fadeOut, show.duration) +
                                   ")",
                               }
@@ -1413,14 +1571,9 @@ export function Timeline() {
                         onPointerDown={(e) => begin(e, edge, c, t)}
                       />
                     ))}
-                  {(c.beats || []).map((f) => (
-                    <i
-                      aria-hidden="true"
-                      key={f}
-                      className="beat-tick"
-                      style={{ left: percent(f, show.duration) }}
-                    />
-                  ))}
+                  {marks(c, drum).map((m) =>
+                    tick(m, m.frame, percent(m.frame, show.duration)),
+                  )}
                   {c.markers.map((m) =>
                     markerButton(m, percent(m.frame, show.duration), c.id),
                   )}
@@ -1545,6 +1698,20 @@ export function Timeline() {
         ) : (
           <strong>Timeline</strong>
         )}
+        {p.tracks.some((t) => t.clips.some((c) => c.beatMarks?.length)) && (
+          <select
+            aria-label="Snap to percussion"
+            title="Filter beat ticks and snapping"
+            value={drum}
+            onChange={(e) => setDrum(e.target.value as Filter)}
+          >
+            <option value="all">All beats</option>
+            <option value="kick">Kick</option>
+            <option value="snare">Snare</option>
+            <option value="hat">Hat</option>
+            <option value="accent">Accent</option>
+          </select>
+        )}
         <div className="toolset">
           <button
             aria-label="Selection tool"
@@ -1562,6 +1729,43 @@ export function Timeline() {
           >
             <Scissors />
           </button>
+          {(
+            [
+              ["roll", "B", "Roll"],
+              ["slip", "Y", "Slip"],
+              ["slide", "U", "Slide"],
+              ["stretch", "R", "Rate stretch"],
+            ] as const
+          ).map(([tool, letter, label]) => (
+            <button
+              key={tool}
+              aria-label={label + " tool"}
+              title={label + " (" + letter + ")"}
+              aria-pressed={s.tool === tool}
+              onClick={() => ui({ tool })}
+            >
+              {letter}
+            </button>
+          ))}
+          {s.rangeIn >= 0 && s.rangeOut > s.rangeIn && (
+            <button
+              title="Loop I/O range"
+              aria-pressed={s.loopRange}
+              onClick={() => ui({ loopRange: !s.loopRange })}
+            >
+              Loop
+            </button>
+          )}
+          {(s.rangeIn >= 0 || s.rangeOut >= 0) && (
+            <button
+              title="Clear I/O range"
+              onClick={() =>
+                ui({ rangeIn: -1, rangeOut: -1, loopRange: false })
+              }
+            >
+              Clear I/O
+            </button>
+          )}
           <button
             title="Timeline marker (M)"
             aria-label="Timeline marker"
@@ -1570,7 +1774,7 @@ export function Timeline() {
             <Flag />
           </button>
           <button
-            title="Ripple mode (R)"
+            title="Ripple mode"
             aria-label="Ripple mode"
             aria-pressed={s.ripple}
             onClick={() => ui({ ripple: !s.ripple })}
@@ -1674,7 +1878,7 @@ export function Timeline() {
                       return;
                     e.preventDefault();
                     e.currentTarget.setPointerCapture(e.pointerId);
-                    ui({ playing: false, selected: "", join: "", marker: "" });
+                    ui({ playing: false, join: "", marker: "" });
                     scrub(
                       (e.clientX -
                         e.currentTarget.getBoundingClientRect().left) /
@@ -1698,6 +1902,23 @@ export function Timeline() {
                     }
                   }}
                 >
+                  {(
+                    [
+                      ["I", s.rangeIn],
+                      ["O", s.rangeOut],
+                    ] as const
+                  ).map(
+                    ([letter, f]) =>
+                      f >= 0 && (
+                        <b
+                          key={letter}
+                          className="range10"
+                          style={{ left: percent(f) }}
+                        >
+                          {letter}
+                        </b>
+                      ),
+                  )}
                   <CacheLine project={p} total={total * spans} />
                   {Array.from({ length: lastTick - firstTick }, (_, index) => {
                     const i = firstTick + index;
@@ -1707,14 +1928,7 @@ export function Timeline() {
                       </span>
                     );
                   })}
-                  {beatFrames.map((f) => (
-                    <i
-                      aria-hidden="true"
-                      key={f}
-                      className="beat-tick"
-                      style={{ left: percent(f) }}
-                    />
-                  ))}
+                  {beatFrames.map((f) => tick(beatMap.get(f)!, f, percent(f)))}
                   {p.markers.map((m) => markerButton(m, percent(m.frame)))}
                 </div>
               </div>

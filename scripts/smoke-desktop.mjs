@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 const root = await mkdtemp(join(tmpdir(), "mortar-qa-"));
-const exe = resolve("release/v0.9.0/Mortar-0.9.0-windows-x64.exe");
+const exe = resolve("release/v0.10.0/Mortar-0.10.0-windows-x64.exe");
 const native = process.argv.includes("--native");
 if (!native) await writeFile(join(root, "legacy.enabled"), "1");
 const cache = join(root, "tools", "ffmpeg-9.1");
@@ -109,13 +109,17 @@ try {
   });
   await page.locator(".bar3").waitFor({ timeout: 600000 });
   console.log("Ready (ms)", Date.now() - start);
-  if (native && process.argv.includes("--transport")) {
+  if (native && process.argv.includes("--studio10")) {
+    await import("../tests/studio10-native.mjs").then((m) =>
+      m.check({ root, invoke, page }),
+    );
+  } else if (native && process.argv.includes("--transport")) {
     await import("../tests/transport-native.mjs").then((m) =>
-      m.check({root,invoke,page}),
+      m.check({ root, invoke, page }),
     );
   } else if (native && process.argv.includes("--save")) {
     await import("../tests/save-native.mjs").then((m) =>
-      m.check({page,invoke,pid:child.pid,root}),
+      m.check({ page, invoke, pid: child.pid, root }),
     );
   } else if (native) {
     await import("../tests/studio8-native.mjs").then((m) =>
@@ -372,7 +376,9 @@ try {
         checked(
           "physical seam drop, resizing, deletion, undo, cursor zoom and horizontal pan",
         );
-        await page.getByRole("button",{name:"Assistant",exact:true}).click();
+        await page
+          .getByRole("button", { name: "Assistant", exact: true })
+          .click();
         await page.getByLabel("Assistant message").fill("Mark here");
         await page.getByLabel("Send message").click();
         await page.getByText("Review changes", { exact: true }).click();

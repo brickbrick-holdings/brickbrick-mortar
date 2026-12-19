@@ -60,7 +60,15 @@ export type Matte = {
   right: number;
   bottom: number;
 };
+export type PlaceholderMeta = {
+  index: number;
+  label: string;
+  motion: string;
+  framing: string;
+  energy: number;
+};
 export type Clip = {
+  placeholder?: PlaceholderMeta;
   matte?: Matte;
   curves?: Partial<Record<Axis | string, CurveKey[]>>;
   wheels?: number[][];
@@ -99,6 +107,7 @@ export type Clip = {
   keys: Point[];
   motion?: TransformKey[];
   beats?: number[];
+  beatMarks?: BeatMark[];
   markers: Marker[];
   link: string | null;
   caption: boolean;
@@ -171,7 +180,7 @@ export type Project = {
   name: string;
   fps: number;
   aspect: "16:9" | "9:16" | "1:1" | "4:3" | "custom";
-  proxyMode?: "auto" | "off";
+  proxyMode?: "auto" | "off" | "half" | "quarter";
   assets: Asset[];
   tracks: Track[];
   markers: Marker[];
@@ -425,7 +434,10 @@ function sliceMotion(c: Clip, at: number, len: number) {
       ...(len > 1 ? [edge(at + len - 1)] : []),
     ];
   }
-  return { beats, motion, curves };
+  const beatMarks = c.beatMarks
+    ?.filter((m) => m.frame >= at && m.frame < at + len)
+    .map((m) => ({ ...m, frame: m.frame - at }));
+  return { beats, beatMarks, motion, curves };
 }
 export function remapMotion(c: Clip, f: (n: number) => number, beatFrame = f) {
   c.motion = [
@@ -433,6 +445,15 @@ export function remapMotion(c: Clip, f: (n: number) => number, beatFrame = f) {
       (c.motion || []).map((k) => [f(k.frame), { ...k, frame: f(k.frame) }]),
     ).values(),
   ].sort((a, b) => a.frame - b.frame);
+  if (c.beatMarks)
+    c.beatMarks = [
+      ...new Map(
+        c.beatMarks.map((m) => [
+          beatFrame(m.frame),
+          { ...m, frame: beatFrame(m.frame) },
+        ]),
+      ).values(),
+    ].sort((a, b) => a.frame - b.frame);
   c.beats = [...new Set((c.beats || []).map(beatFrame))].sort((a, b) => a - b);
 }
 export function dbAt(c: Clip, frame: number) {
@@ -867,3 +888,9 @@ export function migrate(v: any): Project {
   }
   return p;
 }
+
+export type BeatMark = {
+  frame: number;
+  kind: "kick" | "snare" | "hat" | "accent";
+  strength: number;
+};

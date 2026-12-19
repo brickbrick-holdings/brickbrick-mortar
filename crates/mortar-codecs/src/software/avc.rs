@@ -68,6 +68,7 @@ pub struct Stream {
     pub h: usize,
     fps: f64,
     level: usize,
+    pub(crate) keyint: usize,
     age: usize,
     id: usize,
     planes: [me::Plane; 3],
@@ -282,7 +283,14 @@ impl Stream {
             }
         }
         let (mut qp, cut) = rc::analyze(&src, &self.previous_input, &mut self.avg, self.quality);
-        if cut || self.age >= (self.fps * 2.).round() as usize {
+        if cut
+            || self.age
+                >= if self.keyint > 0 {
+                    self.keyint
+                } else {
+                    (self.fps * 2.).round() as usize
+                }
+        {
             self.age = 0;
             self.id += 1
         }

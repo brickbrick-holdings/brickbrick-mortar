@@ -1,3 +1,5 @@
+import { rangeProject } from "./range";
+import "./studio10.css";
 import { WorkspaceButtons, Deck, Splitter } from "./WorkspaceLayout";
 import { webm } from "./webm";
 import { documentAction, historyStep } from "./session";
@@ -311,6 +313,8 @@ function Export({ close, p }: { close: () => void; p: Project }) {
     [progress, P] = useState(-1),
     [dest, D] = useState(""),
     [err, E] = useState("");
+  const { rangeIn, rangeOut } = useUI.getState(),
+    [useRange, Range] = useState(false);
   const busy = progress >= 0 && progress < 1;
   useEffect(() => {
     ref.current?.showModal();
@@ -324,7 +328,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
   async function render() {
     try {
       E("");
-      const out = clone(p);
+      const out = useRange ? rangeProject(p, rangeIn, rangeOut) : clone(p);
       conform(out, fps);
       out.aspect = aspect;
       out.width = width;
@@ -414,6 +418,16 @@ function Export({ close, p }: { close: () => void; p: Project }) {
             <option value={2160}>4K UHD</option>
           </select>
         </label>
+        {rangeIn >= 0 && rangeOut > rangeIn && (
+          <label>
+            <input
+              type="checkbox"
+              checked={useRange}
+              onChange={(e) => Range(e.target.checked)}
+            />
+            Export I/O range ({rangeOut - rangeIn} frames)
+          </label>
+        )}
         <label>
           Canvas
           <select
@@ -539,6 +553,31 @@ export default function Studio() {
     [theme, H] = useState(document.documentElement.dataset.theme || "dark"),
     started = useRef(false);
   useEffect(() => {
+    const mode = p.proxyMode;
+    if (s.legacy || !s.loaded || !mode || mode === "auto" || mode === "off")
+      return;
+    let active = true;
+    void (async () => {
+      for (const a of p.assets.filter((a) => a.kind === "video")) {
+        if (!active) return;
+        try {
+          ui({ status: "Preparing " + mode + " resolution proxy · " + a.name });
+          await ipc("build_proxy", { id: a.id, mode, fps: p.fps });
+          if (active)
+            ui((s) => ({
+              proxyRevision: s.proxyRevision + 1,
+              status: "Proxy ready · " + a.name,
+            }));
+        } catch (e) {
+          if (active) error(e);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [p.proxyMode, p.assets, p.fps, s.loaded, s.legacy]);
+  useEffect(() => {
     const webmListener = window.__TAURI__.event.listen<
       [number, number, number]
     >("webm-start", (e) => {
@@ -603,6 +642,7 @@ export default function Studio() {
     };
   }, []);
   useEffect(() => {
+    let jog = false;
     const handle = (e: KeyboardEvent) => {
       const shortcut = e.key.toLowerCase();
       if (
@@ -661,6 +701,11 @@ export default function Studio() {
         }
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && key === "y") {
+        e.preventDefault();
+        historyStep("redo");
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && key === "z") {
         e.preventDefault();
         historyStep(e.shiftKey ? "redo" : "undo");
@@ -668,7 +713,56 @@ export default function Studio() {
       }
       if (!e.altKey && clipShortcut(e)) return;
       if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (st.source && ["i", "o"].includes(key)) return;
       switch (key) {
+        case "i":
+          ui({
+            rangeIn: st.frame,
+            ...(st.rangeOut <= st.frame
+              ? { rangeOut: -1, loopRange: false }
+              : {}),
+          });
+          break;
+        case "o":
+          ui({
+            rangeOut: st.frame + 1,
+            ...(st.frame < st.rangeIn ? { rangeIn: 0 } : {}),
+          });
+          break;
+        case "b":
+          ui({ tool: "roll" });
+          break;
+        case "u":
+          ui({ tool: "slide" });
+          break;
+        case "y":
+          ui({ tool: "slip" });
+          break;
+        case "z":
+          if (e.shiftKey) {
+            e.preventDefault();
+            window.dispatchEvent(new Event("fit-sequence"));
+          }
+          break;
+        case "arrowup":
+        case "arrowdown": {
+          e.preventDefault();
+          const edges = useProject
+            .getState()
+            .project.tracks.flatMap((t) =>
+              t.clips.flatMap((c) => [c.start, c.start + c.duration]),
+            )
+            .sort((a, b) => a - b);
+          const n =
+            key === "arrowup"
+              ? edges.filter((f) => f < st.frame).at(-1)
+              : edges.find((f) => f > st.frame);
+          if (n != null) {
+            ui({ playing: false });
+            seek(n);
+          }
+          break;
+        }
         case "v":
           ui({ tool: "move" });
           break;
@@ -694,12 +788,21 @@ export default function Studio() {
           toggle();
           break;
         case "j":
-          play(-1);
+        case "l": {
+          const way = key === "j" ? -1 : 1;
+          if (jog) {
+            ui({ playing: false });
+            seek(st.frame + way);
+          } else if (!e.repeat)
+            void play(
+              st.playing && Math.sign(st.shuttle) === way
+                ? way * Math.min(8, 2 * Math.abs(st.shuttle))
+                : way,
+            );
           break;
-        case "l":
-          play(1);
-          break;
+        }
         case "k":
+          jog = true;
           ui({ playing: false });
           break;
         case "delete":
@@ -719,7 +822,7 @@ export default function Studio() {
           ui({ marker: "", join: "", selected: "", tool: "move" });
           break;
         case "r":
-          ui({ ripple: !st.ripple });
+          ui({ tool: "stretch" });
           break;
         case "n":
           ui({ snap: !st.snap });
@@ -727,7 +830,19 @@ export default function Studio() {
       }
     };
     window.addEventListener("keydown", handle);
-    return () => window.removeEventListener("keydown", handle);
+    const release = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "k") jog = false;
+    };
+    const reset = () => {
+      jog = false;
+    };
+    window.addEventListener("keyup", release);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", handle);
+      window.removeEventListener("keyup", release);
+      window.removeEventListener("blur", reset);
+    };
   }, [modal, s.loaded]);
   if (!s.loaded)
     return (
