@@ -194,6 +194,16 @@ impl Picture {
         }
     }
 }
+pub(super) fn covers(id: &str, (start, end, w, h): (f64, f64, u32, u32)) -> bool {
+    index().entries.iter().any(|e| {
+        e.id == id
+            && w <= e.width
+            && h <= e.height
+            && e.frames > 0
+            && start >= e.first - e.period * 0.5
+            && end <= e.first + e.period * (e.frames as f64 + 0.5)
+    })
+}
 pub fn read(id: &str, at: f64, w: u32, h: u32) -> Option<Picture> {
     let mut bank = index();
     let e = bank.entries.iter_mut().find(|e| e.id == id)?;

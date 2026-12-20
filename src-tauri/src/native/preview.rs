@@ -218,6 +218,17 @@ async fn render(
             if !seen.insert((id.clone(), mode)) {
                 continue;
             }
+            // Do not compete with playback to transcode a source that already
+            // fits in the in-memory NV12 index. Long or partial indexes still
+            // benefit from a durable on-disk proxy.
+            #[cfg(windows)]
+            let span = (
+                c.source_in,
+                c.source_in + c.duration as f64 * c.speed / project.fps,
+                (s * a.width as f64).ceil() as u32,
+                (s * a.height as f64 * value(c, "stretchY", t.frame, 1.).clamp(0.05, 8.)).ceil()
+                    as u32,
+            );
             let app = app.clone();
             let rev = revision.clone();
             let fps = project.fps;
@@ -229,6 +240,10 @@ async fn render(
                     if a.revision != rev || a.view != Some(view) {
                         return;
                     }
+                }
+                #[cfg(windows)]
+                if super::scrub::covers(&id, span) {
+                    return;
                 }
                 let _ = crate::build_proxy(app.state::<Studio>(), id, mode.into(), fps).await;
             });
