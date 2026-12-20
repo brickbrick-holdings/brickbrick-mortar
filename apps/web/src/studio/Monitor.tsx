@@ -25,6 +25,7 @@ import {
   prepareTransport,
 } from "./Signal";
 import {
+  subscribeMonitor,
   usePlayhead,
   ipc,
   error,
@@ -712,7 +713,7 @@ export function Monitor() {
       if (playing || waiting || drag.current) wake();
     }
     const unproject = useProject.subscribe(wake);
-    const unUI = useUI.subscribe((next, prev) => {
+    const unUI = subscribeMonitor((next, prev) => {
       if (
         !next.playing &&
         !prev.playing &&

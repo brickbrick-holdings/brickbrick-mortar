@@ -113,6 +113,17 @@ export const useUI = create(() => ({
   >,
 }));
 type UIState = ReturnType<typeof useUI.getState>;
+// Subscribe before panel selectors run. A paused seek should submit the frame
+// to the GPU before synchronously updating the timeline and inspector.
+type MonitorListener = (next: UIState, previous: UIState) => void;
+const monitors = new Set<MonitorListener>();
+useUI.subscribe((next, previous) => {
+  for (const draw of monitors) draw(next, previous);
+});
+export function subscribeMonitor(draw: MonitorListener) {
+  monitors.add(draw);
+  return () => monitors.delete(draw);
+}
 export const ui = (
   update: Partial<UIState> | ((state: UIState) => Partial<UIState>),
 ) => {
@@ -130,12 +141,13 @@ export const ui = (
     useUI.getState().playing
   )
     update = { ...update, frame: usePlayhead.getState().frame };
-  if (update.frame !== undefined) usePlayhead.setState({ frame: update.frame });
   useUI.setState(
     "selected" in update && !("multi" in update)
       ? { ...update, multi: [] }
       : update,
   );
+  if (update.frame !== undefined)
+    usePlayhead.setState({ frame: useUI.getState().frame });
 };
 export const selectedIds = () => {
   const s = useUI.getState();

@@ -10,7 +10,7 @@ import { CacheLine } from "./Preview";
 import { historyStep } from "./session";
 import { items, moveSelection, expand, removeClips } from "./edits";
 import { selectedIds } from "./session";
-import { memo, useMemo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useEffect, useRef, useState } from "react";
 import {
   Eye,
   EyeOff,
@@ -657,6 +657,33 @@ export function Timeline() {
     base = Math.max(1, view - gutter - 5),
     width = Math.max(0.04 * total, base * zoom),
     ppf = width / total;
+  // Handle the initial seek at the ruler itself. Drag moves still coalesce
+  // on animation frames, with pointer capture preserved across the gesture.
+  const bindRuler = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return;
+      const down = (e: PointerEvent) => {
+        if (
+          e.button !== 0 ||
+          (e.target instanceof Element && e.target.closest("button"))
+        )
+          return;
+        e.preventDefault();
+        cancelAnimationFrame(seekAnimation.current);
+        seekAnimation.current = 0;
+        const frame = Math.max(
+          0,
+          Math.round((e.clientX - node.getBoundingClientRect().left) / ppf),
+        );
+        ui({ playing: false, join: "", marker: "", frame });
+        if (node.isConnected && e.buttons === 1)
+          node.setPointerCapture(e.pointerId);
+      };
+      node.addEventListener("pointerdown", down);
+      return () => node.removeEventListener("pointerdown", down);
+    },
+    [ppf],
+  );
   layoutEffect(() => {
     if (!live.current && scroller.current)
       scroller.current.scrollLeft = scroll.current;
@@ -2013,23 +2040,7 @@ export function Timeline() {
                 </div>
                 <div
                   className="ticks"
-                  onPointerDown={(e) => {
-                    if (e.target instanceof HTMLButtonElement || e.button !== 0)
-                      return;
-                    e.preventDefault();
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    cancelAnimationFrame(seekAnimation.current);
-                    seekAnimation.current = 0;
-                    const frame = Math.max(
-                      0,
-                      Math.round(
-                        (e.clientX -
-                          e.currentTarget.getBoundingClientRect().left) /
-                          ppf,
-                      ),
-                    );
-                    ui({ playing: false, join: "", marker: "", frame });
-                  }}
+                  ref={bindRuler}
                   onPointerMove={(e) => {
                     if (
                       e.buttons === 1 &&
