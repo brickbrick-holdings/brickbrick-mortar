@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+
+PackageIdentifier: BrickBrick.Mortar
+PackageVersion: 0.15.0
+InstallerType: nullsoft
+Scope: user
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.15.0/Mortar-0.15.0-windows-x64-setup.exe
+    InstallerSha256: EA6320B5AD9248436C6CA6664F082D092A40353AED992351EB6215F656D027FB
+  - Architecture: arm64
+    InstallerUrl: https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.15.0/Mortar-0.15.0-windows-arm64-setup.exe
+    InstallerSha256: 0EEB4F791A99DF9EA6206D4087A550763710494073A7B4C12B37878C44C0F4AE
+ManifestType: installer
+ManifestVersion: 1.9.0
