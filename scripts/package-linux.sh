@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "Linux packaging failed on line $LINENO" >&2' ERR
 app=org.brickbrick.mortar
 appstreamcli validate --no-net "scripts/$app.metainfo.xml"
 version=$(node -p "require('./package.json').version")
@@ -19,7 +20,7 @@ if [[ $(rpm -qp --queryformat '%{VENDOR}' "$stem.rpm") != "BrickBrick LLC" ]]; t
   rpm2cpio "$stem.rpm" | (cd "$scratch/payload" && cpio -idm --quiet)
   {
     printf 'Name: mortar\nVersion: %s\nRelease: 1\nSummary: Mortar video editor\nLicense: MIT\nVendor: BrickBrick LLC\nPackager: BrickBrick LLC\nAutoReqProv: no\n' "$version"
-    rpm -qp --requires "$stem.rpm" | grep -v '^rpmlib(' | sed 's/^/Requires: /'
+    rpm -qp --requires "$stem.rpm" | sed -e '/^rpmlib(/d' -e '/^$/d' -e 's/^/Requires: /'
     printf '%%description\nMortar local video editor\n%%install\ncp -a "%s/payload/." "%%{buildroot}/"\n%%files\n' "$scratch"
     (cd "$scratch/payload" && find . \( -type f -o -type l \) -printf '"/%P"\n')
   } > "$scratch/mortar.spec"
