@@ -1,4 +1,6 @@
+pub mod agent_tools;
 pub mod audio;
+pub mod bass;
 pub mod editorial;
 pub mod macros;
 pub mod shots;

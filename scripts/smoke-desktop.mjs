@@ -113,7 +113,16 @@ try {
   });
   await page.locator(".bar3").waitFor({ timeout: 600000 });
   console.log("Ready (ms)", Date.now() - start);
-  if (native && process.argv.includes("--stack")) {
+  if (native && process.argv.includes("--drafts")) {
+    await import("../tests/draft-native.mjs").then((m) =>
+      m.check({
+        root,
+        invoke,
+        page,
+        live: process.argv.includes("--live-firebase"),
+      }),
+    );
+  } else if (native && process.argv.includes("--stack")) {
     await import("../tests/studio13-native.mjs").then((m) =>
       m.check({ root, invoke, page }),
     );
@@ -461,7 +470,7 @@ try {
   await page.screenshot({ path: join(root, "editor.png") });
   console.log("Desktop verification complete", root);
 } catch (e) {
-  if (page) {
+  if (page && !process.argv.includes("--live-firebase")) {
     console.error(
       "UI state",
       await page

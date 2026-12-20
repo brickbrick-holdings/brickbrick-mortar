@@ -1,3 +1,5 @@
+import { PromptRecipes } from "./PromptRecipes";
+import { useDraft, dismissDraft } from "./session";
 import { fitCuts, fitRequest } from "./fitCuts";
 import { wordsFor } from "./Transcript";
 import { cleanup, transcript, kinetic, ripple } from "./speechEdit";
@@ -624,7 +626,9 @@ function apply(p: Project, list: Op[], selected: string) {
     }
   }
 }
+type RevisionDiff = { count: number; changes: unknown[]; omitted: number };
 type Entry = {
+  diff?: RevisionDiff;
   request: string;
   summary: string;
   base: Project;
@@ -714,6 +718,18 @@ export function Assistant({ settings }: { settings: () => void }) {
     [review, R] = useState(-1),
     [recording, V] = useState(false);
   const [spotCheck, CheckFrames] = useState(false);
+  const [plan, setPlan] = useState(false);
+  const draft = useDraft();
+  useEffect(
+    () => () => {
+      dismissDraft();
+    },
+    [p],
+  );
+  useEffect(() => {
+    L([]);
+    R(-1);
+  }, [p.projectId]);
   const [strength, Strength] = useState(1),
     [step, Step] = useState(1);
   useEffect(() => {
@@ -736,6 +752,75 @@ export function Assistant({ settings }: { settings: () => void }) {
   async function send(raw = message, vision = false) {
     if (busy || !raw.trim()) return;
     let base = useProject.getState().project;
+    const parent = draft.base === base ? draft.project : undefined;
+    let diff: RevisionDiff | undefined;
+    const agent = async () => {
+      const history = entries
+        .filter((e) => e.base.projectId === base.projectId)
+        .slice(-10)
+        .map((e) => ({
+          request: e.request.slice(0, 320),
+          response: e.summary.slice(0, 160),
+          state: e.state,
+          revisionDiff: e.diff,
+        }));
+      const result = await ipc<unknown>("assistant_edits", {
+        message: raw,
+        project: parent ?? base,
+        context: {
+          frame,
+          selected: id || null,
+          selection: selectedIds(),
+          history,
+        },
+      });
+      if (
+        result &&
+        typeof result === "object" &&
+        "project" in result &&
+        "diff" in result
+      ) {
+        const reply = result as {
+          project: Project;
+          summary: string;
+          diff: RevisionDiff;
+          issues: number;
+        };
+        diff = reply.diff;
+        return {
+          summary:
+            reply.summary +
+            (reply.issues ? " " + reply.issues + " items to check." : ""),
+          ops: [
+            { op: "director", label: "Draft edits", project: reply.project },
+          ] as Op[],
+        };
+      }
+      if (result && typeof result === "object" && "explanation" in result)
+        return { summary: String(result.explanation), ops: [] as Op[] };
+      const suggested: Op[] = [];
+      for (const item of z
+        .array(z.union([op, rhythmOp]))
+        .max(200)
+        .parse(result)) {
+        const tool = rhythmOp.safeParse(item);
+        suggested.push(
+          tool.success
+            ? await analyze(parent ?? base, tool.data, id, ipc, frame)
+            : op.parse(item),
+        );
+      }
+      if (parent && suggested.length) {
+        const next = produce(parent, (d) => apply(d, suggested, id));
+        return {
+          summary: "Updated draft",
+          ops: [
+            { op: "director", project: next, label: "Draft edits" },
+          ] as Op[],
+        };
+      }
+      return { summary: "", ops: suggested };
+    };
     const id = voiceAt.current?.id ?? s.selected,
       frame = voiceAt.current?.frame ?? s.frame,
       found = locate(base, id);
@@ -759,7 +844,10 @@ export function Assistant({ settings }: { settings: () => void }) {
                 ? "illustrate"
                 : "";
       const drumColors = !vision && drumRequest(raw);
-      if (drumColors) {
+      if (!vision && (plan || parent)) {
+        B("Planning against your timeline…");
+        ({ summary, ops } = await agent());
+      } else if (drumColors) {
         const hits = await analyze(
           base,
           { op: "detect_beats" },
@@ -1044,31 +1132,17 @@ export function Assistant({ settings }: { settings: () => void }) {
                 : null;
         if (local) ops = [await analyze(base, { op: local }, id, ipc, frame)];
         else {
-          const result = await ipc<unknown>("assistant_edits", {
-            message: raw,
-            project: base,
-            context: { frame, selected: id || null },
-          });
-          if (result && typeof result === "object" && "explanation" in result)
-            summary = String(result.explanation);
-          else
-            for (const item of z
-              .array(z.union([op, rhythmOp]))
-              .max(200)
-              .parse(result)) {
-              const tool = rhythmOp.safeParse(item);
-              ops.push(
-                tool.success
-                  ? await analyze(base, tool.data, id, ipc, frame)
-                  : op.parse(item),
-              );
-            }
+          ({ summary, ops } = await agent());
         }
       }
+      if (useProject.getState().project !== base)
+        throw Error("The timeline changed. Send the request again.");
+      if (parent && ops.length) dismissDraft();
       produce(base, (d) => apply(d, ops, id));
       L((v) => [
-        ...v,
+        ...v.slice(-29),
         {
+          diff,
           request: raw,
           summary:
             summary ||
@@ -1216,8 +1290,24 @@ export function Assistant({ settings }: { settings: () => void }) {
         </span>
       </header>
       <div className="thread3" ref={log}>
+        <label
+          className="check plan-edit"
+          title="Use the selected AI provider for multi-step edits, including custom prompts that resemble a local recipe"
+        >
+          <input
+            type="checkbox"
+            checked={plan}
+            onChange={(e) => setPlan(e.target.checked)}
+          />
+          Plan with project context
+        </label>
         <details className="director-tools">
           <summary>Director · Shot tools and recipes</summary>
+          <PromptRecipes
+            message={message}
+            busy={!!busy}
+            run={(s) => void send(s)}
+          />
           <TemplateTools />
           <small>
             Motion indexing stays local. Requests for close-ups, framing,
@@ -1285,16 +1375,50 @@ export function Assistant({ settings }: { settings: () => void }) {
             {entry.ops.length > 0 &&
               entry.state === "pending" &&
               (review !== i ? (
-                <button onClick={() => R(i)}>Review changes</button>
+                <button
+                  onClick={() => {
+                    dismissDraft();
+                    R(i);
+                  }}
+                >
+                  Review changes
+                </button>
               ) : (
                 <>
                   {entry.ops.map((o, j) =>
                     entry.included[j] && o.op === "director" ? (
-                      <TimelineDiff
-                        key={j}
-                        base={entry.base}
-                        draft={o.project}
-                      />
+                      <div key={j} className="draft-review">
+                        <TimelineDiff base={entry.base} draft={o.project} />
+                        {entry.diff && (
+                          <small>
+                            {entry.diff.changes
+                              .map((row) =>
+                                Array.isArray(row)
+                                  ? row.flat().join(" · ")
+                                  : "",
+                              )
+                              .join(" / ")}
+                          </small>
+                        )}
+                        <button
+                          type="button"
+                          disabled={p !== entry.base}
+                          aria-pressed={draft.project === o.project}
+                          onClick={() => {
+                            ui({ playing: false });
+                            if (draft.project === o.project) dismissDraft();
+                            else
+                              useDraft.setState({
+                                base: p,
+                                project: o.project,
+                              });
+                          }}
+                        >
+                          {draft.project === o.project
+                            ? "Show original"
+                            : "Preview draft"}
+                        </button>
+                      </div>
                     ) : null,
                   )}
                   {entry.ops.map((o, j) => (
@@ -1302,7 +1426,8 @@ export function Assistant({ settings }: { settings: () => void }) {
                       <input
                         type="checkbox"
                         checked={entry.included[j]}
-                        onChange={() =>
+                        onChange={() => {
+                          dismissDraft();
                           L((v) =>
                             v.map((e, n) =>
                               n === i
@@ -1314,8 +1439,8 @@ export function Assistant({ settings }: { settings: () => void }) {
                                   }
                                 : e,
                             ),
-                          )
-                        }
+                          );
+                        }}
                       />
                       {o.op === "automation" || o.op === "director"
                         ? o.label
@@ -1325,6 +1450,7 @@ export function Assistant({ settings }: { settings: () => void }) {
                   ))}
                   <button
                     onClick={() => {
+                      dismissDraft();
                       if (useProject.getState().project !== entry.base) {
                         E("The timeline changed. Send the request again.");
                         return;
@@ -1361,12 +1487,7 @@ export function Assistant({ settings }: { settings: () => void }) {
                   </button>
                   <button
                     onClick={() => {
-                      edit((d) => {
-                        d.editDna = {
-                          ...d.editDna,
-                          rejected: Number(d.editDna?.rejected || 0) + 1,
-                        };
-                      });
+                      dismissDraft();
                       L((v) =>
                         v.map((e, n) =>
                           n === i ? { ...e, state: "Reverted" } : e,

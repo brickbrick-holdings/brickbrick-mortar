@@ -23,7 +23,7 @@ pub const SKILLS: [(&str, &str); 5] = [
 pub fn schema() -> Value {
     json!({"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"}},"direction":{"type":"string","enum":["J","L"]},"frames":{"type":"integer","minimum":1,"maximum":240},"phrase":{"type":"string"},"prompt":{"type":"string"}},"additionalProperties":false})
 }
-fn asset_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
+pub(crate) fn asset_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
     if !valid_id(id) {
         return Err("Invalid media ID".into());
     }
@@ -40,7 +40,7 @@ fn asset_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
     }
     Ok(folder)
 }
-fn source(root: &Path, id: &str) -> Result<PathBuf, String> {
+pub(crate) fn source(root: &Path, id: &str) -> Result<PathBuf, String> {
     let dir = asset_dir(root, id)?;
     for item in std::fs::read_dir(&dir)
         .map_err(|e| e.to_string())?

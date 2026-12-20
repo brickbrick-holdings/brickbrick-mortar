@@ -1,5 +1,42 @@
 pub mod http;
 use super::*;
+use mortar_context::agent_tools;
+fn frame_stats(p: &Project, args: &Value, root: Option<&std::path::Path>) -> Result<Value, String> {
+    use std::process::{Command, Stdio};
+    let root = root.ok_or("Choose a media library with --library")?;
+    let frame = args["frame"].as_i64().ok_or("Expected a frame number")?;
+    if !(0..p.end()).contains(&frame) {
+        return Err("Frame outside the sequence".into());
+    }
+    let executable = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(if cfg!(windows) {
+            "mortar.exe"
+        } else {
+            "mortar"
+        });
+    let mut cmd = Command::new(executable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd
+        .arg("--inspect-draft-frame")
+        .env("MORTAR_DATA_DIR", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| {
+            "Place the Mortar desktop executable alongside the CLI for composited inspection"
+        })?;
+    let written = serde_json::to_writer(child.stdin.take().ok_or("No input pipe")?, &(p, frame));
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() || written.is_err() {
+        return Err("Could not render the requested frame with this media library".into());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+}
 use mortar_context::editorial::{compound, diff, outline, report};
 use mortar_engine::model::Project;
 use std::{collections::VecDeque, sync::Arc};
@@ -15,6 +52,10 @@ fn tools() -> Value {
     for (name, description) in mortar_context::macros::SKILLS {
         list.push(json!({"name":name,"description":description,"inputSchema":mortar_context::macros::schema()}))
     }
+    for name in agent_tools::QUERIES.iter().chain(agent_tools::EDITS) {
+        list.push(json!({"name":name,"description":agent_tools::description(name),"inputSchema":agent_tools::schema(name)}));
+    }
+    list.push(json!({"name":"draft_batch","description":"Apply an ordered list of timeline operations as a single undoable change.","inputSchema":{"type":"object","required":["operations"],"properties":{"operations":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","required":["op"],"properties":{"op":{"enum":agent_tools::EDITS}}}}}}}));
     let empty = json!({"type":"object","properties":{},"additionalProperties":false});
     for (name, desc, schema) in [
         (
@@ -103,7 +144,30 @@ impl Server {
             "critique.sequence_report" => return Ok(report(self.project()?)),
             _ => {}
         }
-        let (cmd, params) = if mortar_context::macros::SKILLS.iter().any(|s| s.0 == id) {
+        if id == "inspect_frame" {
+            return frame_stats(self.project()?, args, self.library.as_deref());
+        }
+        if agent_tools::QUERIES.contains(&id) {
+            return agent_tools::query(self.project()?, id, args, self.library.as_deref());
+        }
+        let (cmd, params) = if agent_tools::EDITS.contains(&id) || id == "draft_batch" {
+            let mut draft = Session::new(self.project()?.clone())?;
+            let mut one = args.clone();
+            let ops = if id == "draft_batch" {
+                args["operations"]
+                    .as_array()
+                    .ok_or("Expected operations")?
+                    .as_slice()
+            } else {
+                if !one.is_object() {
+                    return Err("Expected argument object".into());
+                }
+                one["op"] = json!(id);
+                std::slice::from_ref(&one)
+            };
+            agent_tools::apply(&mut draft, ops, self.library.as_deref())?;
+            ("timeline.replace", json!({"project":&*draft.project}))
+        } else if mortar_context::macros::SKILLS.iter().any(|s| s.0 == id) {
             let result = mortar_context::macros::run(
                 self.project()?.clone(),
                 id,

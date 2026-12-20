@@ -32,6 +32,8 @@ import {
   ui,
   useUI,
   useProject,
+  useDraft,
+  monitorProject,
   seek,
   edit,
 } from "./session";
@@ -42,7 +44,7 @@ export async function play(direction = 1) {
   await prepareTransport(audio);
   armTransport();
   const s = useUI.getState();
-  const total = end(useProject.getState().project);
+  const total = end(monitorProject());
   if (!total) return;
   ui({
     playing: true,
@@ -147,7 +149,10 @@ export function Monitor() {
   }, []);
   const [overlay, handles] = useState("");
   const canvas = useRef<HTMLCanvasElement>(null);
-  const project = useProject((s) => s.project),
+  const current = useProject((s) => s.project),
+    draft = useDraft(),
+    previewing = draft.base === current && !!draft.project,
+    project = previewing ? draft.project! : current,
     s = useUI();
   const hit = useRef<
       { id: string; x: number; y: number; w: number; h: number }[]
@@ -211,9 +216,7 @@ export function Monitor() {
     ) => {
       const file = useUI.getState().paths[a.id];
       let url =
-        useProject.getState().project.proxyMode === "off"
-          ? file?.original
-          : file?.proxy;
+        monitorProject().proxyMode === "off" ? file?.original : file?.proxy;
       if (c.reverse && a.kind !== "image") {
         const k = [a.id, c.sourceIn, c.duration, c.speed, fps, audioOnly].join(
           "/",
@@ -262,7 +265,7 @@ export function Monitor() {
     }
     function draw(now: number) {
       raf = 0;
-      const p = playable(useProject.getState().project),
+      const p = playable(monitorProject()),
         st = useUI.getState(),
         total = end(p);
       if (st.playing) {
@@ -330,7 +333,7 @@ export function Monitor() {
           screen.canvas.height = h;
         }
       }
-      if (useNative) native.draw(useProject.getState().project, f);
+      if (useNative) native.draw(monitorProject(), f);
       else {
         screen.fillStyle = "#000";
         screen.fillRect(0, 0, w, h);
@@ -713,6 +716,10 @@ export function Monitor() {
       if (playing || waiting || drag.current) wake();
     }
     const unproject = useProject.subscribe(wake);
+    const unDraft = useDraft.subscribe(() => {
+      previous = null;
+      wake();
+    });
     const unUI = subscribeMonitor((next, prev) => {
       if (
         !next.playing &&
@@ -724,7 +731,7 @@ export function Monitor() {
         surface.width % 4 === 0 &&
         surface.height % 2 === 0
       ) {
-        const p = useProject.getState().project;
+        const p = monitorProject();
         const f =
           next.frame === end(p) ? Math.max(0, next.frame - 1) : next.frame;
         native.draw(p, f);
@@ -753,6 +760,7 @@ export function Monitor() {
     return () => {
       disposed = true;
       unproject();
+      unDraft();
       unUI();
       cancelAnimationFrame(raf);
       observer.disconnect();
@@ -781,7 +789,7 @@ export function Monitor() {
           .flatMap((t) => t.clips)}
       />
       <div className="monitor-head">
-        <strong>Program</strong>
+        <strong>{previewing ? "Draft preview" : "Program"}</strong>
         <select
           aria-label="On-screen controls"
           value={overlay}
@@ -890,7 +898,7 @@ export function Monitor() {
             transform: "translate(" + pan.x + "px," + pan.y + "px)",
           }}
         >
-          {!!overlay && !s.playing && (
+          {!previewing && !!overlay && !s.playing && (
             <MonitorOverlay
               mode={overlay}
               project={project}
@@ -923,6 +931,7 @@ export function Monitor() {
             ref={canvas}
             style={{ aspectRatio: dimensions(project).join(" / ") }}
             onPointerDown={(e) => {
+              if (previewing) return;
               const pt = pos(e),
                 w = e.currentTarget.width,
                 h = e.currentTarget.height;

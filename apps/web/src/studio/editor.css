@@ -1148,3 +1148,9 @@ button:not(:disabled):active {
 .source8 button {
   font-size: 11px;
 }
+
+.prompt-recipes {display:grid;gap:6px;min-width:0;padding-block:6px}
+.prompt-recipes > div {display:flex;align-items:center;gap:6px;min-width:0}
+.prompt-recipes > div button:first-child {text-align:left;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0;flex:1}
+.draft-review small {display:block;overflow-wrap:anywhere;margin-block:6px;line-height:1.45}
+.plan-edit {display:flex;align-items:center;gap:6px;margin-block:6px}

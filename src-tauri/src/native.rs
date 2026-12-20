@@ -939,6 +939,53 @@ pub async fn index_shots(
     Ok(shots)
 }
 
+/// Sample the composited draft, keeping source pixels and paths on device.
+pub fn draft_frame(root: PathBuf, project: &Project, frame: i64) -> R<serde_json::Value> {
+    project.validate()?;
+    if !(0..project.end()).contains(&frame) {
+        return Err("Frame outside the sequence".into());
+    }
+    let studio = Studio {
+        root,
+        install: Default::default(),
+        render: Default::default(),
+        save: Default::default(),
+    };
+    let (w, h) = dimensions(project, 270)?;
+    let pixels = Scene::default().image(&studio, project, frame, w, h, true)?;
+    let mut grid = [[0u64; 4]; 16];
+    let mut black = 0;
+    let mut clipped = 0;
+    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+        let tile =
+            &mut grid[4 * (i / w as usize * 4 / h as usize) + (i % w as usize * 4 / w as usize)];
+        for j in 0..3 {
+            tile[j] += pixel[j] as u64
+        }
+        tile[3] += 1;
+        if pixel[..3].iter().all(|x| *x < 20) {
+            black += 1
+        }
+        if pixel[..3].iter().any(|x| *x == 255) {
+            clipped += 1
+        }
+    }
+    let rgb = grid.map(|[r, g, b, n]| [r, g, b].map(|v| v / n.max(1)));
+    let count = f64::from(w * h);
+    Ok(
+        serde_json::json!({"frame":frame,"width":w,"height":h,"blackFraction":black as f64/count,"clippedFraction":clipped as f64/count,"rgbGrid4x4":rgb}),
+    )
+}
+/// The CLI passes only its currently open document over a pipe. No user
+/// interface, updater or single-instance forwarding is started in this mode.
+pub fn frame_pipe() -> R<()> {
+    use std::io::Read;
+    let root = std::env::var_os("MORTAR_DATA_DIR").ok_or("Choose an asset library")?;
+    let (project, frame): (Project, i64) =
+        serde_json::from_reader(std::io::stdin().lock().take(64 << 20)).map_err(msg)?;
+    let result = draft_frame(root.into(), &project, frame)?;
+    serde_json::to_writer(std::io::stdout().lock(), &result).map_err(msg)
+}
 /// Render only edited regions. Pixels stay local unless the user separately requests vision.
 pub fn check_frames(st: &Studio, p: &Project, old: &Project) -> R<String> {
     let mut scene = Scene::default();

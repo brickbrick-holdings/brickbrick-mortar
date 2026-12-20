@@ -85,6 +85,25 @@ pub fn diff(before: &Project, after: &Project) -> Value {
         ))
         .unwrap()
     };
+    if (
+        before.aspect.as_str(),
+        before.width,
+        before.height,
+        before.sequence_name.as_ref(),
+    ) != (
+        after.aspect.as_str(),
+        after.width,
+        after.height,
+        after.sequence_name.as_ref(),
+    ) {
+        record(json!([
+            "sequence",
+            after.sequence_name,
+            after.aspect,
+            after.width,
+            after.height
+        ]))
+    }
     if bus(before) != bus(after) {
         record(json!(["tracks"]))
     }

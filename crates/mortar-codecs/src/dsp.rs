@@ -89,6 +89,12 @@ impl Normalize {
         self.0.add_frames_f32(pcm).map_err(|e| e.to_string())
     }
     pub fn gain(&self) -> Result<f32, String> {
+        self.gain_for(-16.)
+    }
+    pub fn gain_for(&self, target: f64) -> Result<f32, String> {
+        if !(-40.0..=-5.).contains(&target) {
+            return Err("Invalid LUFS target".into());
+        }
         let lufs = self.0.loudness_global().map_err(|e| e.to_string())?;
         let peak = self
             .0
@@ -96,7 +102,7 @@ impl Normalize {
             .map_err(|e| e.to_string())?
             .max(self.0.true_peak(1).map_err(|e| e.to_string())?);
         let ratio = if lufs.is_finite() {
-            10f64.powf((-16. - lufs) / 20.)
+            10f64.powf((target - lufs) / 20.)
         } else {
             1.
         };

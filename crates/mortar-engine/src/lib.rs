@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod curves;
 pub mod interchange;
 pub mod mixer;

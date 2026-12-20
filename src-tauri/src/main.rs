@@ -597,16 +597,26 @@ async fn assistant_edits(
     project: Option<Project>,
 ) -> R<Value> {
     let mut p = project;
-    let brief = if let Some(x) = &mut p {
+    let mut brief = if let Some(x) = &mut p {
         x.validate()?;
         let id = context["selected"].as_str().unwrap_or("");
-        if message.to_lowercase().contains("beat") {
+        let lower = message.to_lowercase();
+        if ["beat", "kick", "snare", "hi-hat", "downbeat"]
+            .iter()
+            .any(|word| lower.contains(word))
+        {
             measure(&st, x, &[id.to_owned()]).await?
         }
         mortar_context::editorial::outline(x, id, context["frame"].as_i64().unwrap_or(0))
     } else {
         json!({"frame":context["frame"],"fps":context["fps"]})
     };
+    brief["selection"] = context["selection"].clone();
+    brief["selected"] = context["selected"].clone();
+    brief["frame"] = context["frame"].clone();
+    if let Some(history) = context["history"].as_array() {
+        brief["history"] = json!(history.iter().rev().take(10).rev().collect::<Vec<_>>());
+    }
     assistant::reason(
         &st.root,
         assistant::Settings::load(&st.root)?,
@@ -1031,6 +1041,13 @@ fn editor_fullscreen(window: tauri::WebviewWindow, enabled: Option<bool>) -> R<(
     window.set_fullscreen(value).map_err(msg)
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--inspect-draft-frame"))
+    {
+        if native::frame_pipe().is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
     if !matches!(updates::startup(), Ok(false)) {
         return;
     }

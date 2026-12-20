@@ -46,6 +46,18 @@ export const ipc = <T>(cmd: string, args?: object) =>
 export const useProject = create<{ project: Project }>()(
   temporal(() => ({ project: blank() }), { limit: 80 }),
 );
+// Review never enters the undo, save, export or collaboration streams.
+export const useDraft = create<{ base?: Project; project?: Project }>(
+  () => ({}),
+);
+export function monitorProject() {
+  const draft = useDraft.getState(),
+    current = useProject.getState().project;
+  return current === draft.base && draft.project ? draft.project : current;
+}
+export function dismissDraft() {
+  useDraft.setState({ base: undefined, project: undefined });
+}
 export const usePlayhead = create(() => ({ frame: 0 }));
 let transaction: Project | undefined;
 export function beginTransaction() {
