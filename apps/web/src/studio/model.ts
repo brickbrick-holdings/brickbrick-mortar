@@ -89,7 +89,13 @@ export type EffectUnit = {
   choke: number;
 };
 export type Clip = {
-  voiceMaster?: { hz: number; q: number; gain: number; threshold: number };
+  voiceMaster?: {
+    live?: boolean;
+    hz: number;
+    q: number;
+    gain: number;
+    threshold: number;
+  };
   labelColor?: number;
   subject?: { feather: number; choke: number; threshold: number; blur: number };
   interpolation?: "nearest" | "blend" | "flow";

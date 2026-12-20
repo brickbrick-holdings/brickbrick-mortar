@@ -60,6 +60,7 @@ struct Audio {
 }
 #[derive(Default)]
 pub struct Bus {
+    voices: HashMap<String, (i64, mortar_codecs::dsp::voice::Voice)>,
     channels: HashMap<String, mortar_engine::mixer::Strip>,
     master: mortar_engine::mixer::Strip,
     clocks: HashMap<String, Clock>,
@@ -143,6 +144,15 @@ impl Bus {
                         (end - start) as usize,
                     )
                 });
+                let mut voice = c.voice_params().map(|params| {
+                    let (next, filter) = self.voices.entry(key.clone()).or_default();
+                    if *next != start {
+                        *filter = Default::default();
+                    }
+                    filter.configure(params);
+                    *next = end;
+                    filter
+                });
                 for (j, pair) in mix.chunks_exact_mut(2).enumerate() {
                     let u = j as f64 / (end - start) as f64;
                     let local = t.frame + (tail - t.frame) * u;
@@ -156,6 +166,9 @@ impl Bus {
                         x + (data.pcm.get(i + k + 2).copied().unwrap_or(x) - x) * pos.fract() as f32
                     };
                     let (mut l, mut r) = (sample(0), sample(1));
+                    if let Some(filter) = &mut voice {
+                        [l, r] = filter.process(l, r);
+                    }
                     match c.fill.as_str() {
                         "mono" => {
                             l = (l + r) / 2.;
@@ -203,6 +216,7 @@ impl Bus {
             }
         }
         self.master.process_at(&mut total, &p.master, f as f64);
+        self.voices.retain(|_, (next, _)| *next == end);
         self.audio.retain(|id, _| {
             p.tracks
                 .iter()

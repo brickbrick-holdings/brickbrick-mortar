@@ -111,6 +111,40 @@ export async function check({ invoke, root, page }) {
     await box.fill(String(want));
     await box.press("Enter");
   };
+  // Measure the audible result on the Program meter, independent of
+  // colours and motion in the video. Sample a steady 500 Hz tone.
+  const meterPixels = async () => {
+    await btn("Go to start").click();
+    await btn("Play").click();
+    await wait(620);
+    const peaks = await page
+      .getByLabel("Stereo peak meter")
+      .evaluate(async (canvas) => {
+        const ctx = canvas.getContext("2d");
+        const samples = [[], []];
+        for (let n = 0; n < 9; n++) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          for (const i of [0, 1]) {
+            const rgba = ctx.getImageData(10, 4 + i * 12, 48, 1).data;
+            let count = 0;
+            for (let x = 0; x < rgba.length; x += 4)
+              if (
+                (rgba[x] === 114 && rgba[x + 1] === 188) ||
+                (rgba[x] === 243 && rgba[x + 1] === 176)
+              )
+                count++;
+            samples[i].push(count);
+          }
+        }
+        return samples.map((lane) => lane.sort((a, b) => a - b)[4]);
+      });
+    await btn("Pause").click();
+    assert(
+      peaks.every((x) => x > 0),
+      "Missing audio on stereo meter",
+    );
+    return peaks;
+  };
   const number = async (name, want, actual = want, visual = true) => {
     const el = slider(name);
     const val = async () => Number(await el.getAttribute("aria-valuenow"));
@@ -140,11 +174,25 @@ export async function check({ invoke, root, page }) {
     await expect.poll(val).not.toBe(start);
     await undo();
     await equal(start);
-    const before = visual ? await pixels() : null;
+    const before = visual ? await pixels() : await meterPixels();
     await input(name, want);
     await equal(actual);
     if (visual)
       assert(!(await pixels()).equals(before), name + " monitor unchanged");
+    else {
+      const after = await meterPixels();
+      console.log("Meter pixels", name, before, after);
+      assert(
+        before[0] - after[0] >= 2,
+        name + " did not change the left channel",
+      );
+      if (name === "Pan") assert(Math.abs(before[1] - after[1]) <= 1);
+      else
+        assert(
+          before[1] - after[1] >= 2,
+          name + " did not change the right channel",
+        );
+    }
     await undo();
     await equal(start);
     await input(name, want);
@@ -277,44 +325,84 @@ export async function check({ invoke, root, page }) {
     }
     console.log("PASS easing and selective multi-clip paste");
   } else {
-    await tab("Color");
-    for (const [name, x] of [
-      ["Exposure (EV)", -1.25],
-      ["Contrast", 0.56],
-      ["Saturation", 0.1],
-      ["Temperature", -0.55],
-    ])
-      await number(name, x);
-    await tab("Video");
-    for (const [name, x, val] of [
-      ["Scale", 67, 0.67],
-      ["Rotation", -27.5],
-      ["Horizontal position", 0.31],
-      ["Vertical position", 0.27],
-      ["Opacity", 44, 0.44],
-      ["Fade in (s)", 3.5],
-      ["Fade out (s)", 3.9],
-    ])
-      await number(name, x, val);
-    await page.getByText("Mask, crop and blend", { exact: true }).click();
-    await page.locator(".matte9 select").nth(1).selectOption("2");
-    await number("Feather", 0.6);
-    await tab("Speed");
-    await number("Speed multiplier", 1.5);
+    if (!process.argv.includes("--audio-only")) {
+      await tab("Color");
+      for (const [name, x] of [
+        ["Exposure (EV)", -1.25],
+        ["Contrast", 0.56],
+        ["Saturation", 0.1],
+        ["Temperature", -0.55],
+      ])
+        await number(name, x);
+      await tab("Video");
+      for (const [name, x, val] of [
+        ["Scale", 67, 0.67],
+        ["Rotation", -27.5],
+        ["Horizontal position", 0.31],
+        ["Vertical position", 0.27],
+        ["Opacity", 44, 0.44],
+        ["Fade in (s)", 3.5],
+        ["Fade out (s)", 3.9],
+      ])
+        await number(name, x, val);
+      await page.getByText("Mask, crop and blend", { exact: true }).click();
+      await page.locator(".matte9 select").nth(1).selectOption("2");
+      await number("Feather", 0.6);
+      await tab("Speed");
+      await number("Speed multiplier", 1.5);
+    }
     await tab("Audio");
     await number("Gain (dB)", -4.5, -4.5, false);
     await number("Pan", 0.65, 0.65, false);
     await page.getByText("Voice master", { exact: true }).click();
+    await input("EQ gain (dB)", -12);
     await number("EQ frequency (Hz)", 500, 500, false);
-    const meter = page.getByLabel("Stereo peak meter");
-    const idle = await meter.screenshot();
-    await btn("Play").click();
-    await wait(520);
-    assert(
-      !(await meter.screenshot()).equals(idle),
-      "Audio meters should move",
-    );
-    await btn("Pause").click();
     console.log("PASS stereo meter pixels");
+    await input("EQ frequency (Hz)", 500);
+    await wait(550);
+    const doc = await load();
+    const settings = doc.tracks.find((t) => t.kind === "audio").clips[0]
+      .voiceMaster;
+    assert.equal(settings.live, true);
+    assert.equal(settings.hz, 500);
+    const rms = async (live) => {
+      settings.live = live;
+      const path = join(root, "eq-" + live + ".wav");
+      await invoke("export_project", {
+        project: doc,
+        path,
+        height: 240,
+        captions: false,
+        normalize: false,
+        portable: true,
+        quality: "Balanced",
+      });
+      const pcm = execFileSync(
+        resolve(".tools/ffmpeg.exe"),
+        [
+          "-loglevel",
+          "error",
+          "-ss",
+          "0.5",
+          "-i",
+          path,
+          "-t",
+          "1",
+          "-ac",
+          "1",
+          "-f",
+          "f32le",
+          "pipe:1",
+        ],
+        { windowsHide: true },
+      );
+      assert(pcm.length >= 16000);
+      let sum = 0;
+      for (let i = 0; i < pcm.length; i += 4) sum += pcm.readFloatLE(i) ** 2;
+      return Math.sqrt(sum / (pcm.length / 4));
+    };
+    const changeDb = 20 * Math.log10((await rms(true)) / (await rms(false)));
+    assert(Math.abs(changeDb + 12) < 0.5, "Wrong EQ response: " + changeDb);
+    console.log("PASS native EQ export", changeDb.toFixed(2), "dB");
   }
 }

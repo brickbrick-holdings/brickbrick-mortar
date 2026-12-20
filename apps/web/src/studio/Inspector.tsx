@@ -239,6 +239,19 @@ export function Inspector() {
               </button>
               <details>
                 <summary>Voice master</summary>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!eq.live}
+                    onChange={(e) =>
+                      field("voiceMaster", {
+                        ...eq,
+                        live: e.currentTarget.checked,
+                      })
+                    }
+                  />
+                  Process in preview and export
+                </label>
                 {(
                   [
                     ["hz", "EQ frequency (Hz)", 30, 16000, 1],
@@ -255,12 +268,15 @@ export function Inspector() {
                     step={step}
                     reset={{ hz: 2700, q: 1, gain: 2, threshold: -18 }[k]}
                     value={eq[k]}
-                    change={(v) => field("voiceMaster", { ...eq, [k]: v })}
+                    change={(v) =>
+                      field("voiceMaster", { ...eq, [k]: v, live: true })
+                    }
                   />
                 ))}
                 <p>
-                  4:1 compression, -1 dB ceiling. Creates an editable copy and
-                  measures the full source.
+                  Adjust a value to hear the EQ and 4:1 compression with a -1 dB
+                  ceiling. Applying to a copy measures the full source and
+                  switches off live processing.
                 </p>
                 <button
                   disabled={busy}
@@ -281,6 +297,7 @@ export function Inspector() {
                           if (!d.assets.some((a) => a.id === asset.id))
                             d.assets.push(asset);
                           h.c.assetId = asset.id;
+                          h.c.voiceMaster = { ...eq, live: false };
                           h.c.name = asset.name;
                         })
                       )

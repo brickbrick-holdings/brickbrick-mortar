@@ -814,3 +814,19 @@ impl VectorShape {
         data.into_iter().flat_map(f32::to_le_bytes).collect()
     }
 }
+
+impl Clip {
+    // Before 0.15, this field only remembered the copy dialog's settings.
+    pub fn voice_params(&self) -> Option<[f64; 4]> {
+        let v = self.voice_master.as_ref()?;
+        if !v.get("live")?.as_bool()? {
+            return None;
+        }
+        Some([
+            v.get("hz")?.as_f64()?.clamp(30., 16000.),
+            v.get("q")?.as_f64()?.clamp(0.1, 12.),
+            v.get("gain")?.as_f64()?.clamp(-18., 18.),
+            v.get("threshold")?.as_f64()?.clamp(-60., 0.),
+        ])
+    }
+}

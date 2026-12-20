@@ -185,3 +185,70 @@ export function readChannel(id: string, buf: Float32Array<ArrayBuffer>) {
     loudness: energy > 0 ? (-0.691 + 10 * Math.log10(energy)).toFixed(1) : "−∞",
   };
 }
+
+// Place the clip processor before channel fill, pan and track effects.
+export function voiceInsert(
+  ctx: AudioContext,
+  source: GainNode,
+  dest: AudioNode,
+) {
+  let key = "";
+  let worklet: AudioWorkletNode | undefined;
+  let filter: BiquadFilterNode | undefined;
+  let comp: DynamicsCompressorNode | undefined;
+  const disconnect = () => {
+    source.disconnect();
+    worklet?.port.postMessage("close");
+    worklet?.disconnect();
+    filter?.disconnect();
+    comp?.disconnect();
+    worklet = filter = comp = undefined;
+    key = "";
+  };
+  source.connect(dest);
+  return {
+    disconnect,
+    set(v: import("./model").Clip["voiceMaster"]) {
+      if (!v?.live) {
+        if (key) {
+          disconnect();
+          source.connect(dest);
+        }
+        return;
+      }
+      const params = [v.hz, v.q, v.gain, v.threshold];
+      const id = params.join(":") + (module ? ":wasm" : ":basic");
+      if (id === key) return;
+      if (module) {
+        if (worklet) worklet.port.postMessage(params);
+        else {
+          disconnect();
+          worklet = new AudioWorkletNode(ctx, "mortar-rack", {
+            channelCount: 2,
+            channelCountMode: "explicit",
+            outputChannelCount: [2],
+            processorOptions: { module, params },
+          });
+          source.connect(worklet).connect(dest);
+        }
+      } else {
+        if (!filter || !comp) {
+          disconnect();
+          filter = ctx.createBiquadFilter();
+          filter.type = "peaking";
+          comp = ctx.createDynamicsCompressor();
+          comp.ratio.value = 4;
+          comp.attack.value = 0.005;
+          comp.release.value = 0.1;
+          comp.knee.value = 0;
+          source.connect(filter).connect(comp).connect(dest);
+        }
+        filter.frequency.value = v.hz;
+        filter.Q.value = v.q;
+        filter.gain.value = v.gain;
+        comp.threshold.value = v.threshold;
+      }
+      key = id;
+    },
+  };
+}

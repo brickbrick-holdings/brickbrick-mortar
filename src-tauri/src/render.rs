@@ -307,7 +307,11 @@ pub async fn render(
                         format!("asetrate={},aresample=48000", (48000. * c.speed).round())
                     };
                     let rev = if c.reverse { "areverse," } else { "" };
-                    let mut f=format!("[{n}:a:0]atrim=duration={},aresample=48000,aformat=channel_layouts=stereo,{rev}{rate},pan=stereo|c0={l}|c1={r},pan=stereo|c0={}*c0|c1={}*c1,asetpts=PTS-STARTPTS,asetnsamples=n=32:p=0,volume='{}':eval=frame",dur*c.speed,1.-c.pan.max(0.),1.+c.pan.min(0.),gain_expression(c,fps));
+                    let voice = c.voice_params().map(|[hz, q, gain, threshold]| {
+                        let t = 10f64.powf(threshold / 20.);
+                        format!("equalizer=f={hz}:t=q:w={q}:g={gain},acompressor=threshold={t}:ratio=4:attack=5:release=100:detection=peak:link=maximum,alimiter=limit=0.89125:level=0:latency=1,")
+                    }).unwrap_or_default();
+                    let mut f=format!("[{n}:a:0]atrim=duration={},aresample=48000,aformat=channel_layouts=stereo,{rev}{rate},{voice}pan=stereo|c0={l}|c1={r},pan=stereo|c0={}*c0|c1={}*c1,asetpts=PTS-STARTPTS,asetnsamples=n=32:p=0,volume='{}':eval=frame",dur*c.speed,1.-c.pan.max(0.),1.+c.pan.min(0.),gain_expression(c,fps));
                     let shape = match c.fade_curve.as_deref() {
                         Some("exponential") => "qua",
                         Some("logarithmic") => "squ",

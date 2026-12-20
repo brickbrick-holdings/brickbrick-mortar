@@ -260,8 +260,10 @@ const LaneRaster = memo(
         const factor = ppf / prior.ppf;
         const shift = prior.origin * factor - origin;
         if (shift <= 0 && shift + prior.width * factor >= width) {
+          // Keep the same texture through a wheel burst. The track tile
+          // clips the scaled raster to the visible region and overscan.
           el.style.transform =
-            "translateX(" + shift + "px) scaleX(" + factor + ")";
+            "translate3d(" + shift + "px,0,0) scaleX(" + factor + ")";
           return;
         }
       }
@@ -558,7 +560,9 @@ export function Timeline() {
   function previewWindow(left: number, span: number, scale: number) {
     const el = zoomPreview.current;
     if (!el) return;
-    const ctx = el.getContext("2d");
+    // The tiny overview changes every frame. Keep its text raster on
+    // the CPU so a first gesture never has to compile a GPU glyph shader.
+    const ctx = el.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
     // Show exactly which slice of the full cut the pointer is zooming into.
     const started = performance.now();

@@ -501,9 +501,10 @@
   border-radius: 0;
 }
 
-/* The tile owns the compositing layer. A second changing surface per
-   canvas forces an extra raster pass while scaling every visible lane. */
+/* Retain the lane texture at its original resolution during a zoom.
+   Its parent clips the composited image to the visible tile. */
 .track-window .lane-paint {
+  will-change: transform;
   position: absolute;
   left: 0;
   top: 4px;

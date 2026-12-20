@@ -579,6 +579,7 @@ pub async fn ramp_audio(
         c.pan = 0.;
         c.keys.clear();
         c.isolation = None;
+        c.voice_master = None;
         c.fill = "stereo".into();
         c.disabled = false;
         track.muted = false;

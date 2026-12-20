@@ -1,6 +1,6 @@
 import { useUI } from "./session";
 import { useRef, useEffect } from "react";
-import { prepareRack, route } from "./bus";
+import { prepareRack, route, voiceInsert } from "./bus";
 import type { Clip, Strip } from "./model";
 let meter:
   | { master: GainNode; left: AnalyserNode; right: AnalyserNode }
@@ -78,7 +78,7 @@ export function channelStrip(
     strength = 0;
   const split = ctx.createChannelSplitter(2),
     merge = ctx.createChannelMerger(2);
-  input.connect(split);
+  const insert = voiceInsert(ctx, input, split);
   const weights = [0, 1, 2, 3].map((i) => {
     const w = ctx.createGain();
     split.connect(w, Math.floor(i / 2));
@@ -90,6 +90,7 @@ export function channelStrip(
   let last = "";
   return {
     set(c: Clip, id: string, mix?: Strip, master?: Strip, frame = 0) {
+      insert.set(c.voiceMaster);
       const amount = 1 - (1 - (c.isolation || 0)) * (1 - (mix?.isolation || 0));
       if (amount !== strength) {
         strength = amount;
@@ -149,7 +150,7 @@ export function channelStrip(
     },
     disconnect() {
       voice?.disconnect();
-      input.disconnect();
+      insert.disconnect();
       split.disconnect();
       merge.disconnect();
       weights.forEach((w) => w.disconnect());
