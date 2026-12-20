@@ -481,7 +481,6 @@ export function Timeline() {
       paths: useUI((v) => v.paths),
       multi: useUI((v) => v.multi),
       selected: useUI((v) => v.selected),
-      frame: useUI((v) => v.frame),
     },
     { pastStates, futureStates } = useStore(useProject.temporal),
     scroller = useRef<HTMLDivElement>(null),
@@ -765,7 +764,7 @@ export function Timeline() {
       dist = 7 / ppf;
     for (const v of [
       ...beatFrames,
-      s.frame,
+      useUI.getState().frame,
       ...p.markers.map((m) => m.frame),
       ...p.tracks.flatMap((t) =>
         t.clips

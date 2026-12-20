@@ -80,6 +80,7 @@ export function presenter(
     current: Project | undefined,
     proxy = -1,
     ready = Promise.resolve(),
+    synced = "",
     wanted = "",
     view = "",
     serial = 0,
@@ -170,11 +171,14 @@ export function presenter(
         const rev = revision;
         ready = ready
           .catch(() => {})
-          .then(() =>
-            alive && rev === revision
-              ? ipc<void>("sync_preview_project", { revision: rev, project: p })
-              : undefined,
-          );
+          .then(async () => {
+            if (!alive || rev !== revision) return;
+            await ipc<void>("sync_preview_project", {
+              revision: rev,
+              project: p,
+            });
+            synced = rev;
+          });
         last = "";
       }
       if (activeView !== tag || view !== tag) {
@@ -236,43 +240,46 @@ export function presenter(
             : ipc<ArrayBuffer>("preview_frame", req);
         };
         const generation = ++serial;
-        void ready
-          .then(async () => {
-            if (
-              !alive ||
-              token !== revision ||
-              view !== tag ||
-              (!useUI.getState().playing && wanted !== k)
-            )
-              return;
-            const [data, raw] = await Promise.all([
-              fetchFrame(fraction === 1),
-              fraction > 0 && fraction < 1 ? fetchFrame(true) : undefined,
-            ]);
-            if (!alive || token !== revision || view !== tag) return;
-            const sample: Cached = {
-              project: new WeakRef(p),
-              proxy: proxyRevision,
-              data: new Uint8Array(data),
-              raw: raw ? new Uint8Array(raw) : undefined,
-              frame: at,
-              split: fraction,
-            };
-            if (!cache.has(k)) {
-              bytes += data.byteLength + (raw?.byteLength || 0);
-              cache.set(k, sample);
-              while (bytes > limit && cache.size > 1) {
-                const [id, item] = cache.entries().next().value!;
-                bytes -= item.data.byteLength + (item.raw?.byteLength || 0);
-                cache.delete(id);
-              }
+        // Submit seeks before React processes the rest of the pointer event.
+        // Only a project change needs a round trip before requesting pixels.
+        const requestFrame = async () => {
+          if (synced !== token) await ready;
+          if (
+            !alive ||
+            token !== revision ||
+            view !== tag ||
+            (!useUI.getState().playing && wanted !== k)
+          )
+            return;
+          const [data, raw] = await Promise.all([
+            fetchFrame(fraction === 1),
+            fraction > 0 && fraction < 1 ? fetchFrame(true) : undefined,
+          ]);
+          if (!alive || token !== revision || view !== tag) return;
+          const sample: Cached = {
+            project: new WeakRef(p),
+            proxy: proxyRevision,
+            data: new Uint8Array(data),
+            raw: raw ? new Uint8Array(raw) : undefined,
+            frame: at,
+            split: fraction,
+          };
+          if (!cache.has(k)) {
+            bytes += data.byteLength + (raw?.byteLength || 0);
+            cache.set(k, sample);
+            while (bytes > limit && cache.size > 1) {
+              const [id, item] = cache.entries().next().value!;
+              bytes -= item.data.byteLength + (item.raw?.byteLength || 0);
+              cache.delete(id);
             }
-            if (wanted === k) {
-              surface.dataset.cache = "render";
-              show(sample, k, fraction);
-            }
-            notify();
-          })
+          }
+          if (wanted === k) {
+            surface.dataset.cache = "render";
+            show(sample, k, fraction);
+          }
+          notify();
+        };
+        void requestFrame()
           .catch((e) => {
             if (!alive || token !== revision || view !== tag || wanted !== k)
               return;

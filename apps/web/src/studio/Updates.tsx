@@ -42,8 +42,7 @@ export function UpdateCheck() {
   );
 }
 export function UpdateBanner() {
-  const s = state(),
-    busy = useUI((v) => v.busy);
+  const version = state((v) => v.version);
   useEffect(() => {
     void check(false);
     const stop = window.__TAURI__.event.listen<number>("update-progress", (e) =>
@@ -53,7 +52,11 @@ export function UpdateBanner() {
       void stop.then((f) => f());
     };
   }, []);
-  if (!s.version) return null;
+  return version ? <InstallBanner /> : null;
+}
+function InstallBanner() {
+  const s = state(),
+    busy = useUI((v) => v.busy);
   return (
     <div className="update-banner">
       Update v{s.version} available{" "}

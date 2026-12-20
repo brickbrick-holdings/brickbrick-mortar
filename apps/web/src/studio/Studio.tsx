@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { Share } from "./Share";
 import { Transcript } from "./Transcript";
 import "./creative.css";
@@ -71,13 +72,27 @@ function Library() {
   const append = useRef<number | undefined>(undefined);
   useEffect(() => () => clearTimeout(append.current), []);
   const p = useProject((s) => s.project),
-    s = useUI(),
+    s = useUI(
+      useShallow(({ bin, busy, dock, paths, rightHidden, selected }) => ({
+        bin,
+        busy,
+        dock,
+        paths,
+        rightHidden,
+        selected,
+      })),
+    ),
     [query, Q] = useState(""),
     [filter, F] = useState("All");
   const addText = (cap: boolean) => {
     let id = "";
     edit((d) => {
-      id = title(d, s.frame, cap ? "New caption" : "New title", cap).id;
+      id = title(
+        d,
+        useUI.getState().frame,
+        cap ? "New caption" : "New title",
+        cap,
+      ).id;
     });
     ui({ selected: id, panel: "Clip" });
   };
@@ -111,7 +126,7 @@ function Library() {
                 onPointerDown={(e) => libraryPointer(e, "adjustment-layer", "")}
                 onClick={() =>
                   edit((d) => {
-                    const c = adjustment(d, s.frame);
+                    const c = adjustment(d, useUI.getState().frame);
                     ui({ selected: c.id, panel: "Clip" });
                   })
                 }
@@ -639,7 +654,39 @@ function Export({ close, p }: { close: () => void; p: Project }) {
 }
 export default function Studio() {
   const p = useProject((s) => s.project),
-    s = useUI(),
+    s = useUI(
+      useShallow(
+        ({
+          busy,
+          fileBusy,
+          fileDirty,
+          filePath,
+          legacy,
+          loaded,
+          nest,
+          renderFormat,
+          renderPct,
+          setup,
+          setupMessage,
+          status,
+          workspace,
+        }) => ({
+          busy,
+          fileBusy,
+          fileDirty,
+          filePath,
+          legacy,
+          loaded,
+          nest,
+          renderFormat,
+          renderPct,
+          setup,
+          setupMessage,
+          status,
+          workspace,
+        }),
+      ),
+    ),
     [modal, M] = useState(""),
     [selection, Selection] = useState<Project | null>(null),
     [theme, H] = useState(document.documentElement.dataset.theme || "dark"),
