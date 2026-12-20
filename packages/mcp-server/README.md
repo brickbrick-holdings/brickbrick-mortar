@@ -14,7 +14,7 @@ POST a single JSON-RPC message to the reported /mcp route with application/json.
 
 Use `macro_story_cut` with `assetIds`, `targetSeconds`, `prompt` and an optional `musicAssetId` to assemble a new sequence. Open with the local library for measured loudness and shot matching.
 
-Use `macro.pacing`, `macro.beat_montage`, `macro.jl_cut`, `macro.broll_on_transcript` and `macro.mix_and_level`. Pass clip IDs in `ids`. A split edit accepts `direction` (J or L) and `frames`. A montage requires indexed shots and beats. A cutaway requires a selected visual clip, existing dialogue transcription and an optional `phrase`.
+Use `macro.grade_project` with a `prompt` to grade unlocked footage across the timeline, or `macro.story_cut` to assemble a story from the bin. Other editing tools include `macro.pacing`, `macro.beat_montage`, `macro.jl_cut`, `macro.broll_on_transcript` and `macro.mix_and_level`. Pass clip IDs in `ids`. A split edit accepts `direction` (J or L) and `frames`. A montage requires indexed shots and beats. A cutaway requires a selected visual clip, existing dialogue transcription and an optional `phrase`.
 
 Pass `--library path/to/MortarData` at launch for transcript and loudness tools. This explicitly enables reading local source audio and transcript sidecars for asset IDs in the project. Only use a trusted project and client. Mix and level uses the export bus, energy-based activity detection and editable music gain keys. The target is -16 LUFS subject to the master range and peak ceiling.
 

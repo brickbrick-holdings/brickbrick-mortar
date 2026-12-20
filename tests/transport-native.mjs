@@ -34,6 +34,16 @@ export async function check({ root, page, invoke }) {
   const asset = await invoke("import_media", { path });
   const { project, revision } = await invoke("load_project");
   project.assets = [asset];
+  if (process.argv.includes("--wheel-pan")) {
+    project.tracks = Array.from({ length: 25 }, (_, i) => ({
+      id: "scroll-" + i,
+      kind: i < 12 ? "visual" : "audio",
+      locked: false,
+      solo: false,
+      muted: false,
+      clips: [],
+    }));
+  }
   await invoke("save_project", { project, revision });
   await page.reload();
   await page.locator(".asset3").first().click();
@@ -102,8 +112,29 @@ export async function check({ root, page, invoke }) {
     const left = await pan(-30);
     assert(left < after);
     assert((await pan(85)) > left);
-    const right = await pan(-60, true);
-    assert(Math.abs(right - left - 25) < 2);
+    const axes = () =>
+      port.evaluate((el) => ({
+        x: el.scrollLeft,
+        y: el.scrollTop,
+        max: el.scrollHeight - el.clientHeight,
+        width: el.querySelector(".nle-content").style.width,
+        ratio: devicePixelRatio,
+      }));
+    const origin = await axes();
+    assert(origin.max > 0);
+    await pan(120, true);
+    const down = await axes();
+    assert(down.y > origin.y);
+    assert.equal(down.x, origin.x);
+    assert.equal(down.width, origin.width);
+    assert.equal(down.ratio, origin.ratio);
+    await pan(6000, true);
+    assert.equal((await axes()).y, origin.max);
+    await pan(-6000, true);
+    assert.deepEqual(await axes(), { ...origin, y: 0 });
+    console.log(
+      "PASS Ctrl-wheel vertical scrollbar end to end without page zoom or horizontal drift",
+    );
     await page.getByRole("slider", { name: "Zoom", exact: true }).focus();
     await page.keyboard.press("End");
     await delay(350);

@@ -210,3 +210,35 @@ fn story_from_bin_is_undoable_and_bounded() {
             == 4
     );
 }
+
+#[test]
+fn project_grade_applies_once_per_shot_and_preserves_audio_and_locks() {
+    let mut s = base();
+    let mut locked = s.tracks[0].clone();
+    locked.locked = true;
+    locked.id = "fixed".into();
+    for c in &mut locked.clips {
+        c.id = format!("fixed_{}", c.id);
+    }
+    s.tracks.push(locked);
+    let before = serde_json::to_value(&s.tracks).unwrap();
+    let mut session = Session::new(s).unwrap();
+    apply(
+        &mut session,
+        &[json!({"op":"macro_grade_project","prompt":"warm cinematic"})],
+        None,
+    )
+    .unwrap();
+    let after = serde_json::to_value(&session.project.tracks).unwrap();
+    assert_eq!(before[1], after[1]);
+    assert_eq!(before[2], after[2]);
+    assert!(session.project.tracks[0]
+        .clips
+        .iter()
+        .all(|c| c.temperature > 0. && c.contrast > 1.));
+    session.execute("history.undo", json!({})).unwrap();
+    assert_eq!(
+        before,
+        serde_json::to_value(&session.project.tracks).unwrap()
+    );
+}

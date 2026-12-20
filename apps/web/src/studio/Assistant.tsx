@@ -474,6 +474,11 @@ type Op =
   | { op: "director"; label: string; project: Project };
 const recipes = [
   [
+    "macro.grade_project",
+    "Grade project",
+    "Grade all unlocked shots. Try a warm, cool, vivid or monochrome look.",
+  ],
+  [
     "macro.story_cut",
     "Story cut",
     "Assemble a 30s arc from your bin with dialogue and music.",
@@ -547,6 +552,14 @@ const recipes = [
   ],
 ] as const;
 function recipeFor(text: string) {
+  if (
+    /\b(?:colou?r[ -]?)?grad(?:e|ing)\b/i.test(text) &&
+    /\b(?:(?:entire|whole|full|my|the) (?:project|timeline|sequence|edit|video|cut)|all (?:the |my )?(?:shots|clips|videos)|everything)\b/i.test(
+      text,
+    ) &&
+    !/\b(?:don't|not|never|except|only|skip|exclude)\b/i.test(text)
+  )
+    return "macro.grade_project";
   if (
     /story[ -]cut|rough[ -]cut|story assembly|(?:product|energy|build.*|create.*) montage/i.test(
       text,

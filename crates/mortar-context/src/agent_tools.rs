@@ -51,6 +51,7 @@ pub const EDITS: &[&str] = &[
     "set_marker",
     "batch_mark_beats",
     "macro_story_cut",
+    "macro_grade_project",
     "macro_jl_cut",
     "macro_beat_montage",
     "macro_broll_on_transcript",
@@ -58,7 +59,7 @@ pub const EDITS: &[&str] = &[
     "macro_apply_pacing_arc",
     "macro_mix_and_level",
 ];
-pub const GUIDE:&str="Use absolute timeline frames and exact clip/track IDs. Source times are seconds. Query before guessing. query_timeline filters: trackId/start/end/name/kind. query_assets, query_shots, query_transcript use assetId and query or phrase. query_beats kind kick/snare/hat/accent. inspect_clip id. inspect_frame frame. Edits use id and direct fields. insert_clip trackId/assetId or text/start/duration/sourceIn; move_clip or duplicate_clip trackId/start/newId; add_track trackId/kind visual|audio; trim_clip mode/edge/delta; split_clip frame/newId; fit_clips ids/end; link_clips/unlink_clips/create_compound ids. set_transition left/right/kind/duration. set_transform normalized x/y/scale (0.05..8)/rotation/opacity/blendMode. set_mask shape rounded|rectangle|ellipse radius/feather 0..0.5. set_curve_keys channel/keys [{frame,value,mode}]. set_speed speed 0.25..4/interpolation nearest|blend|flow. set_fades fadeOut/fadeIn/fadeBlack. set_color temperature -1..1 contrast/saturation 0..3. set_effects effects [{kind:dropShadow|filmGrain|halation|bloom|motionBlur|sharpen|chromaKey|vignette|gaussianBlur|chromaticAberration,amount:0..1,radius:0..64}], append optional. set_modulator audio (clip id)/source/target/amount. set_marker frame/color #rrggbb/label; batch_mark_beats kind/color. macro_broll_on_transcript phrase/assetId/duration. Use track_and_pin id/target and x/y. macro_story_cut uses assetIds, optional musicAssetId, targetSeconds, prompt. Use ids for editorial macros.";
+pub const GUIDE:&str="Use absolute timeline frames and exact clip/track IDs. Source times are seconds. Query before guessing. For whole-project color grading use macro_grade_project with prompt (warm, cool, soft, vivid, cinematic, muted or monochrome); set_color for individual shots. query_timeline filters: trackId/start/end/name/kind. query_assets, query_shots, query_transcript use assetId and query or phrase. query_beats kind kick/snare/hat/accent. inspect_clip id. inspect_frame frame. Edits use id and direct fields. insert_clip trackId/assetId or text/start/duration/sourceIn; move_clip or duplicate_clip trackId/start/newId; add_track trackId/kind visual|audio; trim_clip mode/edge/delta; split_clip frame/newId; fit_clips ids/end; link_clips/unlink_clips/create_compound ids. set_transition left/right/kind/duration. set_transform normalized x/y/scale (0.05..8)/rotation/opacity/blendMode. set_mask shape rounded|rectangle|ellipse radius/feather 0..0.5. set_curve_keys channel/keys [{frame,value,mode}]. set_speed speed 0.25..4/interpolation nearest|blend|flow. set_fades fadeOut/fadeIn/fadeBlack. set_color temperature -1..1 contrast/saturation 0..3. set_effects effects [{kind:dropShadow|filmGrain|halation|bloom|motionBlur|sharpen|chromaKey|vignette|gaussianBlur|chromaticAberration,amount:0..1,radius:0..64}], append optional. set_modulator audio (clip id)/source/target/amount. set_marker frame/color #rrggbb/label; batch_mark_beats kind/color. macro_broll_on_transcript phrase/assetId/duration. Use track_and_pin id/target and x/y. macro_story_cut uses assetIds, optional musicAssetId, targetSeconds, prompt. Use ids for editorial macros.";
 fn clip<'a>(p: &'a Project, id: &str) -> R<&'a Clip> {
     clips(p)
         .find(|c| c.id == id)
@@ -598,6 +599,7 @@ fn execute(p: &mut Project, a: &Value, root: Option<&Path>) -> R<()> {
             silences(p, &spec)?
         }
         "macro_jl_cut"
+        | "macro_grade_project"
         | "macro_mix_and_level"
         | "macro_broll_on_transcript"
         | "macro_beat_montage"
@@ -745,6 +747,7 @@ pub fn description(op: &str) -> &'static str {
  "macro_apply_pacing_arc"=>"Tighten the selected shots with the pacing macro.",
  "macro_mix_and_level"=>"Duck music beneath speech and measure integrated loudness.",
  "macro_beat_montage"=>"Cut indexed shots on detected beats.",
+ "macro_grade_project"=>"Apply an editable grade to every unlocked media shot. Preserve titles and audio.",
  "macro_story_cut"=>"Build an editable hook, build, climax and outro sequence from the bin.",
  "macro_jl_cut"=>"Offset a dialogue seam and crossfade audio.",
  _=>"Apply an undoable edit in memory. Use exact IDs from query_timeline. Times are frames except sourceIn in seconds."
@@ -788,6 +791,7 @@ pub fn schema(op: &str) -> Value {
         "set_marker" => "id label frame color absolute",
         "batch_mark_beats" => "id label kind color start end",
         "macro_broll_on_transcript" => "assetId ids phrase trackId duration sourceIn speechAssetId",
+        "macro_grade_project" => "prompt",
         "macro_story_cut" => "assetIds musicAssetId targetSeconds prompt",
         "macro_remove_silences" => "id minFrames threshold",
         _ => "ids direction frames prompt",

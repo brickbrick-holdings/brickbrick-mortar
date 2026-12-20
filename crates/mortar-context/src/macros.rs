@@ -1,7 +1,11 @@
 //! Editable timeline operations shared by the desktop Director and MCP.
 use super::*;
 use std::path::{Path, PathBuf};
-pub const SKILLS: [(&str, &str); 6] = [
+pub const SKILLS: [(&str, &str); 7] = [
+    (
+        "macro.grade_project",
+        "Grade every unlocked visual shot in the current timeline",
+    ),
     (
         "macro.story_cut",
         "Create a new story sequence from the bin",
@@ -263,6 +267,74 @@ fn broll(p: &mut Project, ids: &[String], root: &Path, phrase: &str) -> Result<S
     );
     Ok(format!("B-roll on spoken dialogue at frame {at}"))
 }
+fn grade_project(project: &mut Project, request: &str) -> Result<String, String> {
+    let style = request.to_lowercase();
+    let mono = [
+        "monochrome",
+        "black and white",
+        "black & white",
+        "grayscale",
+        "greyscale",
+    ]
+    .iter()
+    .any(|word| style.contains(word));
+    let temp = if style.contains("warm") {
+        0.12
+    } else if style.contains("cool") {
+        -0.12
+    } else {
+        0.
+    };
+    let contrast = if style.contains("soft") {
+        0.94
+    } else if style.contains("cinematic") {
+        1.14
+    } else {
+        1.06
+    };
+    let saturation = if style.contains("muted") {
+        0.82
+    } else if style.contains("vivid") {
+        1.18
+    } else {
+        1.04
+    };
+    let mut count = 0;
+    for track in &mut project.tracks {
+        if track.kind != "visual" || track.locked {
+            continue;
+        }
+        for c in &mut track.clips {
+            // Grade a compound once at its output. Preserve any existing LUT,
+            // color wheels and per-shot differences, including white balance.
+            if c.asset_id.is_none() && c.compound.is_none() {
+                continue;
+            }
+            c.temperature = (c.temperature + temp).clamp(-1., 1.);
+            c.contrast = (c.contrast * contrast).clamp(0., 3.);
+            c.saturation = if mono {
+                0.
+            } else {
+                (c.saturation * saturation).clamp(0., 3.)
+            };
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Err("Add media to an unlocked video track before grading".into());
+    }
+    let tone = if mono {
+        "monochrome"
+    } else if temp > 0. {
+        "warm"
+    } else if temp < 0. {
+        "cool"
+    } else {
+        "neutral"
+    };
+    Ok(format!("Applied a {tone} grade to {count} shots on unlocked video tracks. Adjust each shot in Color."))
+}
+
 pub fn run(
     mut p: Project,
     name: &str,
@@ -279,6 +351,7 @@ pub fn run(
     let library = || library.ok_or("Open MCP with --library pointing to the Mortar data folder");
     let old = p.clone();
     let summary = match name {
+        "macro.grade_project" => grade_project(&mut p, prompt)?,
         "macro.story_cut" => crate::agent_tools::story::assemble(&mut p, args, library().ok())?,
         "macro.pacing" => {
             return editorial::compound(p, &ids, &format!("tighten pacing {prompt}"), 1., 1)

@@ -57,7 +57,7 @@ Open **Assistant > Director**. Select video shots and add music with audible tra
 | Ctrl+L / Shift+E / Shift+Delete | Link or unlink, toggle enabled state or ripple-delete |
 | Ctrl+click or Shift+click | Add or remove clips from the selection |
 | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo |
-| Alt+wheel / Ctrl+wheel | Pointer-anchored zoom / horizontal pan |
+| Alt+wheel / Ctrl+wheel | Pointer-anchored zoom / vertical track scroll. A plain wheel pans horizontally. |
 | Wheel / Shift+wheel | Scroll tracks / change track height |
 
 Right-click a selection to copy attributes, extract audio, create a compound or export that selection. Double-click a compound to expand it. The Clip inspector adjusts channel routing, pan, gain, fades, normalization, playback direction, pitch preservation and color. The stereo meter beside the transport shows preview levels.

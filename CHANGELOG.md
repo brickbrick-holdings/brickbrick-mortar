@@ -2,6 +2,8 @@
 
 ## [0.14.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.14.0)
 
+- Ask Director to color grade the whole project. Each unlocked shot stays editable.
+- Hold Ctrl while scrolling to move up and down the tracks. Use the wheel alone to pan and Alt to zoom.
 - Build a story cut from the media bin. Compare proposed changes on the timeline before keeping them.
 - Switch between up to four camera angles with the number keys while your audio keeps rolling.
 - Drag motion paths on the monitor. Start with six vector shapes or ten editable title designs in the Text bin.

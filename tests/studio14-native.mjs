@@ -93,6 +93,24 @@ export async function check({ invoke, root, page, story = false }) {
   const read = async () => (await invoke("load_project")).project;
   console.log("Loaded studio");
   if (story) {
+    const assistant = page.locator(".assistant3");
+    await assistant
+      .getByLabel("Assistant message")
+      .fill("can you color grade the entire project?");
+    await button("Send message").click();
+    await expect(page.getByLabel("Draft comparison")).toBeVisible({
+      timeout: 12000,
+    });
+    await expect(page.locator(".diff14").first()).toBeAttached();
+    const review = button("Review changes");
+    if (await review.isVisible()) await review.click();
+    await button("Revert").click();
+    await expect(page.getByLabel("Draft comparison")).toHaveCount(0);
+    assert.equal(
+      (await read()).tracks[0].clips[0].contrast,
+      p.tracks[0].clips[0].contrast,
+    );
+    console.log("PASS whole project color grade, on-timeline draft and revert");
     const proposal = await invoke("director", {
       project: p,
       ids: [],

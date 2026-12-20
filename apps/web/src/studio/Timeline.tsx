@@ -629,6 +629,7 @@ export function Timeline() {
     });
   }
   const panRemainder = useRef(0);
+  const verticalRemainder = useRef(0);
   const scroll = useRef(0),
     [, refresh] = useState(0);
   // Keep overview clips simple until the wheel stream stops. The input
@@ -749,10 +750,21 @@ export function Timeline() {
       refresh((k) => k + 1);
     };
     const wheel = (e: WheelEvent) => {
-      if (!e.altKey && (e.ctrlKey || !e.shiftKey)) {
+      if (e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        settle();
+        const unit =
+          e.deltaMode === 1 ? s.row : e.deltaMode === 2 ? el.clientHeight : 1;
+        const wanted =
+          el.scrollTop + verticalRemainder.current + unit * e.deltaY;
+        el.scrollTop = wanted;
+        const rest = wanted - el.scrollTop;
+        verticalRemainder.current = Math.abs(rest) < 1 ? rest : 0;
+        return;
+      }
+      if (!e.altKey && !e.shiftKey) {
         // Keep vertical track navigation when the header has rows to scroll.
         if (
-          !e.ctrlKey &&
           el.scrollHeight > el.clientHeight &&
           Math.abs(e.deltaY) > Math.abs(e.deltaX) &&
           e.clientX < el.getBoundingClientRect().left + gutter
