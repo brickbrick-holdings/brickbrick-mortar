@@ -125,6 +125,7 @@ export async function check({ root, page, invoke }) {
     const pause = HTMLMediaElement.prototype.pause;
     const play = HTMLMediaElement.prototype.play;
     const nodes = new WeakMap();
+    const anchors = new WeakMap();
     // Measure the editor's own fixture at the master bus, before the OS mixer.
     // Only aggregate measurements of the synthetic sine are retained.
     const connect = AudioNode.prototype.connect;
@@ -189,6 +190,7 @@ export async function check({ root, page, invoke }) {
       return node;
     };
     AudioParam.prototype.setValueAtTime = function (v, t) {
+      anchors.set(this, t);
       if (v === 0.0001) window.audit.push({ action: "start", at: t });
       return set.call(this, v, t);
     };
@@ -199,6 +201,9 @@ export async function check({ root, page, invoke }) {
         window.audit.push({
           action: "ramp",
           v,
+          // Measure against the scheduled hold. The audio device clock can
+          // advance a render quantum between these two JavaScript calls.
+          duration: t - anchors.get(this),
           at: t - context.currentTime,
           time: performance.now(),
         });
@@ -255,7 +260,7 @@ export async function check({ root, page, invoke }) {
   const releases = events.filter((e) => e.action === "ramp" && e.v === 0.0001);
   assert(releases.length >= 3);
   for (const e of releases) {
-    assert(Math.abs(e.at - 0.008) < 0.003);
+    assert(Math.abs(e.duration - 0.008) < 1e-6);
     const paused = events.find((x) => x.action === "pause" && x.time > e.time);
     assert(
       paused && paused.time - e.time >= 8,
