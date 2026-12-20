@@ -189,6 +189,7 @@ export function presenter(
         last = "";
       }
       if (activeView !== tag || view !== tag) {
+        gl?.clearFrames();
         activeView = view = tag;
         last = "";
         horizon = 0;
@@ -219,6 +220,8 @@ export function presenter(
         if (i === 0) wanted = k;
         const hit = cache.get(k);
         if (hit) {
+          if (scrub && playing && !hit.raw)
+            gl?.prepare(hit.data, width, height);
           if (i === 0) {
             surface.dataset.cache = "hit";
             if (hit.split !== fraction) {
@@ -283,6 +286,7 @@ export function presenter(
             frame: at,
             split: fraction,
           };
+          if (scrub && playing && !raw) gl?.prepare(sample.data, width, height);
           if (!cache.has(k)) {
             bytes += data.byteLength + (raw?.byteLength || 0);
             cache.set(k, sample);

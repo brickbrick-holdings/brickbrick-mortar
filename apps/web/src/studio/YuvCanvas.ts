@@ -101,6 +101,7 @@ void main(){
     const uv = id % 2 === 1,
       fmt = uv ? g.RG : g.RED;
     g.activeTexture(g.TEXTURE0 + id);
+    g.bindTexture(g.TEXTURE_2D, textures[id]);
     if (sizes[id] !== w * 65536 + h) {
       g.texImage2D(
         g.TEXTURE_2D,
@@ -121,8 +122,75 @@ void main(){
     g.viewport(0, 0, canvas.width, canvas.height);
     g.drawArrays(g.TRIANGLES, 0, 3);
   };
+  // A paused seek must not copy the same pixels across the GPU boundary again.
+  // Keep a bounded set of reduced playback textures, keyed by the actual bytes
+  // in the frame cache. Full size, raw compare and ungraded source planes bypass it.
+  const resident = new Map<Uint8Array, WebGLTexture[]>();
+  let dimensions = 0,
+    capacity = 0;
+  function clearFrames() {
+    for (const pair of resident.values())
+      for (const tex of pair) g.deleteTexture(tex);
+    resident.clear();
+    dimensions = 0;
+  }
+  function prepare(data: Uint8Array, w: number, h: number) {
+    if (
+      w * h > 960 * 540 ||
+      data.length !== w * h * 1.5 ||
+      resident.has(data) ||
+      g.isContextLost()
+    )
+      return;
+    if (dimensions !== w * 65536 + h) {
+      clearFrames();
+      dimensions = w * 65536 + h;
+      capacity = Math.min(320, Math.floor((192 * 1024 * 1024) / data.length));
+    }
+    let pair: WebGLTexture[] | undefined;
+    if (resident.size >= capacity) {
+      const oldest = resident.keys().next().value!;
+      pair = resident.get(oldest);
+      resident.delete(oldest);
+    }
+    const target = pair ?? [];
+    for (let i = 0; i < 2; i++) {
+      g.activeTexture(g.TEXTURE0 + i);
+      const width = i ? w / 2 : w,
+        height = i ? h / 2 : h;
+      if (!pair) {
+        const tex = g.createTexture();
+        if (!tex) {
+          for (const other of target) g.deleteTexture(other);
+          return;
+        }
+        target.push(tex);
+        g.bindTexture(g.TEXTURE_2D, tex);
+        for (const dim of [g.TEXTURE_WRAP_S, g.TEXTURE_WRAP_T])
+          g.texParameteri(g.TEXTURE_2D, dim, g.CLAMP_TO_EDGE);
+        for (const mode of [g.TEXTURE_MIN_FILTER, g.TEXTURE_MAG_FILTER])
+          g.texParameteri(g.TEXTURE_2D, mode, g.NEAREST);
+        g.texStorage2D(g.TEXTURE_2D, 1, i ? g.RG8 : g.R8, width, height);
+      } else g.bindTexture(g.TEXTURE_2D, pair[i]);
+      g.texSubImage2D(
+        g.TEXTURE_2D,
+        0,
+        0,
+        0,
+        width,
+        height,
+        i ? g.RG : g.RED,
+        g.UNSIGNED_BYTE,
+        data,
+        i ? w * h : 0,
+      );
+    }
+    resident.set(data, target);
+  }
   let lastGlyph: Uint8Array | undefined;
   return {
+    prepare,
+    clearFrames,
     draw(
       data: Uint8Array,
       raw: Uint8Array | undefined,
@@ -174,7 +242,13 @@ void main(){
         put(i, w, h, v.subarray(0, w * h));
         put(i + 1, w / 2, h / 2, v.subarray(w * h));
       }
-      upload(data, 0);
+      const pair = source ? undefined : resident.get(data);
+      if (pair) {
+        g.activeTexture(g.TEXTURE0);
+        g.bindTexture(g.TEXTURE_2D, pair[0]);
+        g.activeTexture(g.TEXTURE1);
+        g.bindTexture(g.TEXTURE_2D, pair[1]);
+      } else upload(data, 0);
       if (raw) upload(raw, 2);
       g.uniformMatrix3fv(
         matrix,
@@ -195,6 +269,7 @@ void main(){
       draw();
     },
     close() {
+      clearFrames();
       textures.forEach((tex) => g.deleteTexture(tex));
       g.deleteProgram(program);
     },
