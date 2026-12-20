@@ -28,7 +28,10 @@ export function Share({ close }: { close: () => void }) {
       M(
         action === "share"
           ? "Copy your private link below."
-          : result.comments.length + " review comments",
+          : result.comments.length +
+              (result.comments.length === 1
+                ? " review comment"
+                : " review comments"),
       );
     } catch (e) {
       M(String(e));

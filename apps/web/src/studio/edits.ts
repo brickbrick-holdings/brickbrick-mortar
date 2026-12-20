@@ -285,11 +285,10 @@ export function removeClips(p: Project, ids: string[], ripple = false) {
 }
 export function linkClips(p: Project, ids: string[]) {
   const hits = items(p, ids);
-  if (hits.length === 1 && hits[0].c.link) {
-    for (const h of items(p, ids, true)) {
-      if (h.t.locked) throw Error("Unlock the linked tracks");
-      h.c.link = null;
-    }
+  if (hits.some((h) => h.c.link)) {
+    const linked = items(p, ids, true).filter((h) => h.c.link);
+    if (linked.some((h) => h.t.locked)) throw Error("Unlock the linked tracks");
+    for (const h of linked) h.c.link = null;
     return;
   }
   if (

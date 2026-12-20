@@ -22,7 +22,13 @@ import { z } from "zod";
 import { produce } from "immer";
 import { time, erase, locate, split, title, uid, type Project } from "./model";
 import { edit, ipc, ui, useUI, useProject } from "./session";
-import { analyze, applyAutomation, type Automation } from "./rhythm";
+import {
+  analyze,
+  applyAutomation,
+  drumRequest,
+  drumMarkers,
+  type Automation,
+} from "./rhythm";
 const rhythmOp = z.object({
   op: z.enum([
     "detect_beats",
@@ -752,7 +758,22 @@ export function Assistant({ settings }: { settings: () => void }) {
               : /b.?roll/i.test(raw) && /from (the |my )?bin/i.test(raw)
                 ? "illustrate"
                 : "";
-      if (!vision && fitRequest(raw)) {
+      const drumColors = !vision && drumRequest(raw);
+      if (drumColors) {
+        const hits = await analyze(
+          base,
+          { op: "detect_beats" },
+          id,
+          ipc,
+          frame,
+        );
+        const draft = produce(base, (d) => {
+          const count = drumMarkers(d, hits, drumColors);
+          summary =
+            "Color " + count + (count === 1 ? " drum marker" : " drum markers");
+        });
+        ops = [{ op: "director", project: draft, label: summary }];
+      } else if (!vision && fitRequest(raw)) {
         const draft = produce(base, (d) => {
           const last = fitCuts(d);
           summary =

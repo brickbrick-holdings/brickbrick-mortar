@@ -244,9 +244,14 @@ fn applyLayer(i:u32,bottom:vec3f)->vec3f{
  return mix(bottom,linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*params[start+8]*coverage,0.0,1.0));
 }
 
+// All four normal layers are 8-bit sRGB. Share exact transfer values
+// across the workgroup and keep blending in linear light.
+var<workgroup> transfer:array<f32,256>;
+fn decodePacked(v:u32)->vec3f{
+ return vec3f(transfer[v&255u],transfer[(v>>8u)&255u],transfer[(v>>16u)&255u]);
+}
 fn overNormal(rgb:vec3f,packed:u32,opacity:f32)->vec3f{
- let src=unpack4x8unorm(packed);
- return mix(rgb,linear(src.rgb),clamp(src.a*opacity,0.0,1.0));
+ return mix(rgb,decodePacked(packed),clamp(f32(packed>>24u)*(opacity/255.0),0.0,1.0));
 }
 @compute @workgroup_size(256)
 fn layers4(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lane:u32){
@@ -274,6 +279,8 @@ fn layers4(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) l
 // registers than the general mask, grade, crop and multi-format kernel.
 @compute @workgroup_size(256)
 fn normal4(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lane:u32){
+ transfer[lane]=linear(vec3f(f32(lane)/255.0)).x;
+ workgroupBarrier();
  for(var pos=0u;pos<1024u;pos+=256u){
  let i=block.x*1024u+lane+pos;
  if(i>=arrayLength(&dst)){return;}
@@ -282,7 +289,7 @@ fn normal4(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) l
  if(params[1]==0.0){color=bg[i];}
  // For untransformed normal layers blend in linear space, round only at output.
 
-   var rgb=linear(unpack4x8unorm(color).rgb);
+   var rgb=decodePacked(color);
    rgb=overNormal(rgb,fg[i],params[u32(params[4])+8u]);
    if(count>1u){rgb=overNormal(rgb,fg1[i],params[u32(params[7])+8u]);}
    if(count>2u){rgb=overNormal(rgb,fg2[i],params[u32(params[10])+8u]);}

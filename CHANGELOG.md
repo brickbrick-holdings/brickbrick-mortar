@@ -6,6 +6,7 @@
 - Smooth slow shots with Frame Blend or Optical Flow. Choose a film stock and adjust grain and halation separately.
 - Reduce hum and background noise with local Voice Isolation on a clip or audio track.
 - Export timeline cuts as FCPXML or CMX 3600 EDL. Choose Rec.2020 PQ or Display P3 for Main 10 output.
+- Unlink several clips at once. Ask the assistant to mark kicks and snares in different colors.
 - Press F11 for fullscreen. Share your editing status with Discord when configured. Project names stay private by default.
 
 ## Earlier changes in development

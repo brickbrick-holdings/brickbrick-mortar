@@ -103,7 +103,7 @@ function perform(action: string) {
         if (edit((d) => removeClips(d, ids, true))) select([]);
         break;
       case "link":
-        edit((d) => linkClips(d, first.c.link ? [first.c.id] : ids));
+        edit((d) => linkClips(d, ids));
         break;
       case "extract":
         edit((d) => extractAudio(d, first.c.id));
@@ -343,6 +343,8 @@ export function ClipMenu() {
     );
   }
   if (!pos || !hit) return null;
+  const selection = selectedIds();
+  const unlink = selection.some((id) => locate(p, id)?.c.link);
   const button = (id: string, label: string, hint = "", disabled = false) => (
     <button
       role="menuitem"
@@ -455,9 +457,9 @@ export function ClipMenu() {
       <hr />
       {button(
         "link",
-        hit.c.link ? "Unlink audio and video" : "Link selected",
+        unlink ? "Unlink audio and video" : "Link selected",
         "Ctrl+L",
-        !hit.c.link && selectedIds().length !== 2,
+        !unlink && selection.length !== 2,
       )}
       {button(
         "extract",

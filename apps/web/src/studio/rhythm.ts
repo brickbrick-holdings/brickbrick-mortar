@@ -20,6 +20,7 @@ export function marks(c: Clip, filter: Filter) {
     : c.beatMarks.filter((m) => m.kind === filter);
 }
 import {
+  uid,
   dbAt,
   transformAt,
   locate,
@@ -28,6 +29,56 @@ import {
   type Point,
   type TransformKey,
 } from "./model";
+
+const palette = {
+  red: "#ef4444",
+  orange: "#f97316",
+  yellow: "#facc15",
+  green: "#22c55e",
+  blue: "#3b82f6",
+  purple: "#a855f7",
+  pink: "#ec4899",
+  white: "#ffffff",
+};
+type DrumPalette = Partial<Record<BeatMark["kind"], string>>;
+
+export function drumRequest(raw: string): DrumPalette | undefined {
+  if (!/\b(mark|markers?|label|colou?r(?:-code)?)\b/i.test(raw)) return;
+  const colors: DrumPalette = {};
+  const pairs = raw
+    .toLowerCase()
+    .matchAll(
+      /\b(kick|snare|hat|accent)s?\b\s*(?:(?:as|in|to|with|are)\s+|[:=]\s*)?(red|orange|yellow|green|blue|purple|pink|white|#[a-f0-9]{6})\b/g,
+    );
+  for (const [, drum, color] of pairs)
+    colors[drum as BeatMark["kind"]] =
+      palette[color as keyof typeof palette] ?? color;
+  return Object.keys(colors).length ? colors : undefined;
+}
+
+// Reuse the local classifier's speed-adjusted, clip-relative hits. Keep the
+// ruler markers independently editable and preserve the original beat grid.
+export function drumMarkers(p: Project, hits: Automation, colors: DrumPalette) {
+  let count = 0;
+  for (const change of hits.changes) {
+    const target = locate(p, change.clipId);
+    if (!target || target.t.locked)
+      throw Error("Select an unlocked music clip");
+    const byFrame = new Map(p.markers.map((m) => [m.label + "/" + m.frame, m]));
+    for (const beat of change.beatMarks ?? []) {
+      const color = colors[beat.kind];
+      if (!color) continue;
+      const label = beat.kind[0].toUpperCase() + beat.kind.slice(1);
+      const frame = target.c.start + beat.frame;
+      const old = byFrame.get(label + "/" + frame);
+      if (old) old.color = color;
+      else p.markers.push({ id: uid(), frame, label, color });
+      count++;
+    }
+  }
+  if (!count) throw Error("No matching drum hits in the selected audio");
+  return count;
+}
 
 export type RhythmTool =
   | "detect_beats"

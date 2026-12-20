@@ -217,6 +217,24 @@ test("compound clips preserve linked content, trims, preview timing, nesting and
   assert.ok(parts[0].link && parts[0].link === parts[1].link);
   assert.throws(() => trim(p, parts[0].id, "out", 160));
 });
+test("unlink checks every selected pair and its partner before editing", () => {
+  const { p, c } = setup();
+  const copy = paste(p, fragment(p, [c.id]), 120);
+  const other = paste(p, fragment(p, [c.id]), 240);
+  const partner = locate(p, copy[1])!;
+  partner.t.locked = true;
+  assert.throws(() => linkClips(p, [c.id, copy[0]]), /Unlock/);
+  assert.ok(c.link && partner.c.link);
+  partner.t.locked = false;
+  linkClips(p, [c.id, ...copy]);
+  assert.ok(
+    p.tracks
+      .flatMap((t) => t.clips)
+      .filter((v) => !other.includes(v.id))
+      .every((v) => !v.link),
+  );
+  assert.ok(other.every((id) => locate(p, id)!.c.link));
+});
 test("copy, duplicate, unlink, link and ripple preserve originals and independent IDs", () => {
   const { p, c } = setup();
   const f = fragment(p, [c.id]);

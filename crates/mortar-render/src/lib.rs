@@ -55,7 +55,7 @@ pub mod gpu {
     }
     struct Pool {
         surfaces: [Buffer; 2],
-        cpu: Buffer,
+        cpu: Option<Buffer>,
         groups: Vec<Group>,
         linear: Option<[TextureView; 2]>,
         dimensions: (u32, u32),
@@ -83,8 +83,15 @@ pub mod gpu {
             .request_adapter(&RequestAdapterOptions::default())
             .await
             .ok_or("No GPU adapter")?;
+            // On unified memory, map the finished storage buffer directly.
+            // Discrete devices keep their local buffers and a staging copy.
+            let mut descriptor = DeviceDescriptor::default();
+            if adapter.get_info().device_type == DeviceType::IntegratedGpu {
+                descriptor.required_features =
+                    adapter.features() & Features::MAPPABLE_PRIMARY_BUFFERS;
+            }
             let (device, queue) = adapter
-                .request_device(&DeviceDescriptor::default(), None)
+                .request_device(&descriptor, None)
                 .await
                 .map_err(|e| e.to_string())?;
             let shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -443,11 +450,16 @@ pub mod gpu {
                 .as_ref()
                 .is_none_or(|pool| pool.dimensions != dimensions)
             {
+                let direct = d.features().contains(Features::MAPPABLE_PRIMARY_BUFFERS);
+                let readback = if direct {
+                    BufferUsages::MAP_READ
+                } else {
+                    BufferUsages::COPY_SRC
+                };
                 *cache = Some(Pool {
-                    surfaces: std::array::from_fn(|_| {
-                        make(bytes, storage | BufferUsages::COPY_SRC)
-                    }),
-                    cpu: make(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ),
+                    surfaces: std::array::from_fn(|_| make(bytes, storage | readback)),
+                    cpu: (!direct)
+                        .then(|| make(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ)),
                     groups: vec![],
                     linear: None,
                     dimensions,
@@ -642,8 +654,12 @@ pub mod gpu {
             } else {
                 (last, bytes)
             };
-            let cpu = &pool.cpu;
-            encoder.copy_buffer_to_buffer(&pool.surfaces[source], 0, cpu, 0, size);
+            let cpu = if let Some(staging) = &pool.cpu {
+                encoder.copy_buffer_to_buffer(&pool.surfaces[source], 0, staging, 0, size);
+                staging
+            } else {
+                &pool.surfaces[source]
+            };
             self.queue.submit([encoder.finish()]);
             let (tx, rx) = std::sync::mpsc::channel();
             cpu.slice(..size).map_async(MapMode::Read, move |v| {

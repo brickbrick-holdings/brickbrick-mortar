@@ -156,7 +156,7 @@ export async function check({ page, root, invoke }) {
   if (process.argv.includes("--main10")) {
     const file = join(root, "hevc.mp4");
     await invoke("export_project", {
-      project: cut,
+      project: { ...cut, colorSpace: "pq" },
       path: file,
       height: 1080,
       captions: true,
@@ -171,14 +171,17 @@ export async function check({ page, root, invoke }) {
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=codec_name,profile,pix_fmt,nb_frames",
+        "stream=codec_name,profile,pix_fmt,color_space,color_transfer,color_primaries,nb_frames",
         "-of",
         "csv=p=0",
         file,
       ],
       { encoding: "utf8", windowsHide: true },
     ).trim();
-    assert.match(format, /hevc,Main 10,yuv420p10le,\d+/);
+    assert.match(
+      format,
+      /hevc,Main 10,yuv420p10le,bt2020nc,smpte2084,bt2020,\d+/,
+    );
     ff("-i", file, "-f", "null", "-");
     console.log("PASS Main 10 export", format);
   }

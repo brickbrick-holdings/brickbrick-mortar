@@ -13,6 +13,8 @@ import {
   duckEnvelope,
   analyze,
   applyAutomation,
+  drumRequest,
+  drumMarkers,
 } from "../apps/web/src/studio/rhythm";
 test("shake and pulse generate editable keys and splits preserve interpolation", () => {
   const p = blank(),
@@ -104,4 +106,37 @@ test("shake tool detects real source range and maps reversed audio to the video"
     a.beats,
   );
   assert.ok(v.motion!.some((k) => k.frame === 14 && k.rotation !== 0));
+});
+
+test("color classified drum markers at timeline frames without duplicating them", async () => {
+  const p = blank(),
+    music = clip("song", 30, 120);
+  music.assetId = "track";
+  music.speed = 2;
+  p.tracks[2].clips = [music];
+  const colors = drumRequest("mark snares pink/purple, kicks red")!;
+  assert.equal(drumRequest("shake on kicks"), undefined);
+  assert.equal(drumRequest("label hats purple")?.hat, "#a855f7");
+  const result = await analyze(
+    p,
+    { op: "detect_beats" },
+    music.id,
+    async (cmd) => {
+      assert.equal(cmd, "classify_beats");
+      return [
+        { frame: 10, strength: 1, kind: "kick" },
+        { frame: 20, strength: 1, kind: "snare" },
+        { frame: 30, strength: 1, kind: "hat" },
+      ] as never;
+    },
+  );
+  assert.equal(drumMarkers(p, result, colors), 2);
+  drumMarkers(p, result, colors);
+  assert.deepEqual(
+    p.markers.map((m) => [m.frame, m.label, m.color]),
+    [
+      [35, "Kick", "#ef4444"],
+      [40, "Snare", "#ec4899"],
+    ],
+  );
 });

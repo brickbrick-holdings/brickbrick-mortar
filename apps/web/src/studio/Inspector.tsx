@@ -2,7 +2,7 @@ import { Isolation } from "./Isolation";
 import { CreativeControls } from "./CreativeControls";
 import { MatchReference } from "./MatchReference";
 import { MatteControls } from "./MatteControls";
-import { openNest, paths } from "./session";
+import { openNest, paths, selectedIds } from "./session";
 import type { Asset } from "./model";
 import { ScrubInput, AnimatedInput } from "./ScrubInput";
 import { FontPicker } from "./FontPicker";
@@ -683,7 +683,7 @@ export function Inspector() {
             </>
           )}
           {c.link && (
-            <button onClick={() => edit((p) => linkClips(p, [id]))}>
+            <button onClick={() => edit((p) => linkClips(p, selectedIds()))}>
               Unlink audio and video
             </button>
           )}

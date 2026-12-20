@@ -155,6 +155,73 @@ export async function check({ root, invoke, page, pid }) {
   await media.click();
   await wait(950);
   const original = await state();
+  if (process.argv.includes("--feedback")) {
+    const audio = original.tracks.find(
+      (t) => t.kind === "audio" && t.clips.length,
+    ).clips[0];
+    const item = (id) => page.locator('[data-clip-id="' + id + '"]');
+    await item(audio.id).click({ position: { x: 25, y: 10 } });
+    await page
+      .getByLabel("Assistant message")
+      .fill("mark snares pink/purple, kicks red");
+    await btn("Send message").click();
+    await btn("Review changes").click({ timeout: 12000 });
+    await btn("Keep selected").click();
+    await expect
+      .poll(
+        async () =>
+          (await state()).markers.filter(
+            (m) => m.label === "Kick" && m.color === "#ef4444",
+          ).length,
+      )
+      .toBeGreaterThan(0);
+    await expect
+      .poll(
+        async () =>
+          (await state()).markers.filter(
+            (m) => m.label === "Snare" && m.color === "#ec4899",
+          ).length,
+      )
+      .toBeGreaterThan(0);
+    console.log(
+      "PASS classified red kick and pink snare markers via assistant review",
+    );
+    await media.click();
+    await expect
+      .poll(
+        async () =>
+          (await state()).tracks.flatMap((t) => t.clips).filter((c) => c.link)
+            .length,
+      )
+      .toBe(4);
+    const clips = (await state()).tracks
+      .filter((t) => t.kind === "visual")
+      .flatMap((t) => t.clips);
+    const position = { x: 25, y: 10 };
+    await item(clips[0].id).click({ position });
+    await item(clips[1].id).click({ position, modifiers: ["Control"] });
+    await item(clips[1].id).click({ button: "right", position });
+    await page
+      .getByRole("menuitem", { name: /Unlink audio and video/ })
+      .click();
+    await expect
+      .poll(
+        async () =>
+          (await state()).tracks.flatMap((t) => t.clips).filter((c) => c.link)
+            .length,
+      )
+      .toBe(0);
+    await page.keyboard.press("Control+z");
+    await expect
+      .poll(
+        async () =>
+          (await state()).tracks.flatMap((t) => t.clips).filter((c) => c.link)
+            .length,
+      )
+      .toBe(4);
+    console.log("PASS two pairs unlinked and restored with one undo");
+    return;
+  }
   for (const [recipe, prompt, kind] of [
     ["sync", "cut on kicks", "kick"],
     ["flash", "flash on snares", "snare"],
