@@ -1,3 +1,5 @@
+#[path="rack.rs"]
+pub mod rack;
 use ebur128::{EbuR128, Mode};
 use std::path::Path;
 pub fn master(

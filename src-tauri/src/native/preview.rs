@@ -1,4 +1,5 @@
 use super::*;
+pub mod idle;
 use std::{collections::VecDeque, sync::Mutex};
 use tauri::{ipc::Response, Manager};
 
@@ -10,6 +11,7 @@ struct View {
 }
 #[derive(Default)]
 struct Timeline {
+    idle: idle::Index,
     revision: String,
     view: Option<View>,
     edits: Option<Arc<Project>>,
@@ -65,6 +67,7 @@ pub async fn sync_preview_project(app: AppHandle, revision: String, project: Pro
     if revision.is_empty() || revision.len() > 96 {
         return Err("Invalid revision".into());
     }
+    idle::cancel_idle();
     project.validate()?;
     let warm = app.clone();
     let initial = Arc::new(project.clone());
@@ -154,6 +157,7 @@ async fn render(
     {
         return Err("Invalid preview request".into());
     }
+    idle::cancel_idle();
     let lane = raw as usize;
     let (project, ticket, hit, changed) = {
         let mut active = lock();
@@ -162,6 +166,7 @@ async fn render(
         }
         let changed = active.view != Some(view);
         if changed {
+            active.idle = Default::default();
             active.ring.clear();
             active.view = Some(view);
         }
@@ -280,17 +285,22 @@ async fn render(
                     continue;
                 }
             }
-            let result = scene
-                .render(
-                    &st,
-                    &project,
-                    f,
-                    view.w,
-                    view.h,
-                    true,
-                    if view.nv { Output::Nv12 } else { Output::Rgba },
-                )
-                .map(Arc::new);
+            let result =
+                if let Some(data) = (!raw).then(|| idle::lookup(&revision, f, view)).flatten() {
+                    Ok(data)
+                } else {
+                    scene
+                        .render(
+                            &st,
+                            &project,
+                            f,
+                            view.w,
+                            view.h,
+                            true,
+                            if view.nv { Output::Nv12 } else { Output::Rgba },
+                        )
+                        .map(Arc::new)
+                };
             if let Ok(pixels) = &result {
                 let mut a = lock();
                 if a.revision != revision || a.view != Some(view) {

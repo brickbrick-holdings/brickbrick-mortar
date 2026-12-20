@@ -16,13 +16,17 @@ export function Graph({
   frame,
   write,
   speed = false,
+  gain = false,
 }: {
   c: Clip;
   frame: number;
   write: Write;
   speed?: boolean;
+  gain?: boolean;
 }) {
-  const [axis, A] = useState<Axis>(speed ? "speed" : "scale"),
+  const [axis, A] = useState<Axis | "gain">(
+      gain ? "gain" : speed ? "speed" : "scale",
+    ),
     [velocity, V] = useState(false);
   const drag = useRef<{
     i: number;
@@ -31,11 +35,13 @@ export function Graph({
     hi: number;
   } | null>(null);
   const base =
-    axis === "speed"
-      ? 1
-      : axis === "opacity"
-        ? c.opacity
-        : transformAt(c, frame)[axis];
+    axis === "gain"
+      ? 0
+      : axis === "speed"
+        ? 1
+        : axis === "opacity"
+          ? c.opacity
+          : transformAt(c, frame)[axis];
   const keys = c.curves?.[axis] || [],
     end = Math.max(1, c.duration - 1);
   const [value, dv] = at(keys, frame, base);
@@ -68,9 +74,11 @@ export function Graph({
   const mode = keys[i]?.mode || "Auto Bezier";
   return (
     <details className="graph8">
-      <summary>Value &amp; velocity graph</summary>
+      <summary>
+        {gain ? "Gain automation (dB)" : "Value & velocity graph"}
+      </summary>
       <div>
-        {!speed && (
+        {!speed && !gain && (
           <select
             aria-label="Animated property"
             value={axis}
@@ -83,12 +91,14 @@ export function Graph({
             ))}
           </select>
         )}
-        <span className="graph-mode"><button aria-pressed={!velocity} onClick={() => V(false)}>
-          Value
-        </button>
-        <button aria-pressed={velocity} onClick={() => V(true)}>
-          Velocity
-        </button></span>
+        <span className="graph-mode">
+          <button aria-pressed={!velocity} onClick={() => V(false)}>
+            Value
+          </button>
+          <button aria-pressed={velocity} onClick={() => V(true)}>
+            Velocity
+          </button>
+        </span>
       </div>
       <svg
         viewBox="0 0 280 116"
@@ -114,15 +124,17 @@ export function Graph({
               Math.max(first, Math.round(((mx - 10) * end) / 260)),
             );
             const [min, max] =
-              axis === "scale"
-                ? [0.05, 8]
-                : axis === "speed"
-                  ? [0.05, 16]
-                  : axis === "opacity"
-                    ? [0, 1]
-                    : axis === "rotation"
-                      ? [-360, 360]
-                      : [-8, 9];
+              axis === "gain"
+                ? [-60, 12]
+                : axis === "scale"
+                  ? [0.05, 8]
+                  : axis === "speed"
+                    ? [0.05, 16]
+                    : axis === "opacity"
+                      ? [0, 1]
+                      : axis === "rotation"
+                        ? [-360, 360]
+                        : [-8, 9];
             const v = Math.max(
               min,
               Math.min(max, lo + ((106 - my) * (hi - lo)) / 96),
@@ -262,7 +274,11 @@ export function Graph({
             if (Number.isFinite(val) && val !== +value.toFixed(4))
               set({
                 value:
-                  axis === "speed" ? Math.max(0.05, Math.min(16, val)) : val,
+                  axis === "gain"
+                    ? Math.max(-60, Math.min(12, val))
+                    : axis === "speed"
+                      ? Math.max(0.05, Math.min(16, val))
+                      : val,
               });
           }}
         />

@@ -19,3 +19,4 @@ crates/target/
 benchmark-*/
 
 apps/web/public/voice.wasm
+apps/web/public/rack.wasm

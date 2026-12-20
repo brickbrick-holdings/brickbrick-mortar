@@ -2,7 +2,8 @@
 set -euo pipefail
 trap 'echo "Linux packaging failed on line $LINENO" >&2' ERR
 app=org.brickbrick.mortar
-appstreamcli validate --no-net "scripts/$app.metainfo.xml"
+cmp "scripts/$app.metainfo.xml" "packaging/flathub/$app.metainfo.xml"
+appstreamcli validate --no-net "packaging/flathub/$app.metainfo.xml"
 version=$(node -p "require('./package.json').version")
 base="src-tauri/target/$TARGET/release"
 stem="out/Mortar-$version-$FLAVOR"

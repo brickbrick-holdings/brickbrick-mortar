@@ -292,7 +292,9 @@ pub mod gpu {
             if w == 0
                 || h == 0
                 || w.max(h) > 8192
-                || a.len() != w as usize * h as usize * 4
+                || ![4, 8]
+                    .iter()
+                    .any(|n| a.len() == w as usize * h as usize * n)
                 || a.len() != b.len()
                 || !(0.0..=1.).contains(&t)
                 || a.len() > self.device.limits().max_storage_buffer_binding_size as usize
@@ -324,6 +326,7 @@ pub mod gpu {
                     h,
                     (t * 65536.).round() as u32,
                     flow as u32,
+                    (a.len() == w as usize * h as usize * 8) as u32,
                 ])),
             ];
             let cpu = new(BufferUsages::COPY_DST | BufferUsages::MAP_READ);
@@ -356,6 +359,29 @@ pub mod gpu {
             let out = cpu.slice(..).get_mapped_range().to_vec();
             cpu.unmap();
             Ok(out)
+        }
+        /// Retain scene-linear half floats when a nested sequence, motion pass
+        /// or adjustment needs to become another layer's input.
+        pub fn layers_linear(
+            &self,
+            bg: Option<&[u8]>,
+            inputs: &[(&SurfaceHandle, &[f32])],
+        ) -> Result<Vec<u8>, String> {
+            self.read_frame(bg, inputs, 5, <[u8]>::to_vec)
+        }
+        pub fn linear_source(
+            &self,
+            src: &[u8],
+            w: u32,
+            h: u32,
+            format: f32,
+        ) -> Result<Vec<u8>, String> {
+            let handle = self.upload_surface(src)?;
+            let p = [
+                w as f32, h as f32, w as f32, h as f32, 0.5, 0.5, 1., 0., 1., 0., 0., 0., 0., 0.,
+                format, 0.,
+            ];
+            self.layers_linear(None, &[(&handle, &p)])
         }
         pub fn layers_p010(
             &self,
@@ -393,7 +419,11 @@ pub mod gpu {
                     return Err("Unsupported layer".into());
                 }
                 let (w, h) = (p[2] as usize, p[3] as usize);
-                let consistent = if p[14] >= 3. {
+                let consistent = if p[14] == 7. {
+                    src.len == 48
+                } else if p[14] == 6. {
+                    src.len == w * h * 8
+                } else if p[14] >= 3. {
                     matches!(p[14], 3. | 4. | 5.) && (w | h) & 1 == 0 && src.len == w * h * 3
                 } else {
                     src.len == w * h * 4
@@ -404,14 +434,23 @@ pub mod gpu {
                 }
             }
             let nv12 = packing == 1;
-            if packing >= 2 && (first[0] as u32 % 2 != 0 || first[1] as u32 % 2 != 0) {
+            if matches!(packing, 2..=4) && (first[0] as u32 % 2 != 0 || first[1] as u32 % 2 != 0) {
                 return Err("P010 requires even dimensions".into());
             }
             if nv12 && (first[0] as u32 % 4 != 0 || first[1] as u32 % 2 != 0) {
                 return Err("NV12 packing requires 4 by 2 pixel blocks".into());
             }
             let bytes = first[0] as u64 * first[1] as u64 * 4;
-            if bytes > 65535 * 1024 || bg.is_some_and(|b| b.len() as u64 != bytes) {
+            let wide = bg.is_some_and(|b| b.len() as u64 == bytes * 2);
+            let capacity = if wide || packing == 5 {
+                bytes * 2
+            } else {
+                bytes
+            };
+            if bytes > 65535 * 1024
+                || capacity > self.device.limits().max_storage_buffer_binding_size as u64
+                || (!wide && bg.is_some_and(|b| b.len() as u64 != bytes))
+            {
                 return Err("Unsupported output dimensions".into());
             }
             let d = &self.device;
@@ -450,10 +489,9 @@ pub mod gpu {
             {
                 return Err("Exceeds GPU surface limit".into());
             }
-            if cache
-                .as_ref()
-                .is_none_or(|pool| pool.dimensions != dimensions)
-            {
+            if cache.as_ref().is_none_or(|pool| {
+                pool.dimensions != dimensions || pool.surfaces[0].size() != capacity
+            }) {
                 let direct = d.features().contains(Features::MAPPABLE_PRIMARY_BUFFERS);
                 let readback = if direct {
                     BufferUsages::MAP_READ
@@ -461,9 +499,9 @@ pub mod gpu {
                     BufferUsages::COPY_SRC
                 };
                 *cache = Some(Pool {
-                    surfaces: std::array::from_fn(|_| make(bytes, storage | readback)),
+                    surfaces: std::array::from_fn(|_| make(capacity, storage | readback)),
                     cpu: (!direct)
-                        .then(|| make(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ)),
+                        .then(|| make(capacity, BufferUsages::COPY_DST | BufferUsages::MAP_READ)),
                     groups: vec![],
                     linear: None,
                     dimensions,
@@ -484,8 +522,14 @@ pub mod gpu {
             for (i, batch) in inputs.chunks(batch_size).enumerate() {
                 let mut meta = vec![0f32; 16];
                 meta[0] = batch.len() as f32;
-                meta[1] = if i > 0 { 2. } else { bg.is_none() as u8 as f32 };
-                meta[2] = (batches == 1) as u8 as f32;
+                meta[1] = if i > 0 {
+                    2.
+                } else if wide {
+                    3.
+                } else {
+                    bg.is_none() as u8 as f32
+                };
+                meta[2] = (batches == 1 && !wide) as u8 as f32;
                 meta[3] = (i + 1 == batches) as u8 as f32;
                 let needs_blur = batch[0].1[15] > 0.;
                 let mut ids = [0; 4];
@@ -507,7 +551,11 @@ pub mod gpu {
                 }
                 if packing >= 2 {
                     meta[2] = packing as f32;
-                    meta[3] = 0.;
+                    meta[3] = if packing == 5 && i + 1 == batches {
+                        2.
+                    } else {
+                        0.
+                    };
                 }
                 let fast = packing < 2 && meta[2] != 0.;
                 let pipeline = if fast { &self.normal } else { &self.layer };
@@ -608,7 +656,9 @@ pub mod gpu {
                 pass.dispatch_workgroups((bytes as u32 / 4).div_ceil(1024), 1, 1)
             }
             let last = pool.groups.len() % 2;
-            let (source, size) = if packing >= 2 {
+            let (source, size) = if packing == 5 {
+                (last, bytes * 2)
+            } else if packing >= 2 {
                 let bind = d.create_bind_group(&BindGroupDescriptor {
                     label: Some("P010 output"),
                     layout: &self.p010.get_bind_group_layout(0),
@@ -763,7 +813,14 @@ pub mod gpu {
                 let x = crate::flow::interpolate(&a, &b, 32, 16, t, flow).unwrap();
                 let y = gpu.interpolate(&a, &b, 32, 16, t, flow).unwrap();
                 assert!(x.iter().zip(&y).all(|(u, v)| u.abs_diff(*v) <= 1));
-                assert_eq!(x[16 * 4], ((16. - 4. * t) * 7.) as u8)
+                // A tracked point translates exactly. A stationary dissolve mixes
+                // sRGB 112 and 84 in linear light before the final transfer.
+                let expected = if flow {
+                    ((16. - 4. * t) * 7.) as u8
+                } else {
+                    [106, 99, 92][(4. * t) as usize - 1]
+                };
+                assert_eq!(x[16 * 4], expected);
             }
         }
     }
@@ -831,6 +888,47 @@ pub mod gpu {
             println!("P010 {fmt}, {unique} distinct codes, max error {difference}");
             assert!(unique >= 850 && difference <= 1);
         }
+    }
+    #[test]
+    fn half_float_adjustment_flow_blur_halation_grade() {
+        let gpu = pollster::block_on(Compositor::new()).unwrap();
+        let width = 878usize;
+        let source = (64u16..=940)
+            .chain([940])
+            .cycle()
+            .take(width * 2)
+            .chain(std::iter::repeat_n(512, width))
+            .flat_map(|n| (n << 6).to_le_bytes())
+            .collect::<Vec<_>>();
+        let base = gpu.linear_source(&source, width as u32, 2, 3.).unwrap();
+        assert_eq!(base.len(), width * 16);
+        let mid = gpu
+            .interpolate(&base, &base, width as u32, 2, 0.5, true)
+            .unwrap();
+        let input = gpu.upload_surface(&mid).unwrap();
+        let mut p = vec![
+            878., 2., 878., 2., 0.5, 0.5, 1., 0., 0.8, 0., 0., 0., 0., 0., 6., 1., 0., 0., 0., 0.,
+            0.5, 0.5, 1., 1., 0., 0., 1., 1., 1., 0.012, 0.96, 1., 0.,
+        ];
+        p.resize(97, 0.);
+        p.extend([17., 4., 10., 0.10, 2., 0., 0., 0., 0., 0., 0.]);
+        let effect = gpu.layers_linear(Some(&base), &[(&input, &p)]).unwrap();
+        let nested = gpu.upload_surface(&effect).unwrap();
+        p[8] = 1.;
+        p[15] = 0.;
+        let out = gpu.layers_p010(None, &[(&nested, &p[..28])], 4).unwrap();
+        let codes = out
+            .chunks_exact(2)
+            .take(width)
+            .map(|x| u16::from_le_bytes([x[0], x[1]]) >> 6)
+            .collect::<Vec<_>>();
+        let levels = codes
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        println!("Adjusted 10-bit ramp {levels} levels");
+        assert!(levels > 730);
+        assert!(codes.windows(2).all(|p| p[0] <= p[1] + 1));
     }
     #[test]
     fn p010_linear_pq_and_p3() {
@@ -961,6 +1059,30 @@ pub mod gpu {
                 error <= 3,
                 "effect {kind} maximum channel difference {error}"
             );
+        }
+    }
+    #[test]
+    fn vector_parity() {
+        let gpu = pollster::block_on(Compositor::new()).unwrap();
+        let bg = [20, 23, 34, 255].repeat(160 * 90);
+        let p = [
+            160., 90., 160., 90., 0.5, 0.5, 1., 0., 1., 0., 0., 0., 0., 0., 7., 0.,
+        ];
+        for kind in 0..6 {
+            let src: Vec<_> = [kind as f32, 54., 22., 9., 2., 0.6, 1., 0.25, 0., 0., 1., 0.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            let out = gpu.layer(&bg, &src, &p).unwrap();
+            let cpu = crate::reference::layer(&bg, &src, &p).unwrap();
+            let worst = out
+                .iter()
+                .zip(&cpu)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(worst <= 3, "shape {kind} error {worst}");
+            assert_ne!(out, bg);
         }
     }
     #[test]

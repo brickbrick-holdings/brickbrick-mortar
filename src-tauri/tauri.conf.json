@@ -1,6 +1,6 @@
 {
   "productName": "Mortar",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "identifier": "org.brickbrick.mortar",
   "build": {
     "frontendDist": "../apps/web/dist",

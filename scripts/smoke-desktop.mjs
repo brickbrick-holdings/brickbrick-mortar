@@ -113,7 +113,11 @@ try {
   });
   await page.locator(".bar3").waitFor({ timeout: 600000 });
   console.log("Ready (ms)", Date.now() - start);
-  if (native && process.argv.includes("--drafts")) {
+  if (native && process.argv.includes("--studio14")) {
+    await import("../tests/studio14-native.mjs").then((m) =>
+      m.check({ invoke, root, page, story: process.argv.includes("--story") }),
+    );
+  } else if (native && process.argv.includes("--drafts")) {
     await import("../tests/draft-native.mjs").then((m) =>
       m.check({
         root,

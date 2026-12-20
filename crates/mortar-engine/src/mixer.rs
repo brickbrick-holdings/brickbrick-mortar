@@ -1,44 +1,48 @@
 //! Interleaved stereo processing at the editor mix rate of 48 kHz.
 use crate::model::Mix;
+#[path = "../../mortar-codecs/src/rack.rs"]
+pub mod rack;
 #[derive(Default)]
 pub struct Strip {
-    z1: [f32; 2],
-    z2: [f32; 2],
+    kernel: rack::Rack,
+    previous: Option<[f32; rack::N]>,
 }
 impl Strip {
-    pub fn process(&mut self, audio: &mut [f32], settings: &Mix) {
-        if settings.mute {
-            audio.fill(0.);
+    pub fn process(&mut self, audio: &mut [f32], s: &Mix) {
+        self.process_at(audio, s, 0.)
+    }
+    pub fn process_at(&mut self, audio: &mut [f32], s: &Mix, frame: f64) {
+        if s.neutral() {
+            if self.previous.is_some() {
+                *self = Self::default()
+            }
             return;
         }
-        if settings.neutral() {
-            return;
+        let mut p = [0.; rack::N];
+        let db = s.db
+            + s.curves.get("gain").map_or(0., |keys| {
+                crate::curves::at(keys, frame, 0.).0.clamp(-80., 24.) as f32
+            });
+        p[..10].copy_from_slice(&[
+            db,
+            s.pan,
+            s.mute as u8 as f32,
+            s.eq as u8 as f32,
+            s.compressor as u8 as f32,
+            s.dynamics as u8 as f32,
+            s.limiter as u8 as f32,
+            s.room,
+            s.delay,
+            s.bpm,
+        ]);
+        for (i, b) in s.bands.iter().enumerate() {
+            p[10 + i * 3..13 + i * 3].copy_from_slice(b)
         }
-        let gain = 10f32.powf(settings.db / 20.);
-        let balance = [
-            gain * (1. - settings.pan.max(0.)),
-            gain * (1. + settings.pan.min(0.)),
-        ];
-        let omega = std::f32::consts::TAU * 80. / 48000.;
-        let alpha = omega.sin() * std::f32::consts::FRAC_1_SQRT_2;
-        let b = (1. + omega.cos()) / (2. * (1. + alpha));
-        let a1 = -2. * omega.cos() / (1. + alpha);
-        let a2 = (1. - alpha) / (1. + alpha);
-        for (idx, sample) in audio.iter_mut().enumerate() {
-            let n = idx % 2;
-            if settings.eq {
-                let x = b * *sample;
-                let y = x + self.z1[n];
-                self.z1[n] = self.z2[n] - 2. * x - a1 * y;
-                self.z2[n] = x - a2 * y;
-                *sample = y;
-            }
-            // Memoryless 3:1 log-domain transfer above -12.04 dBFS.
-            if settings.compressor && sample.abs() > 0.25 {
-                *sample = sample.signum() * 0.25 * (sample.abs().min(4.) * 4.).cbrt()
-            }
-            *sample *= balance[n]
+        if self.previous != Some(p) {
+            self.kernel.configure(p);
+            self.previous = Some(p)
         }
+        self.kernel.process(audio)
     }
 }
 #[test]

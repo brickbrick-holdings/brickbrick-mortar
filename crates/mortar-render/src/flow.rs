@@ -18,10 +18,17 @@ pub fn interpolate(
     }
     let (w, h) = (w as i32, h as i32);
     let t = (t * 65536.).round() / 65536.;
+    let table = std::array::from_fn::<_, 256, _>(|i| crate::reference::linear(i as f32 / 255.));
     let get = |src: &[u8], x: i32, y: i32, c: usize| {
-        src[((y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) * 4) as usize + c] as i32
+        let v = src[((y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) * 4) as usize + c] as usize;
+        if c == 3 {
+            v as f32 / 255.
+        } else {
+            table[v]
+        }
     };
-    let luma = |src: &[u8], x, y| get(src, x, y, 0) + 2 * get(src, x, y, 1) + get(src, x, y, 2);
+    let luma =
+        |src: &[u8], x, y| (get(src, x, y, 0) + 2. * get(src, x, y, 1) + get(src, x, y, 2)) * 255.;
     let mix = |x: f32, y: f32, t: f32| x + (y - x) * t;
     let sample = |src: &[u8], x: f32, y: f32, c| {
         let (i, j) = (x.floor() as i32, y.floor() as i32);
@@ -41,7 +48,7 @@ pub fn interpolate(
                 let mut sum = dx.abs() + dy.abs();
                 for j in (y..y + 8).step_by(2) {
                     for i in (x..x + 8).step_by(2) {
-                        sum += (luma(a, i, j) - luma(b, i + dx, j + dy)).abs()
+                        sum += (luma(a, i, j) - luma(b, i + dx, j + dy)).abs() as i32
                     }
                 }
                 sum
@@ -72,7 +79,10 @@ pub fn interpolate(
                     for c in 0..4 {
                         let s = sample(a, i as f32 - t * dx, j as f32 - t * dy, c);
                         let e = sample(b, i as f32 + (1. - t) * dx, j as f32 + (1. - t) * dy, c);
-                        out[((j * w + i) * 4) as usize + c] = mix(s, e, t).round() as u8;
+                        let v = mix(s, e, t);
+                        out[((j * w + i) * 4) as usize + c] =
+                            ((if c == 3 { v } else { crate::reference::srgb(v) }) * 255.).round()
+                                as u8;
                     }
                 }
             }

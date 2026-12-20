@@ -175,6 +175,7 @@ impl Bus {
                             * ((local - x.frame as f64) / (y.frame - x.frame).max(1) as f64)
                                 .clamp(0., 1.)
                     };
+                    let db = mortar_engine::curves::value(c, "gain", local, db).clamp(-80., 24.);
                     let fade = fade(c, local);
                     let level = match c.fade_curve.as_deref() {
                         Some("exponential") => fade * fade,
@@ -196,12 +197,12 @@ impl Bus {
             self.channels
                 .entry(track.id.clone())
                 .or_default()
-                .process(&mut mix, &track.mix);
+                .process_at(&mut mix, &track.mix, f as f64);
             for (bus, v) in total.iter_mut().zip(&mix) {
                 *bus += *v
             }
         }
-        self.master.process(&mut total, &p.master);
+        self.master.process_at(&mut total, &p.master, f as f64);
         self.audio.retain(|id, _| {
             p.tracks
                 .iter()

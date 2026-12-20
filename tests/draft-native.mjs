@@ -335,7 +335,11 @@ export async function check({ invoke, root, page, live = false }) {
       });
       await button("Review changes").click();
       await expect(button("Preview draft")).toBeVisible();
+      await expect(page.getByLabel("Draft comparison")).toBeVisible();
       await button("Preview draft").click();
+      await expect(
+        page.getByLabel("Draft comparison").getByText("After"),
+      ).toHaveAttribute("aria-pressed", "true");
       await expect(
         page.getByText("Draft preview", { exact: true }),
       ).toBeVisible();

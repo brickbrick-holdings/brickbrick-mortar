@@ -1,3 +1,4 @@
+import { positionKeys, moveWaypoint } from "./editor14";
 import { useRef, useState } from "react";
 import {
   transformAt,
@@ -331,6 +332,19 @@ export function MonitorOverlay({
           ang = (d.pose.rotation * Math.PI) / 180,
           dx = (rx * Math.cos(ang) + ry * Math.sin(ang)) / d.w,
           dy = (ry * Math.cos(ang) - rx * Math.sin(ang)) / d.h;
+        if (d.kind.startsWith("path:")) {
+          const [, frame, side] = d.kind.split(":");
+          edit((p) =>
+            moveWaypoint(
+              locate(p, id)!.c,
+              +frame,
+              side as "point" | "incoming" | "outgoing",
+              px / w,
+              py / h,
+            ),
+          );
+          return;
+        }
         const line: number[] = [];
         const snap = (v: number, axis: number) => {
           if (!e.altKey)
@@ -482,6 +496,58 @@ export function MonitorOverlay({
           </>
         ) : null}
       </g>
+      {mode === "Transform" && <Trajectory c={c} w={w} h={h} />}
     </svg>
+  );
+}
+function Trajectory({ c, w, h }: { c: Clip; w: number; h: number }) {
+  const frames = positionKeys(c);
+  if (frames.length < 2) return null;
+  const pts = frames.map((f) => transformAt(c, f));
+  const path = frames.slice(1).flatMap((t, i) =>
+    Array.from({ length: 33 }, (_, k) => {
+      const pose = transformAt(c, frames[i] + (k * (t - frames[i])) / 32);
+      return pose.x * w + "," + pose.y * h;
+    }),
+  );
+  const r = w / 105;
+  return (
+    <g className="motion14">
+      <polyline fill="none" points={path.join(" ")} strokeDasharray="4 2" />
+      {pts.map(({ frame, x, y }, i) => (
+        <g key={frame}>
+          {(["incoming", "outgoing"] as const).map((side) => {
+            const delta = side === "incoming" ? -1 : 1,
+              next = pts[i + delta];
+            if (!next) return null;
+            const offset = (k: "x" | "y") =>
+              c.curves?.[k]?.find((v) => v.frame === frame)?.[side]?.[1] ??
+              ((next[k] - (k === "x" ? x : y)) / 3 || delta * 0.03);
+            const a = (x + offset("x")) * w,
+              b = (y + offset("y")) * h;
+            return (
+              <g key={side}>
+                <line x1={x * w} y1={y * h} x2={a} y2={b} />
+                <circle
+                  aria-label={side + " tangent " + frame}
+                  data-handle={"path:" + frame + ":" + side}
+                  cx={a}
+                  cy={b}
+                  r={r * 0.74}
+                />
+              </g>
+            );
+          })}
+          <rect
+            aria-label={"Waypoint " + frame}
+            data-handle={"path:" + frame + ":point"}
+            x={x * w - r}
+            y={y * h - r}
+            width={2 * r}
+            height={2 * r}
+          />
+        </g>
+      ))}
+    </g>
   );
 }

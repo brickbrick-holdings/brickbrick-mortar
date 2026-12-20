@@ -184,3 +184,29 @@ fn portable_draft_rejects_unavailable_decoders_atomically() {
         assert_eq!(json!(s.project.tracks), before);
     }
 }
+
+#[test]
+fn story_from_bin_is_undoable_and_bounded() {
+    let p = draft(
+        json!([{"op":"macro_story_cut","assetIds":["cam","bin"],"targetSeconds":18,"prompt":"High energy ocean montage","musicAssetId":""}]),
+    );
+    assert_eq!(p.end(), 540);
+    assert_eq!(
+        p.markers
+            .iter()
+            .map(|m| m.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Hook", "Build", "Climax", "Outro"]
+    );
+    assert!(p.tracks[0]
+        .clips
+        .windows(2)
+        .all(|w| w[0].start + w[0].duration == w[1].start));
+    assert!(
+        p.sequences.unwrap()[0]["tracks"][0]["clips"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 4
+    );
+}

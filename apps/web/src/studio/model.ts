@@ -118,6 +118,15 @@ export type Clip = {
   scale: number;
   opacity: number;
   fadeBlack?: boolean;
+  shape?: {
+    kind: string;
+    width: number;
+    height: number;
+    stroke: number;
+    outline: string;
+    radius: number;
+    shadow: number;
+  };
   titleStyle?: {
     shadow?: number;
     outline?: string | null;
@@ -157,6 +166,13 @@ export type Clip = {
   compound?: { tracks: Track[]; transitions: Join[]; markers?: Marker[] };
 };
 export type Strip = {
+  curves?: { gain?: CurveKey[] };
+  bands?: number[][];
+  dynamics?: boolean;
+  limiter?: boolean;
+  room?: number;
+  delay?: number;
+  bpm?: number;
   isolation?: number;
   db: number;
   pan: number;
@@ -524,6 +540,8 @@ export function remapMotion(c: Clip, f: (n: number) => number, beatFrame = f) {
   c.beats = [...new Set((c.beats || []).map(beatFrame))].sort((a, b) => a - b);
 }
 export function dbAt(c: Clip, frame: number) {
+  if (c.curves?.gain?.length)
+    return Math.max(-80, Math.min(24, curveAt(c.curves.gain, frame)[0]));
   if (!c.keys.length) return 0;
   const next = c.keys.findIndex((k) => k.frame >= frame);
   if (next < 0) return c.keys.at(-1)!.db;

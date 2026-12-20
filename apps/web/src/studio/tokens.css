@@ -5,7 +5,7 @@
   --well: #151618;
   --line: #393a3d;
   --ink: #eeebe6;
-  --muted: #a7a39f;
+  --muted: #b5b1ad;
   --hover: #35363a;
   --accent: #c8452d;
   --sel: #efefef;
@@ -41,6 +41,9 @@
   --gain-active: #ffc482;
   --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --control-radius: 6px;
+  --control-height: 26px;
+  --section-gap: 8px;
   --text-xs: 10px;
   --text-sm: 11px;
   --text-base: 12px;
@@ -60,7 +63,7 @@
   --well: #e4e2de;
   --line: #d0ccc6;
   --ink: #262421;
-  --muted: #625e59;
+  --muted: #595550;
   --hover: #e3dfda;
   --sel: #282622;
   --rise: 0 1px 2px rgb(0 0 0 / 7%);

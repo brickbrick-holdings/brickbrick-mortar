@@ -8,7 +8,7 @@ import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 const exe = resolve(
-  process.env.MORTAR_QA_EXE || "release/v0.13.0/Mortar-0.13.0-windows-x64.exe",
+  process.env.MORTAR_QA_EXE || "release/v0.14.0/Mortar-0.14.0-windows-x64.exe",
 );
 const ps = (script) =>
   execFileSync(

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file-set>
+      <include path="Mortar-*-windows-x64.exe" min-matches="0" />
+      <include path="Mortar-*-windows-arm64.exe" min-matches="0" />
+      <include path="Mortar-*-windows-*-setup.exe" min-matches="0" />
+      <include path="mortar-cli-windows-*.exe" min-matches="0" />
+      <for-each><authenticode-sign /></for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

@@ -23,7 +23,7 @@ select,
 input,
 textarea {
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: var(--control-radius);
 }
 button {
   cursor: pointer;
@@ -49,6 +49,7 @@ button:disabled {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid var(--sel);
   outline-offset: -2px;

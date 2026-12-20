@@ -1,5 +1,35 @@
 import type { Strip } from "./model";
 export const flat: Strip = { db: 0, pan: 0, eq: false, compressor: false };
+import { at } from "./animation";
+export const bands = [
+  [80, 0, Math.SQRT1_2],
+  [160, 0, 1],
+  [750, 0, 1],
+  [2800, 0, 1],
+  [8500, 0, 1],
+];
+let module: WebAssembly.Module | undefined;
+export async function prepareRack(ctx: AudioContext) {
+  await ctx.audioWorklet.addModule("./rack-worklet.js");
+  module = await WebAssembly.compile(
+    await (await fetch("./rack.wasm")).arrayBuffer(),
+  );
+}
+export function rackParams(s: Strip, frame: number) {
+  return [
+    s.db + Math.max(-80, Math.min(24, at(s.curves?.gain ?? [], frame)[0])),
+    s.pan,
+    +!!s.mute,
+    +!!s.eq,
+    +!!s.compressor,
+    +!!s.dynamics,
+    +!!s.limiter,
+    s.room ?? 0,
+    s.delay ?? 0,
+    s.bpm ?? 120,
+    ...(s.bands ?? bands).flat(),
+  ];
+}
 const curve = Float32Array.from({ length: 16385 }, (_, n) => {
   const x = (n - 8192) / 2048;
   return Math.abs(x) <= 0.25
@@ -44,7 +74,26 @@ function channel(ctx: AudioContext, destination: AudioNode) {
   merge.connect(destination);
   let key = "",
     path = "";
-  const apply = (s = flat) => {
+  let rack: AudioWorkletNode | undefined;
+  const apply = (s = flat, frame = 0) => {
+    const params = rackParams(s, frame);
+    if (module) {
+      const k = params.join(":");
+      if (k === key) return;
+      if (!rack) {
+        rack = new AudioWorkletNode(ctx, "mortar-rack", {
+          channelCount: 2,
+          channelCountMode: "explicit",
+          outputChannelCount: [2],
+          processorOptions: { module, params },
+        });
+        input.disconnect();
+        input.connect(rack).connect(split);
+        volume.forEach((v) => (v.gain.value = 1));
+      } else rack.port.postMessage(params);
+      key = k;
+      return;
+    }
     const next = [s.mute, s.db, s.pan, s.eq, s.compressor].join(":");
     if (key === next) return;
     const wiring = String(s.eq) + String(s.compressor);
@@ -71,6 +120,8 @@ function channel(ctx: AudioContext, destination: AudioNode) {
     apply,
     disconnect: () => {
       input.disconnect();
+      rack?.port.postMessage("close");
+      rack?.disconnect();
       merge.disconnect();
     },
   };
@@ -82,19 +133,20 @@ export function route(
   id: string,
   mix?: Strip,
   master?: Strip,
+  frame = 0,
 ) {
   let bus = channels.get("");
   if (!bus) {
     bus = channel(ctx, destination);
     channels.set("", bus);
   }
-  bus.apply(master);
+  bus.apply(master, frame);
   let track = channels.get(id);
   if (!track) {
     track = channel(ctx, bus.input);
     channels.set(id, track);
   }
-  track.apply(mix);
+  track.apply(mix, frame);
   return track.input;
 }
 export function prune(active: string[]) {

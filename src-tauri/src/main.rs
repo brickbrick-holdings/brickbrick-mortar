@@ -83,6 +83,11 @@ async fn director(
     check_frames: Option<bool>,
 ) -> R<Value> {
     project.validate()?;
+    if recipe == "macro.story_cut" {
+        if let Some(a) = project.assets.iter().find(|a| a.kind == "audio") {
+            rhythm::marks(&st, &a.id, 0., a.duration_sec.min(300.), project.fps).await?;
+        }
+    }
     if !recipe.starts_with("macro.") || recipe == "macro.beat_montage" {
         measure(&st, &mut project, &ids).await?;
     }
@@ -1089,6 +1094,8 @@ fn main() {
             native::preview::preview_frame,
             native::preview::preview_frame_nv12,
             native::preview::sync_preview_project,
+            native::preview::idle::idle_preview,
+            native::preview::idle::cancel_idle,
             native::preview::preview_metrics,
             native::graphics_driver,
             native::index_shots,

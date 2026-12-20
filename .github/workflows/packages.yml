@@ -8,6 +8,7 @@ on:
         type: string
 permissions:
   contents: read
+  actions: read
 jobs:
   desktop:
     strategy:
@@ -104,12 +105,19 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: bash scripts/package-mac.sh
+        run: |
+          ruby -c packaging/homebrew/mortar.rb
+          bash scripts/package-mac.sh
       - name: Verify PE resources and select Windows signer
         if: steps.filter.outputs.build && runner.os == 'Windows'
         id: win
         shell: pwsh
         env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -127,7 +135,11 @@ jobs:
           }
           $azure=@($env:AZURE_TENANT_ID,$env:AZURE_CLIENT_ID,$env:AZURE_CLIENT_SECRET,$env:AZURE_SIGNING_ENDPOINT,$env:AZURE_SIGNING_ACCOUNT,$env:AZURE_SIGNING_PROFILE).Where({$_}).Count
           $pfx=@($env:WINDOWS_CERT_PFX_B64,$env:WINDOWS_CERT_PASSWORD).Where({$_}).Count
+          $sp=@($env:SIGNPATH_API_TOKEN,$env:SIGNPATH_ORGANIZATION_ID,$env:SIGNPATH_PROJECT_SLUG,$env:SIGNPATH_SIGNING_POLICY_SLUG,$env:SIGNPATH_ARTIFACT_CONFIGURATION_SLUG).Where({$_}).Count
           if ($azure -eq 6) { 'provider=azure' >> $env:GITHUB_OUTPUT }
+          elseif ($azure) { throw 'Incomplete Azure signing configuration' }
+          elseif ($sp -eq 5) { 'provider=signpath' >> $env:GITHUB_OUTPUT }
+          elseif ($sp) { throw 'Incomplete SignPath configuration' }
           elseif ($pfx -eq 2) { 'provider=pfx' >> $env:GITHUB_OUTPUT }
           elseif ($pfx + $azure) { throw 'Incomplete Windows signing configuration' }
           else { Write-Host '::notice::No Windows signing credentials. Publishing unsigned CI artifacts.' }
@@ -153,13 +165,50 @@ jobs:
           WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: ./scripts/sign-windows.ps1 -Folder payload
-      - name: Verify payload signatures
-        if: steps.win.outputs.provider == 'pfx' || steps.win.outputs.provider == 'azure'
+      - name: Stage SignPath payload
+        if: steps.win.outputs.provider == 'signpath'
         shell: pwsh
         run: |
+          $v=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          New-Item -ItemType Directory request
+          Copy-Item payload/mortar.exe "request/Mortar-$v-$env:FLAVOR.exe"
+          Copy-Item payload/mortar-cli.exe "request/mortar-cli-$env:FLAVOR.exe"
+      - uses: actions/upload-artifact@v4
+        if: steps.win.outputs.provider == 'signpath'
+        id: unsigned-payload
+        with:
+          name: unsigned-payload-${{ matrix.name }}
+          path: request/*.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Request signed payload
+        if: steps.win.outputs.provider == 'signpath'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-payload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1200
+          output-artifact-directory: signed-payload
+      - name: Install signed payload
+        if: steps.win.outputs.provider == 'signpath'
+        shell: pwsh
+        run: |
+          $v=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          Copy-Item "signed-payload/Mortar-$v-$env:FLAVOR.exe" payload/mortar.exe -Force
+          Copy-Item "signed-payload/mortar-cli-$env:FLAVOR.exe" payload/mortar-cli.exe -Force
+      - name: Verify payload signatures
+        if: contains(fromJSON('["azure","signpath","pfx"]'), steps.win.outputs.provider)
+        shell: pwsh
+        run: |
+          $expected=if ('${{ steps.win.outputs.provider }}' -eq 'signpath') {'SignPath Foundation'} else {'BrickBrick LLC'}
           foreach($exe in Get-ChildItem payload -Filter *.exe) {
             $sig=Get-AuthenticodeSignature $exe.FullName
-            if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notmatch 'BrickBrick LLC'){ throw 'Invalid publisher, trust or timestamp' }
+            if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notmatch ('(?:^|, )O="?' + [regex]::Escape($expected) + '"?(?:,|$)')){ throw 'Invalid publisher, trust or timestamp' }
           }
       - name: Bundle the verified editor
         if: steps.filter.outputs.build && runner.os == 'Windows'
@@ -195,13 +244,41 @@ jobs:
           WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: ./scripts/sign-windows.ps1 -Folder installer
-      - name: Verify installer signatures
-        if: steps.win.outputs.provider == 'pfx' || steps.win.outputs.provider == 'azure'
+      - uses: actions/upload-artifact@v4
+        if: steps.win.outputs.provider == 'signpath'
+        id: unsigned-installer
+        with:
+          name: unsigned-installer-${{ matrix.name }}
+          path: installer/*.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Request signed installer
+        if: steps.win.outputs.provider == 'signpath'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1200
+          output-artifact-directory: signed-installer
+      - name: Install signed installer
+        if: steps.win.outputs.provider == 'signpath'
         shell: pwsh
         run: |
+          $exe=Get-Item installer/*-setup.exe
+          Copy-Item (Join-Path signed-installer $exe.Name) $exe.FullName -Force
+      - name: Verify installer signatures
+        if: contains(fromJSON('["azure","signpath","pfx"]'), steps.win.outputs.provider)
+        shell: pwsh
+        run: |
+          $expected=if ('${{ steps.win.outputs.provider }}' -eq 'signpath') {'SignPath Foundation'} else {'BrickBrick LLC'}
           foreach($exe in Get-ChildItem installer -Filter *.exe) {
             $sig=Get-AuthenticodeSignature $exe.FullName
-            if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notmatch 'BrickBrick LLC'){ throw 'Invalid publisher, trust or timestamp' }
+            if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notmatch ('(?:^|, )O="?' + [regex]::Escape($expected) + '"?(?:,|$)')){ throw 'Invalid publisher, trust or timestamp' }
           }
       - name: Include Windows installer
         if: steps.filter.outputs.build && runner.os == 'Windows'

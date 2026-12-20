@@ -1,3 +1,4 @@
+import { angles, cameraAt, cutAngle } from "./editor14";
 import { MonitorOverlay } from "./MonitorOverlay";
 import { at as curveValue } from "./animation";
 import { TimecodeReadout } from "./Readouts";
@@ -39,7 +40,7 @@ import {
 } from "./session";
 let audio: AudioContext | undefined;
 export async function play(direction = 1) {
-  if (!audio) audio = new AudioContext();
+  if (!audio) audio = new AudioContext({ sampleRate: 48000 });
   void audio.resume();
   await prepareTransport(audio);
   armTransport();
@@ -147,6 +148,7 @@ export function Monitor() {
       window.removeEventListener("blur", blur);
     };
   }, []);
+  const [multiCam, showMulti] = useState(false);
   const [overlay, handles] = useState("");
   const canvas = useRef<HTMLCanvasElement>(null);
   const current = useProject((s) => s.project),
@@ -154,6 +156,9 @@ export function Monitor() {
     previewing = draft.base === current && !!draft.project,
     project = previewing ? draft.project! : current,
     s = useUI();
+  const count = angles(project).length,
+    available = !previewing && count >= 2 && count <= 4,
+    quad = available && multiCam;
   const hit = useRef<
       { id: string; x: number; y: number; w: number; h: number }[]
     >([]),
@@ -415,7 +420,7 @@ export function Monitor() {
                   src.node = audio.createMediaElementSource(el);
                   src.strip = channelStrip(audio, src.node, src.gain);
                 }
-                src.strip!.set(c, t.id, t.mix, p.master);
+                src.strip!.set(c, t.id, t.mix, p.master, f);
                 const level = (n: number) => {
                   const x = sample(p, c, n);
                   if (!x) return 0;
@@ -791,6 +796,15 @@ export function Monitor() {
       />
       <div className="monitor-head">
         <strong>{previewing ? "Draft preview" : "Program"}</strong>
+        {available && (
+          <button
+            aria-label="Multicam View"
+            aria-pressed={quad}
+            onClick={() => showMulti(!quad)}
+          >
+            Multicam
+          </button>
+        )}
         <select
           aria-label="On-screen controls"
           value={overlay}
@@ -899,7 +913,8 @@ export function Monitor() {
             transform: "translate(" + pan.x + "px," + pan.y + "px)",
           }}
         >
-          {!previewing && !!overlay && !s.playing && (
+          {quad && <Multicam project={project} />}
+          {!quad && !previewing && !!overlay && !s.playing && (
             <MonitorOverlay
               mode={overlay}
               project={project}
@@ -1047,5 +1062,88 @@ export function Monitor() {
         </select>
       </div>
     </section>
+  );
+}
+
+function Multicam({ project }: { project: Project }) {
+  const grid = useRef<HTMLDivElement>(null);
+  const choose = (i: number) =>
+    edit((p) => cutAngle(p, Math.round(usePlayhead.getState().frame), i));
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.repeat ||
+        !/^([1-4])$/.test(e.key) ||
+        (e.target as HTMLElement)?.closest?.(
+          "input,textarea,select,[contenteditable=true]",
+        ) ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      choose(+e.key - 1);
+    };
+    let raf = 0;
+    function refresh() {
+      const state = useUI.getState(),
+        frame = usePlayhead.getState().frame;
+      const list = cameraAt(project, frame),
+        active = list.reduce((last, c, i) => (c && !c.disabled ? i : last), -1);
+      grid.current?.querySelectorAll("video").forEach((v, i) => {
+        const c = list[i],
+          el = v.parentElement as HTMLButtonElement;
+        el.disabled = !c;
+        el.setAttribute("aria-pressed", String(i === active));
+        v.hidden = !c;
+        if (!c) return v.pause();
+        const paths = state.paths[c.assetId!],
+          url = paths?.proxy || paths?.original;
+        if (!url) return;
+        if (v.dataset.url !== url) {
+          v.src = url;
+          v.dataset.url = url;
+        }
+        const local = frame - c.start,
+          at =
+            c.sourceIn +
+            ((c.reverse ? c.duration - 1 - local : local) * c.speed) /
+              project.fps;
+        const run = state.playing && !c.reverse && state.shuttle > 0;
+        if (
+          !v.seeking &&
+          Math.abs(v.currentTime - at) > (run ? 0.09 : 0.5 / project.fps)
+        )
+          v.currentTime = Math.max(0, at);
+        if (run) {
+          v.playbackRate = Math.max(0.1, Math.min(8, c.speed * state.shuttle));
+          if (v.paused) void v.play().catch(() => {});
+        } else v.pause();
+      });
+      raf = requestAnimationFrame(refresh);
+    }
+    refresh();
+    window.addEventListener("keydown", key, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, [project]);
+  return (
+    <div ref={grid} className="angles14">
+      {angles(project).map((t, i) => (
+        <button
+          key={t.id}
+          aria-label={"Angle " + (i + 1)}
+          onClick={() => choose(i)}
+        >
+          <video muted playsInline preload="auto" />
+          <b>{i + 1}</b>
+        </button>
+      ))}
+    </div>
   );
 }

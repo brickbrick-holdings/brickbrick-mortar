@@ -283,7 +283,11 @@ impl Scene {
                 "{}:{}:{}",
                 c.id,
                 if interpolate {
-                    "rgb"
+                    if high {
+                        "flow10"
+                    } else {
+                        "flow"
+                    }
                 } else if high {
                     "p010"
                 } else {

@@ -135,6 +135,22 @@ export function Keys({ close }: { close: () => void }) {
         <details className="presence12">
           <summary>General</summary>
           <label>
+            Idle preview cache
+            <select
+              defaultValue={localStorage.getItem("mortar-render-mib") ?? "2048"}
+              onChange={(e) => {
+                localStorage.setItem("mortar-render-mib", e.target.value);
+                window.dispatchEvent(new Event("mortar-cache-size"));
+              }}
+            >
+              {[0, 256, 512, 1024, 2048, 4096, 8192, 16384].map((n) => (
+                <option value={n} key={n}>
+                  {!n ? "Off" : n < 1024 ? n + " MiB" : n / 1024 + " GiB"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
             <input
               type="checkbox"
               checked={s.discord}
@@ -458,6 +474,11 @@ type Op =
   | { op: "director"; label: string; project: Project };
 const recipes = [
   [
+    "macro.story_cut",
+    "Story cut",
+    "Assemble a 30s arc from your bin with dialogue and music.",
+  ],
+  [
     "macro.pacing",
     "Tighten pacing",
     "Shape the first 30 seconds with editable speed keys.",
@@ -526,6 +547,12 @@ const recipes = [
   ],
 ] as const;
 function recipeFor(text: string) {
+  if (
+    /story[ -]cut|rough[ -]cut|story assembly|(?:product|energy|build.*|create.*) montage/i.test(
+      text,
+    )
+  )
+    return "macro.story_cut";
   if (/\b[jl][ -]cut\b/i.test(text)) return "macro.jl_cut";
   if (/b.?roll.*(transcript|say|spoken|dialogue|")/i.test(text))
     return "macro.broll_on_transcript";
@@ -869,7 +896,7 @@ export function Assistant({ settings }: { settings: () => void }) {
             time(last, d.fps);
         });
         ops = [{ op: "director", project: draft, label: summary }];
-      } else if (skill && !vision) {
+      } else if (skill && !vision && recipe !== "macro.story_cut") {
         if (!found) throw Error("Select a timeline clip first");
         const c = found.c;
         let draft: Project;
@@ -948,6 +975,7 @@ export function Assistant({ settings }: { settings: () => void }) {
         ops = [{ op: "director", project: draft, label: summary }];
       } else if (recipe && !vision) {
         if (
+          recipe === "macro.story_cut" ||
           recipe === "macro.beat_montage" ||
           recipe === "match" ||
           recipe === "assemble" ||
@@ -960,7 +988,9 @@ export function Assistant({ settings }: { settings: () => void }) {
               .flatMap((t) => t.clips.map((c) => c.assetId)),
           );
           for (const a of base.assets.filter(
-            (a) => ids.has(a.id) && a.kind === "video",
+            (a) =>
+              (recipe === "macro.story_cut" || ids.has(a.id)) &&
+              a.kind === "video",
           )) {
             const existing = base.shotIndex?.[a.id];
             if (
@@ -1138,7 +1168,16 @@ export function Assistant({ settings }: { settings: () => void }) {
       if (useProject.getState().project !== base)
         throw Error("The timeline changed. Send the request again.");
       if (parent && ops.length) dismissDraft();
-      produce(base, (d) => apply(d, ops, id));
+      const candidate = produce(base, (d) => apply(d, ops, id));
+      if (ops.length)
+        useDraft.setState({
+          base,
+          candidate:
+            ops.length === 1 && ops[0].op === "director"
+              ? ops[0].project
+              : candidate,
+          project: undefined,
+        });
       L((v) => [
         ...v.slice(-29),
         {
@@ -1406,11 +1445,13 @@ export function Assistant({ settings }: { settings: () => void }) {
                           aria-pressed={draft.project === o.project}
                           onClick={() => {
                             ui({ playing: false });
-                            if (draft.project === o.project) dismissDraft();
+                            if (draft.project === o.project)
+                              useDraft.setState({ project: undefined });
                             else
                               useDraft.setState({
                                 base: p,
                                 project: o.project,
+                                candidate: o.project,
                               });
                           }}
                         >
@@ -1427,7 +1468,21 @@ export function Assistant({ settings }: { settings: () => void }) {
                         type="checkbox"
                         checked={entry.included[j]}
                         onChange={() => {
-                          dismissDraft();
+                          const selected = entry.ops.filter((_, k) =>
+                            k === j ? !entry.included[k] : entry.included[k],
+                          );
+                          try {
+                            const candidate = produce(entry.base, (d) =>
+                              apply(d, selected, entry.scope),
+                            );
+                            useDraft.setState({
+                              base: entry.base,
+                              candidate,
+                              project: draft.project ? candidate : undefined,
+                            });
+                          } catch {
+                            dismissDraft();
+                          }
                           L((v) =>
                             v.map((e, n) =>
                               n === i

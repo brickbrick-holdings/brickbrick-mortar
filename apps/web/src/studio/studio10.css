@@ -8,7 +8,7 @@
 }
 .screen .monitor-head :is(button, select, input) {
   font-size: 11px;
-  min-height: 24px;
+  min-height: var(--control-height);
   padding: 2px 4px;
   width: auto;
   flex: none;
@@ -380,3 +380,20 @@ button[data-recording="true"]::after {
   gap: 4px;
   align-items: center;
 }
+
+.motion14 [data-handle] {cursor:grab}
+.motion14 rect[data-handle] {fill:#8fd9ff}
+.angles14 {position:absolute;inset:0;display:grid;grid-template:repeat(2,minmax(0,1fr))/repeat(2,minmax(0,1fr));gap:2px;background:#101112;z-index:7}
+.studio3 .angles14 button {position:relative;min-width:0;min-height:0;background:black;padding:0;overflow:hidden;border-radius:0;border:2px solid transparent}
+.studio3 .angles14 button[aria-pressed=true] {border-color:#f89672}
+.angles14 video {width:100%;height:100%;object-fit:contain}
+.angles14 b {position:absolute;top:6px;left:6px;padding:3px 7px;background:#111e;color:white;font-variant-numeric:tabular-nums}
+.diff14 {position:absolute;top:3px;bottom:3px;pointer-events:none;z-index:6;border:2px dashed #ffc666;border-radius:4px;box-sizing:border-box;box-shadow:inset 0 0 0 1px #171719}
+.diff14[data-diff=added]{border:2px solid #71dcb2;background:#56b68838}
+.diff14[data-diff=removed]{border-color:#fc8f7a;background:#de5e4b29}
+
+.nle-row[data-proposal] {pointer-events:none}
+.nle-row[data-proposal] .track-head{color:var(--muted)}
+.studio3 .nle-toolbar:has(.seg14){overflow-x:auto;scrollbar-width:thin}
+.studio3 .nle-toolbar .seg14{flex:none}
+.studio3 .screen .monitor-head strong {white-space:nowrap}

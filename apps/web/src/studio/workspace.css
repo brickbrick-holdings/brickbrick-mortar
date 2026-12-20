@@ -5,15 +5,10 @@
   font: var(--text-base) var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
-.studio3 :is(button, select, input, textarea) {
-  border-radius: 6px;
-}
 .studio3 button:not(.primary):active {
   background: var(--well);
 }
 .studio3 input[type="range"] {
-  accent-color: var(--ink);
-  padding: 0;
   cursor: pointer;
 }
 .studio3
@@ -219,7 +214,7 @@
   padding: 5px 8px;
   min-width: 120px;
   display: flex;
-  min-height: 155px;
+  min-height: 182px;
   flex-direction: column;
   border-right: 1px solid var(--line);
   gap: 3px;
@@ -592,3 +587,15 @@
   color: var(--accent);
   background: var(--surface);
 }
+
+.studio3 dialog.rack14 {width:min(460px,94vw);max-height:88vh;overflow:auto;color:var(--ink);text-align:left}
+.rack14>svg {display:block;width:100%;height:auto;touch-action:none;background:var(--well);border-radius:6px;margin:10px 0}
+.rack14>svg path {stroke:var(--line)}
+.rack14>svg text {fill:var(--muted);font:10px Inter,sans-serif}
+.rack14>svg circle {cursor:grab}
+.rack14>label {display:grid;grid-template-columns:110px minmax(80px,1fr) 56px;gap:8px;align-items:center;min-height:30px}
+.rack14>label input {width:100%;writing-mode:horizontal-tb}
+.rack14 output {font-variant-numeric:tabular-nums;text-align:right}
+.seg14 {display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:6px;background:var(--well)}
+.studio3 .seg14 button {flex:1;min-height:25px;background:transparent;color:var(--muted)}
+.studio3 .seg14 button[aria-pressed=true]{background:var(--hover);color:var(--ink);box-shadow:var(--rise)}

@@ -1,3 +1,5 @@
+import { draftClips } from "./editor14";
+import { useDraft } from "./session";
 import { range as waveRange, paintDetail } from "./Waveform";
 import { Sequences } from "./CreativeControls";
 import { replaceSlot } from "./template";
@@ -536,6 +538,7 @@ function anchoredScale(
   return result;
 }
 export function Timeline() {
+  const pending = useDraft();
   const [timelineZoom, setZoom] = useState(1);
   const [rectified, setRectified] = useState(
     () => localStorage.getItem("mortar-rectified") === "1",
@@ -580,6 +583,11 @@ export function Timeline() {
   const origin = useRef<{ x: number; y: number; ids: string[] } | null>(null);
   const seekFrame = useRef(0),
     seekAnimation = useRef(0);
+  const proposed = pending.base === p ? pending.candidate : undefined;
+  const diffs = useMemo(
+    () => (proposed ? draftClips(p, proposed) : undefined),
+    [p, proposed],
+  );
   function scrub(frame: number) {
     seekFrame.current = frame;
     if (!seekAnimation.current)
@@ -644,7 +652,14 @@ export function Timeline() {
   // Track tiles include the visible area and the same overscan as clip culling.
   const tileLeft = Math.max(0, offset - 200);
   const tileWidth = view + 528;
-  const fit = useMemo(() => Math.max(p.fps * 12, end(p) + p.fps * 2), [p]);
+  const fit = useMemo(
+    () =>
+      Math.max(
+        p.fps * 12,
+        Math.max(end(p), proposed ? end(proposed) : 0) + p.fps * 2,
+      ),
+    [p, proposed],
+  );
   const previous = useRef({ fit, id: p.projectId });
   // A drop in empty space must stay under the pointer when the cut grows.
   const preserve = scroll.current > 0 && previous.current.id === p.projectId;
@@ -691,8 +706,13 @@ export function Timeline() {
     if (!live.current && scroller.current)
       scroller.current.scrollLeft = scroll.current;
   }, [width]);
-  const visual = p.tracks.filter((t) => t.kind === "visual"),
-    audio = p.tracks.filter((t) => t.kind === "audio");
+  const extraTracks =
+    proposed?.tracks
+      .filter((t) => !p.tracks.some((a) => a.id === t.id))
+      .map((t) => ({ ...t, clips: [], locked: true })) ?? [];
+  const lanes = extraTracks.length ? [...p.tracks, ...extraTracks] : p.tracks;
+  const visual = lanes.filter((t) => t.kind === "visual"),
+    audio = lanes.filter((t) => t.kind === "audio");
   useEffect(() => {
     const el = scroller.current!;
     const ro = new ResizeObserver(() => W(el.clientWidth));
@@ -1270,7 +1290,12 @@ export function Timeline() {
     const sound = t.kind === "audio";
     const paint: LanePaint[] = [];
     return (
-      <div className="nle-row" style={{ height: s.row }} key={t.id}>
+      <div
+        className="nle-row"
+        data-proposal={extraTracks.some((a) => a.id === t.id) || undefined}
+        style={{ height: s.row }}
+        key={t.id}
+      >
         <div className="track-head" onContextMenu={(e) => trackMenu(e, t.id)}>
           <b>
             {sound ? "A" : "V"}
@@ -1398,6 +1423,17 @@ export function Timeline() {
             className="track-window"
             style={{ left: tileLeft, width: tileWidth }}
           >
+            {diffs?.get(t.id)?.map(({ clip, kind }) => (
+              <i
+                key={kind + clip.id}
+                data-diff={kind}
+                className="diff14"
+                style={{
+                  left: clip.start * ppf - tileLeft,
+                  width: Math.max(2, clip.duration * ppf),
+                }}
+              />
+            ))}
             {t.clips.map((c) => {
               if (
                 view > 0 &&
@@ -1835,6 +1871,22 @@ export function Timeline() {
   return (
     <section className="nle">
       <header className="nle-toolbar">
+        {proposed && (
+          <span className="seg14" aria-label="Draft comparison">
+            {["Before", "After"].map((label, i) => (
+              <button
+                key={label}
+                aria-pressed={!!pending.project === !!i}
+                onClick={() => {
+                  ui({ playing: false });
+                  useDraft.setState({ project: i ? proposed : undefined });
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </span>
+        )}
         {box && (
           <div
             className="selection-marquee"

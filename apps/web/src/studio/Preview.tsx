@@ -18,6 +18,11 @@ const cache = new Map<string, Cached>();
 let bytes = 0;
 // Only present cache coverage for the current resolution and compare view.
 let activeView = "";
+let coverage:
+  | { project: Project; tag: string; frames: Set<number> }
+  | undefined;
+export const diskLimit = () =>
+  Number(localStorage.getItem("mortar-render-mib") ?? 2048);
 const memory =
   (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
 const limit = (memory >= 8 ? 256 : 128) * 1024 * 1024;
@@ -106,7 +111,66 @@ export function presenter(
     else if (!notice)
       notice = window.setTimeout(emit, 250 - (performance.now() - lastNotify));
   }
+  let timer = 0,
+    idle = false,
+    lastPose = "",
+    atFrame = 0;
+  const off = window.__TAURI__.event.listen<[string, number, number, number[]]>(
+    "idle-frames",
+    ({ payload: [rev, w, h, frames] }) => {
+      if (
+        !alive ||
+        !idle ||
+        rev !== revision ||
+        !current ||
+        surface.width !== w ||
+        surface.height !== h
+      )
+        return;
+      if (coverage?.project !== current || coverage.tag !== view)
+        coverage = { project: current, tag: view, frames: new Set() };
+      frames.forEach((f) => coverage!.frames.add(f));
+      surface.dataset.idleFrames = String(coverage.frames.size);
+      notify();
+    },
+  );
+  function cancel() {
+    clearTimeout(timer);
+    if (idle) void ipc("cancel_idle").catch(() => {});
+    idle = false;
+    lastPose = "";
+  }
+  function arm() {
+    cancel();
+    if (
+      !alive ||
+      !current ||
+      useUI.getState().playing ||
+      !view.endsWith("/color")
+    )
+      return;
+    lastPose = revision + view + ":" + atFrame;
+    timer = window.setTimeout(() => {
+      if (!alive || useUI.getState().playing || synced !== revision) return;
+      idle = true;
+      void ipc("idle_preview", {
+        revision,
+        frame: atFrame,
+        cap: diskLimit(),
+      }).catch(() => {});
+    }, 1520);
+  }
+  function resizeCache() {
+    coverage = undefined;
+    notify();
+    arm();
+  }
+  window.addEventListener("mortar-cache-size", resizeCache);
   const unsubscribe = useUI.subscribe((n, b) => {
+    if (n.playing !== b.playing) {
+      if (n.playing) cancel();
+      else arm();
+    }
     if (!n.playing && b.playing) notify();
   });
   function show(frame: Cached, k: string, split: number) {
@@ -148,6 +212,10 @@ export function presenter(
     },
     close() {
       alive = false;
+      cancel();
+      void off.then((stop) => stop());
+      window.removeEventListener("mortar-cache-size", resizeCache);
+      if (coverage?.project === current) coverage = undefined;
       unsubscribe();
       clearTimeout(notice);
       planes?.close();
@@ -195,6 +263,8 @@ export function presenter(
         horizon = 0;
         notify();
       }
+      atFrame = f;
+      if (!playing && lastPose !== revision + view + ":" + f) arm();
       const token = revision;
       const shuttle = playing ? state.shuttle : 0;
       // Absorb decode and WebView jitter without evicting recent history.
@@ -374,6 +444,9 @@ export function CacheLine({
             ctx.fillRect(c.start * step, 0, c.duration * step, 3);
       }
       ctx.fillStyle = "#56a87a";
+      if (coverage?.project === p && coverage.tag === activeView)
+        for (const f of coverage.frames)
+          ctx.fillRect(f * step, 0, Math.max(1, step + 0.4), 3);
       // The common case is another frame for the same immutable snapshot.
       // Only re-check the active layers after an edit, undo or proxy change.
       const proxy = useUI.getState().proxyRevision;

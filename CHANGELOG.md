@@ -1,5 +1,14 @@
 # What’s new in Mortar
 
+## [0.14.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.14.0)
+
+- Build a story cut from the media bin. Compare proposed changes on the timeline before keeping them.
+- Switch between up to four camera angles with the number keys while your audio keeps rolling.
+- Drag motion paths on the monitor. Start with six vector shapes or ten editable title designs in the Text bin.
+- Shape dialogue and music with a five-band EQ, multiband dynamics, peak limiting, room reverb and tempo-synced delay.
+- Cache demanding frames while paused. Set a disk limit in Settings and see ready frames in green.
+- Keep more color detail through layered effects, nested sequences and optical flow on supported GPUs.
+
 ## [0.13.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.13.0)
 
 - Show editing activity in Discord. Your project name stays private unless you turn on name sharing in Settings.

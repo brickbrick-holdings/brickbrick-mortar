@@ -2,14 +2,14 @@
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
-fn linear(x: f32) -> f32 {
+pub(crate) fn linear(x: f32) -> f32 {
     if x <= 0.04045 {
         x / 12.92
     } else {
         ((x + 0.055) / 1.055).powf(2.4)
     }
 }
-fn srgb(x: f32) -> f32 {
+pub(crate) fn srgb(x: f32) -> f32 {
     if x <= 0.0031308 {
         x * 12.92
     } else {
@@ -200,10 +200,28 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
     }
     let [w, h, sw, sh] = [p[0], p[1], p[2], p[3]].map(|v| v as usize);
     let packed = p[14] > 0. && (sw | sh) & 1 == 0 && src.len() == sw * sh * 3 / 2;
-    if bg.len() != w * h * 4 || (!packed && src.len() != sw * sh * 4) {
+    let vector = if p[14] == 7. {
+        if src.len() != 48 {
+            return Err("Invalid vector descriptor".into());
+        }
+        Some(std::array::from_fn::<_, 12, _>(|i| {
+            f32::from_le_bytes(src[4 * i..4 * i + 4].try_into().unwrap())
+        }))
+    } else {
+        None
+    };
+    if bg.len() != w * h * 4 || (vector.is_none() && !packed && src.len() != sw * sh * 4) {
         return Err("Invalid surfaces".into());
     }
     let sample = |x: f32, y: f32| {
+        if let Some(v) = &vector {
+            return vector_pixel(
+                v,
+                x.floor() + 0.5 - sw as f32 * 0.5,
+                y.floor() + 0.5 - sh as f32 * 0.5,
+                sh as f32 / 1080.,
+            );
+        }
         let k = 4 * ((y as usize).min(sh - 1) * sw + (x as usize).min(sw - 1));
         let v: [f32; 4] = if packed {
             let n = k / 4;
@@ -466,4 +484,39 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
         dst[3] = 255;
     }
     Ok(out)
+}
+
+fn vector_pixel(v: &[f32; 12], x: f32, y: f32, k: f32) -> [f32; 4] {
+    let (w, h) = (v[1].max(0.5), v[2].max(0.5));
+    let distance = |x: f32, y: f32| {
+        let a = x.abs();
+        let b = y.abs();
+        let r = match v[0] as u8 {
+            1 => v[3].min(w.min(h)),
+            2 => return ((x / w).hypot(y / h) - 1.) * w.min(h),
+            3 => return (a - w).max(b - h),
+            4 => {
+                let head = (h * 1.6).min(w);
+                return ((-x - w).max(x - w + head).max(b - h * 0.24))
+                    .min((w - head - x).max((x - w + b * head / h) * 0.65));
+            }
+            5 => w.min(h),
+            _ => 0.,
+        };
+        let (dx, dy) = (a - w + r, b - h + r);
+        dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - r
+    };
+    let d = distance(x, y);
+    let u = ((distance(x - 4. * k, y - 10. * k) + 8. * k) / (30. * k)).clamp(0., 1.);
+    let shadow = v[5] * (1. - u * u * (3. - 2. * u));
+    let full = (0.5 - d).clamp(0., 1.);
+    let inside = (0.5 - d - v[4]).clamp(0., 1.);
+    let alpha = full + (1. - full) * shadow;
+    std::array::from_fn(|i| {
+        if i == 3 {
+            alpha
+        } else {
+            (inside * v[6 + i] + (full - inside) * v[9 + i]) / alpha.max(0.000001)
+        }
+    })
 }

@@ -12,7 +12,7 @@ fn blurX(@builtin(global_invocation_id) tid:vec3u){
   let offset=round(f32(j)*params[start+15]*0.5);
   let c=tex(vec2f(tid.xy)+vec2f(offset,0),size);
   let weight=kernel(j);
-  sum+=vec4f(linear(clamp(c.rgb,vec3f(0),vec3f(1)))*c.a,c.a)*weight;
+  sum+=vec4f(linear(clamp(c.rgb,vec3f(0),vec3f(select(1.,8.,params[2]==2.||params[2]==5.))))*c.a,c.a)*weight;
   total+=weight;
  }
  textureStore(blurOut,vec2i(tid.xy),sum/total);

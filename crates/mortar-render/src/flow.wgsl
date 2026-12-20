@@ -8,18 +8,23 @@ fn indexOf(p:vec2i)->u32{
  let q=vec2u(clamp(p,vec2i(0),vec2i(i32(cfg[0]),i32(cfg[1]))-1));
  return q.y*cfg[0]+q.x;
 }
-fn luma(v:u32)->i32{return i32(v&255u)+2*i32((v>>8u)&255u)+i32((v>>16u)&255u);}
+fn linear(c:vec3f)->vec3f{return select(pow((c+0.055)/1.055,vec3f(2.4)),c/12.92,c<=vec3f(0.04045));}
+fn srgb(c:vec3f)->vec3f{return select(1.055*pow(c,vec3f(1.0/2.4))-0.055,c*12.92,c<=vec3f(0.0031308));}
+fn pixel(p:vec2i,b:bool)->vec4f{
+ let i=indexOf(p);
+ if cfg[4]!=0u{
+  if b{return vec4f(unpack2x16float(after[2u*i]),unpack2x16float(after[2u*i+1u]));}
+  return vec4f(unpack2x16float(before[2u*i]),unpack2x16float(before[2u*i+1u]));
+ }
+ let c=unpack4x8unorm(select(before[i],after[i],b));
+ return vec4f(linear(c.rgb),c.a);
+}
 fn residual(o:vec2i,v:vec2i)->i32{
  var e=abs(v.x)+abs(v.y);
  for(var y=0;y<8;y+=2){for(var x=0;x<8;x+=2){
  let p=o+vec2i(x,y);
- e+=abs(luma(before[indexOf(p)])-luma(after[indexOf(p+v)]));
+ e+=i32(abs(dot(pixel(p,false).rgb-pixel(p+v,true).rgb,vec3f(255.,510.,255.))));
  }}return e;
-}
-fn pixel(p:vec2i,b:bool)->vec4f{
- let i=indexOf(p);
- if b{return unpack4x8unorm(after[i]);}
- return unpack4x8unorm(before[i]);
 }
 fn sampleAt(p:vec2f,b:bool)->vec4f{
  let base=vec2i(floor(p));let f=fract(p);
@@ -46,5 +51,10 @@ fn warp(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index)
  if id.x>=cfg[0]||id.y>=cfg[1]{return;}
  let t=f32(cfg[2])/65536.;
  let p=vec2f(id.xy);let v=vec2f(motion);
- outputPixels[id.y*cfg[0]+id.x]=pack4x8unorm(mix(sampleAt(p-t*v,false),sampleAt(p+(1.-t)*v,true),t));
+ let sampleColor=mix(sampleAt(p-t*v,false),sampleAt(p+(1.-t)*v,true),t);
+ let k=id.y*cfg[0]+id.x;
+ if cfg[4]!=0u{
+  outputPixels[2u*k]=pack2x16float(sampleColor.rg);
+  outputPixels[2u*k+1u]=pack2x16float(sampleColor.ba);
+ }else{outputPixels[k]=pack4x8unorm(vec4f(srgb(sampleColor.rgb),sampleColor.a));}
 }

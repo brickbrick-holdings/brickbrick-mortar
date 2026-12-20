@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.brickbrick.mortar</id>
+  <name>Mortar</name>
+  <summary>Edit video, mix sound and time captions on a local timeline</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="org.brickbrick"><name>BrickBrick LLC</name></developer>
+  <description>
+    <p>Mortar brings video, titles and audio together in a desktop editor. Arrange a rough cut, compare grades with a reference and review changes before applying them.</p>
+    <p>Keep media on your computer and export a finished sequence from the timeline.</p>
+  </description>
+  <categories><category>AudioVideo</category><category>Video</category><category>AudioVideoEditing</category></categories>
+  <launchable type="desktop-id">org.brickbrick.mortar.desktop</launchable>
+  <icon type="stock">org.brickbrick.mortar</icon>
+  <url type="homepage">https://mortar.brick-brick.org/</url>
+  <url type="bugtracker">https://github.com/brickbrick-holdings/brickbrick-mortar/issues</url>
+  <provides><binary>mortar</binary></provides>
+  <releases><release version="0.14.0" date="2026-12-13"><description><p>Shape motion titles, switch between cameras and preview a story cut before applying it.</p></description></release></releases>
+  <content_rating type="oars-1.1"/>
+</component>

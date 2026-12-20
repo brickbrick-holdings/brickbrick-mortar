@@ -31,6 +31,7 @@ import {
   Download,
   X,
 } from "lucide-react";
+import { graphic, shapeNames, titles } from "./graphics";
 import { libraryPointer } from "./Timeline";
 import { UpdateBanner } from "./Updates";
 import mark from "../../../../src-tauri/icons/mark.svg";
@@ -87,6 +88,20 @@ function Library() {
     ),
     [query, Q] = useState(""),
     [filter, F] = useState("All");
+  function putGraphic(
+    i: number,
+    vector: boolean,
+    lane?: string,
+    frame = useUI.getState().frame,
+  ) {
+    let id = "";
+    if (
+      edit((p) => {
+        id = graphic(p, frame, i, vector, lane).id;
+      })
+    )
+      ui({ selected: id, multi: [id], panel: "Clip" });
+  }
   const addText = (cap: boolean) => {
     let id = "";
     edit((d) => {
@@ -296,6 +311,32 @@ function Library() {
               <Plus />
               {s.bin === "Captions" ? "Add caption" : "Add title"}
             </button>
+            {s.bin === "Text" &&
+              [true, false].map((vector) => (
+                <div key={String(vector)} className="graphics14">
+                  <h3>{vector ? "Shapes" : "Motion titles"}</h3>
+                  {(vector ? shapeNames : titles.map((t) => t[0])).map(
+                    (name, i) => (
+                      <button
+                        key={name}
+                        onClick={() => putGraphic(i, vector)}
+                        onPointerDown={(e) =>
+                          libraryPointer(e, "", "", (lane, at) =>
+                            putGraphic(i, vector, lane, at),
+                          )
+                        }
+                      >
+                        <i aria-hidden="true">
+                          {vector
+                            ? ["▭", "▢", "◯", "╱", "→", "⬭"][i]
+                            : "T" + String(i + 1).padStart(2, "0")}
+                        </i>
+                        {name}
+                      </button>
+                    ),
+                  )}
+                </div>
+              ))}
             {s.bin === "Captions" && (
               <>
                 <Transcript key={s.selected} />

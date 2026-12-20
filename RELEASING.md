@@ -11,7 +11,7 @@ The signed UTF-8 payload contains four lines followed by a final LF: `mortar-win
 
 ## Publisher credentials
 
-Configure Actions repository secrets in Settings > Secrets and variables > Actions. Set one complete Windows group and one complete Apple group. Azure takes priority when both Windows groups are complete.
+Configure Actions repository secrets in Settings > Secrets and variables > Actions. Set one complete Windows group and one complete Apple group. The Windows job checks Azure, SignPath and PFX in that order. A partial selected configuration stops the build. Missing credentials produce explicitly unsigned packages.
 
 | Target | Secrets | Values |
 | --- | --- | --- |
@@ -34,3 +34,9 @@ Install the Rust wasm32-unknown-unknown target for local voice processing. Morta
 Local Windows signing requires SignTool on PATH, AZURE_SIGNING_DLIB pointing at Azure.CodeSigning.Dlib.dll, and the same six Azure environment variables as CI. Run scripts/sign-release.ps1 after packaging. It signs the executable before computing the updater signature. Sign the payload before creating an installer. The updater signature alone does not establish Windows publisher trust.
 
 For distribution, substitute the tagged version and final signed SHA-256 digests in packaging/winget and packaging/homebrew. Validate the resulting YAML with winget validate and the cask with brew audit before submitting.
+
+## SignPath
+
+Import signpath-artifact-config.xml as a ZIP artifact configuration. Authorize the official GitHub integration for this repository and require approval for production signing. Set the submitter secret SIGNPATH_API_TOKEN and the secrets SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG and SIGNPATH_ARTIFACT_CONFIGURATION_SLUG. Keep approval authority separate from the submitter.
+
+The workflow verifies the editor and CLI before creating the installer. A separate request signs the finished installer. Publish only the final platform artifacts. Artifacts prefixed with unsigned- are signing inputs. A sponsored certificate identifies SignPath Foundation. An organization certificate identifies BrickBrick LLC. See the [code signing policy](CODE_SIGNING.md).

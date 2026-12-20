@@ -205,6 +205,7 @@ export function Inspector() {
                 change={(v) => field("isolation", v)}
               />
               {range("Gain (dB)", "gainDb", -24, 24, 0.1)}
+              <Graph gain c={target} frame={keyframe} write={field} />
               {range("Pan", "pan", -1, 1, 0.01)}
               <label>
                 Fade curve
@@ -507,6 +508,62 @@ export function Inspector() {
             </>
           ) : (
             <>
+              {c.shape && (
+                <>
+                  <label>
+                    Fill
+                    <input
+                      type="color"
+                      value={c.color}
+                      onChange={(e) => field("color", e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Stroke color
+                    <input
+                      type="color"
+                      value={c.shape.outline}
+                      onChange={(e) =>
+                        field("shape", { ...c.shape, outline: e.target.value })
+                      }
+                    />
+                  </label>
+                  {(
+                    ["width", "height", "radius", "stroke", "shadow"] as const
+                  ).map((k, i) => (
+                    <AnimatedInput
+                      key={k}
+                      c={c}
+                      write={field}
+                      axis={
+                        [
+                          "shapeWidth",
+                          "shapeHeight",
+                          "radius",
+                          "stroke",
+                          "shadow",
+                        ][i]
+                      }
+                      label={
+                        [
+                          "Width",
+                          "Height",
+                          "Corner radius",
+                          "Stroke",
+                          "Shadow",
+                        ][i]
+                      }
+                      min={i < 2 ? 0.001 : 0}
+                      max={[1, 1, 512, 96, 1][i]}
+                      step={i === 2 || i === 3 ? 1 : 0.001}
+                      reset={[0.37, 0.22, 32, 0, 0.18][i]}
+                      value={c.shape![k]}
+                      frame={keyframe}
+                      change={(v) => field("shape", { ...c.shape, [k]: v })}
+                    />
+                  ))}
+                </>
+              )}
               {c.text !== null && (
                 <>
                   <label>

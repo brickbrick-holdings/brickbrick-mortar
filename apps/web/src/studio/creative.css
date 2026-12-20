@@ -1,7 +1,7 @@
 .speech11,
 .bind11 {
   display: grid;
-  gap: 8px;
+  gap: var(--section-gap);
   min-width: 0;
   padding-block: 8px;
   border-block: 1px solid var(--line);
@@ -133,3 +133,8 @@ canvas.pick11 {
   cursor: move;
   pointer-events: all;
 }
+
+.graphics14 {display:grid;gap:2px;margin:16px 0}
+.graphics14 h3 {font-size:11px;color:var(--muted);font-weight:550}
+.studio3 .graphics14 button {display:flex;align-items:center;justify-content:start;gap:10px;text-align:left;min-height:30px;height:auto;white-space:normal;cursor:grab;touch-action:none}
+.graphics14 i {width:26px;text-align:center;font-style:normal;color:var(--muted);font-variant-numeric:tabular-nums}

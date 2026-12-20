@@ -1,6 +1,6 @@
 import { useUI } from "./session";
 import { useRef, useEffect } from "react";
-import { route } from "./bus";
+import { prepareRack, route } from "./bus";
 import type { Clip, Strip } from "./model";
 let meter:
   | { master: GainNode; left: AnalyserNode; right: AnalyserNode }
@@ -28,6 +28,11 @@ function bus(ctx: AudioContext) {
   const connect = async () => {
     try {
       await ctx.audioWorklet.addModule("./transport-worklet.js");
+      await prepareRack(ctx).catch(() =>
+        useUI.setState({
+          status: "Mixer worklet unavailable. Using basic audio monitoring.",
+        }),
+      );
       try {
         await ctx.audioWorklet.addModule("./voice-worklet.js");
         voiceModule = await WebAssembly.compile(
@@ -84,7 +89,7 @@ export function channelStrip(
   let target: GainNode | undefined;
   let last = "";
   return {
-    set(c: Clip, id: string, mix?: Strip, master?: Strip) {
+    set(c: Clip, id: string, mix?: Strip, master?: Strip, frame = 0) {
       const amount = 1 - (1 - (c.isolation || 0)) * (1 - (mix?.isolation || 0));
       if (amount !== strength) {
         strength = amount;
@@ -118,7 +123,7 @@ export function channelStrip(
               "Voice preview unavailable. Export still uses local isolation.",
           });
       }
-      const dest = route(ctx, bus(ctx).master, id, mix, master);
+      const dest = route(ctx, bus(ctx).master, id, mix, master, frame);
       if (target !== dest) {
         gain.disconnect();
         gain.connect(dest);

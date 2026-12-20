@@ -40,6 +40,12 @@ pub fn valid(c: &Clip) -> bool {
                 || matches!(
                     name.as_str(),
                     "x" | "y"
+                        | "shapeWidth"
+                        | "shapeHeight"
+                        | "radius"
+                        | "stroke"
+                        | "shadow"
+                        | "gain"
                         | "rotation"
                         | "scale"
                         | "stretchY"
@@ -85,6 +91,7 @@ pub fn valid(c: &Clip) -> bool {
                         && k.value.abs() <= 100000.
                         && match name.as_str() {
                             "liftY" | "gammaY" | "gainY" => k.value.abs() <= 1.,
+                            "gain" => k.value.abs() <= 80.,
                             "blur" => (0.0..=100.).contains(&k.value),
                             "maskX" | "maskY" | "feather" | "mosaicX" | "mosaicY"
                             | "mosaicSize" => (0.0..=1.).contains(&k.value),

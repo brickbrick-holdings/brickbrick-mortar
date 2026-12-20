@@ -81,6 +81,8 @@ impl ColorCurves {
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<VectorShape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interpolation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<f32>,
@@ -207,6 +209,13 @@ fn default_fill() -> String {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Mix {
+    pub bands: [[f32; 3]; 5],
+    pub dynamics: bool,
+    pub limiter: bool,
+    pub room: f32,
+    pub delay: f32,
+    pub bpm: f32,
+    pub curves: std::collections::BTreeMap<String, Vec<crate::curves::Key>>,
     pub db: f32,
     pub pan: f32,
     pub eq: bool,
@@ -217,6 +226,13 @@ pub struct Mix {
 impl Default for Mix {
     fn default() -> Self {
         Self {
+            bands: crate::mixer::rack::BANDS,
+            dynamics: false,
+            limiter: false,
+            room: 0.,
+            delay: 0.,
+            bpm: 120.,
+            curves: Default::default(),
             db: 0.,
             pan: 0.,
             eq: false,
@@ -228,12 +244,36 @@ impl Default for Mix {
 }
 impl Mix {
     fn valid(&self) -> bool {
-        (0.0..=1.).contains(&self.isolation)
+        self.bands.iter().all(|[f, g, q]| {
+            (20.0..=20000.).contains(f) && g.abs() <= 24. && (0.1..=16.).contains(q)
+        }) && (0.0..=1.).contains(&self.room)
+            && (0.0..=1.).contains(&self.delay)
+            && (30.0..=300.).contains(&self.bpm)
+            && self.curves.iter().all(|(k, v)| {
+                k == "gain"
+                    && v.len() <= 4096
+                    && v.windows(2).all(|w| w[0].frame < w[1].frame)
+                    && v.iter().all(|pt| {
+                        pt.frame >= 0
+                            && pt.value.abs() <= 80.
+                            && pt
+                                .incoming
+                                .iter()
+                                .chain(pt.outgoing.iter())
+                                .all(|h| (0.001..=0.5).contains(&h[0]) && h[1].abs() <= 80.)
+                    })
+            })
+            && (0.0..=1.).contains(&self.isolation)
             && (-80.0..=12.).contains(&self.db)
             && (-1.0..=1.).contains(&self.pan)
     }
     pub fn neutral(&self) -> bool {
-        self.isolation == 0.
+        !self.limiter
+            && !self.dynamics
+            && self.room == 0.
+            && self.delay == 0.
+            && self.curves.is_empty()
+            && self.isolation == 0.
             && self.db == 0.
             && self.pan == 0.
             && !self.eq
@@ -441,6 +481,18 @@ impl Project {
                         return Err("Invalid template placeholder".into());
                     }
                 }
+                if let Some(s) = &c.shape {
+                    if !s.valid()
+                        || t.kind != "visual"
+                        || c.text.is_some()
+                        || c.asset_id.is_some()
+                        || c.compound.is_some()
+                        || c.adjustment
+                        || c.placeholder.is_some()
+                    {
+                        return Err("Invalid vector layer".into());
+                    }
+                }
                 end = c.start + c.duration;
                 if let Some(id) = &c.asset_id {
                     let a = self
@@ -474,6 +526,7 @@ impl Project {
                     }
                 } else if t.kind != "visual"
                     || !c.adjustment
+                        && c.shape.is_none()
                         && c.placeholder.is_none()
                         && c.text.as_ref().is_none_or(|s| s.chars().count() > 2000)
                 {
@@ -680,5 +733,60 @@ impl Modulator {
             && (0.0..=100.).contains(&self.amount)
             && (0.0..=500.).contains(&self.attack)
             && (0.0..=2000.).contains(&self.decay)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct VectorShape {
+    pub kind: String,
+    pub width: f64,
+    pub height: f64,
+    pub radius: f64,
+    pub stroke: f64,
+    pub outline: String,
+    pub shadow: f64,
+}
+impl VectorShape {
+    pub const TYPES: [&'static str; 6] = [
+        "rectangle",
+        "roundedRect",
+        "ellipse",
+        "line",
+        "arrow",
+        "pill",
+    ];
+    fn valid(&self) -> bool {
+        Self::TYPES.contains(&self.kind.as_str())
+            && [self.width, self.height]
+                .iter()
+                .all(|v| (0.001..=1.).contains(v))
+            && (0.0..=1.).contains(&self.shadow)
+            && (0.0..=512.).contains(&self.radius)
+            && (0.0..=96.).contains(&self.stroke)
+            && self.outline.len() == 7
+            && self.outline.starts_with('#')
+            && self.outline[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    }
+    pub fn descriptor(&self, c: &Clip, frame: f64, w: u32, h: u32) -> Vec<u8> {
+        let val = |key: &str, v: f64| crate::curves::value(c, key, frame, v) as f32;
+        let k = h as f32 / 1080.;
+        let mut data = vec![
+            Self::TYPES
+                .iter()
+                .position(|&t| t == self.kind)
+                .unwrap_or(0) as f32,
+            w as f32 * val("shapeWidth", self.width).clamp(0.001, 1.) * 0.5,
+            h as f32 * val("shapeHeight", self.height).clamp(0.001, 1.) * 0.5,
+            val("radius", self.radius).clamp(0., 512.) * k,
+            val("stroke", self.stroke).clamp(0., 96.) * k,
+            val("shadow", self.shadow).clamp(0., 1.),
+        ];
+        for color in [&c.color, &self.outline] {
+            let rgb = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0);
+            for off in [16, 8, 0] {
+                data.push(((rgb >> off) & 255) as f32 / 255.)
+            }
+        }
+        data.into_iter().flat_map(f32::to_le_bytes).collect()
     }
 }

@@ -1,7 +1,11 @@
 //! Editable timeline operations shared by the desktop Director and MCP.
 use super::*;
 use std::path::{Path, PathBuf};
-pub const SKILLS: [(&str, &str); 5] = [
+pub const SKILLS: [(&str, &str); 6] = [
+    (
+        "macro.story_cut",
+        "Create a new story sequence from the bin",
+    ),
     ("macro.pacing", "Tighten pacing in a selected range"),
     (
         "macro.beat_montage",
@@ -275,6 +279,7 @@ pub fn run(
     let library = || library.ok_or("Open MCP with --library pointing to the Mortar data folder");
     let old = p.clone();
     let summary = match name {
+        "macro.story_cut" => crate::agent_tools::story::assemble(&mut p, args, library().ok())?,
         "macro.pacing" => {
             return editorial::compound(p, &ids, &format!("tighten pacing {prompt}"), 1., 1)
         }

@@ -246,6 +246,7 @@ enum Output {
     Rgba,
     Nv12,
     P010(u8),
+    Linear(bool),
 }
 mod stack;
 #[derive(Default)]
@@ -285,7 +286,10 @@ impl Scene {
     ) -> R<Vec<u8>> {
         let device = if self.cpu_only { None } else { gpu().ok() };
         let result = self.composite(st, p, frame, w, h, captions, device, format);
-        if result.is_err() && device.is_some() && !matches!(format, Output::P010(_)) {
+        if result.is_err()
+            && device.is_some()
+            && !matches!(format, Output::P010(_) | Output::Linear(_))
+        {
             self.resident.clear();
             self.cpu_only = true;
             let retry = self.composite(st, p, frame, w, h, captions, None, format);
@@ -309,9 +313,18 @@ impl Scene {
     ) -> R<Vec<u8>> {
         let mut pending: Vec<(SurfaceHandle, Vec<f32>)> = vec![];
         let black = || [0, 0, 0, 255u8].repeat(w as usize * h as usize);
+        let linear_black = || [0, 0, 0, 0, 0, 0, 0, 60u8].repeat(w as usize * h as usize);
         let flatten = |bg: Vec<u8>, items: &mut Vec<(SurfaceHandle, Vec<f32>)>| -> R<Vec<u8>> {
             if items.is_empty() {
-                return Ok(if bg.is_empty() { black() } else { bg });
+                return Ok(if bg.is_empty() {
+                    if device.is_some() {
+                        linear_black()
+                    } else {
+                        black()
+                    }
+                } else {
+                    bg
+                });
             }
             let layers = items
                 .iter()
@@ -319,7 +332,7 @@ impl Scene {
                 .collect::<Vec<_>>();
             let pixels = device
                 .ok_or("GPU unavailable")?
-                .compose_surfaces((!bg.is_empty()).then_some(bg.as_slice()), &layers)?;
+                .layers_linear((!bg.is_empty()).then_some(bg.as_slice()), &layers)?;
             items.clear();
             Ok(pixels)
         };
@@ -349,7 +362,7 @@ impl Scene {
             }
             self.metrics.culled += skip as u64;
         }
-        let high = matches!(format, Output::P010(_));
+        let high = matches!(format, Output::P010(_) | Output::Linear(true));
         let mut plans = self.plan(st, p, &active, w, h, high)?;
         // Each side of a morph is graded, cropped and transformed against the
         // same background. Higher tracks stay sharp and are composited once.
@@ -368,9 +381,19 @@ impl Scene {
                 .unwrap_or_else(|| self.bus.source(c, t.frame, p.fps));
             let surface;
             let interpolated;
+            let half;
             let parallel;
             let mut identity = String::new();
-            let img = if let Some(id) = &c.asset_id {
+            let shape;
+            let img = if let Some(vector) = &c.shape {
+                shape = vector.descriptor(c, t.frame, w, h);
+                FrameSurface {
+                    bytes: &shape,
+                    width: w,
+                    height: h,
+                    format: 7.,
+                }
+            } else if let Some(id) = &c.asset_id {
                 let r = plans.get_mut(&c.id).ok_or("Missing layer plan")?;
                 parallel = r.receive()?;
                 #[cfg(windows)]
@@ -378,25 +401,48 @@ impl Scene {
                 #[cfg(not(windows))]
                 let quick_frame: Option<FrameSurface<'_>> = None;
                 if r.interpolate {
-                    let reader = self.readers.local(&r.key, &r.path, true, false)?;
+                    let reader = self
+                        .readers
+                        .local(&r.key, &r.path, device.is_none(), high)?;
                     let cadence = reader.frame_period().unwrap_or(1. / p.fps);
                     let base = (at / cadence + 1e-7).floor() * cadence;
                     let phase = ((at - base) / cadence).clamp(0., 1.) as f32;
                     let end = p.assets.iter().find(|a| a.id == *id).unwrap().duration_sec;
-                    let a = reader.at(base)?.clone();
-                    let (sw, sh) = a.dimensions();
                     let flow = c.interpolation.as_deref() == Some("flow");
-                    interpolated = if phase < 0.0001 || base + cadence >= end - 0.0001 {
-                        a
-                    } else {
-                        let b = reader.at(base + cadence)?;
-                        let pixels = match device {
-                            Some(g) => g.interpolate(&a, b, sw, sh, phase, flow)?,
-                            None => mortar_render::flow::interpolate(&a, b, sw, sh, phase, flow)?,
+                    let single = phase < 0.0001 || base + cadence >= end - 0.0001;
+                    if let Some(g) = device {
+                        let a = reader.frame_surface(base)?;
+                        let (sw, sh) = (a.width, a.height);
+                        let first = g.linear_source(a.bytes, sw, sh, a.format)?;
+                        half = if single {
+                            first
+                        } else {
+                            let b = reader.frame_surface(base + cadence)?;
+                            let next = g.linear_source(b.bytes, b.width, b.height, b.format)?;
+                            g.interpolate(&first, &next, sw, sh, phase, flow)?
                         };
-                        RgbaImage::from_raw(sw, sh, pixels).ok_or("Flow output invalid")?
-                    };
-                    FrameSurface::rgba(&interpolated)
+                        FrameSurface {
+                            bytes: &half,
+                            width: sw,
+                            height: sh,
+                            format: 6.,
+                        }
+                    } else {
+                        let a = reader.at(base)?.clone();
+                        let (sw, sh) = a.dimensions();
+                        interpolated = if single {
+                            a
+                        } else {
+                            let b = reader.at(base + cadence)?;
+                            RgbaImage::from_raw(
+                                sw,
+                                sh,
+                                mortar_render::flow::interpolate(&a, b, sw, sh, phase, flow)?,
+                            )
+                            .ok_or("Flow output invalid")?
+                        };
+                        FrameSurface::rgba(&interpolated)
+                    }
                 } else if let Some(sample) = quick_frame {
                     identity = format!("scrub:{id}:{}", at.to_bits());
                     sample
@@ -464,15 +510,37 @@ impl Scene {
                     transitions: group.transitions.clone(),
                     ..p.clone()
                 };
-                let rgba = self.image(st, &child, (at * p.fps).round() as i64, w, h, captions)?;
-                surface =
-                    RgbaImage::from_raw(w, h, rgba).ok_or("Invalid child sequence surface")?;
-                FrameSurface::rgba(&surface)
+                if device.is_some() {
+                    half = self.render(
+                        st,
+                        &child,
+                        (at * p.fps).round() as i64,
+                        w,
+                        h,
+                        captions,
+                        Output::Linear(high),
+                    )?;
+                    FrameSurface {
+                        bytes: &half,
+                        width: w,
+                        height: h,
+                        format: 6.,
+                    }
+                } else {
+                    let rgba =
+                        self.image(st, &child, (at * p.fps).round() as i64, w, h, captions)?;
+                    surface =
+                        RgbaImage::from_raw(w, h, rgba).ok_or("Invalid child sequence surface")?;
+                    FrameSurface::rgba(&surface)
+                }
             } else if c.adjustment {
                 canvas = flatten(canvas, &mut pending)?;
-                surface = RgbaImage::from_raw(w, h, canvas.clone())
-                    .ok_or("Invalid adjustment dimensions")?;
-                FrameSurface::rgba(&surface)
+                FrameSurface {
+                    bytes: &canvas,
+                    width: w,
+                    height: h,
+                    format: if device.is_some() { 6. } else { 0. },
+                }
             } else {
                 continue;
             };
@@ -547,15 +615,19 @@ impl Scene {
                     }
                 };
                 // Main 10 keeps the full stack on the floating-point ping-pong textures.
-                if !high && pending.len() == 8 {
+                if pending.len() == 32 {
                     canvas = flatten(canvas, &mut pending)?
                 }
                 pending.push((handle, params));
             } else {
-                if canvas.is_empty() {
-                    canvas = black()
-                }
-                canvas = mortar_render::reference::layer(&canvas, img.bytes, &params)?;
+                let blank;
+                let base = if canvas.is_empty() {
+                    blank = black();
+                    &blank
+                } else {
+                    &canvas
+                };
+                canvas = mortar_render::reference::layer(base, img.bytes, &params)?;
             }
             if let Some(bg) = background {
                 outgoing = Some((c.id.clone(), flatten(canvas, &mut pending)?));
@@ -581,23 +653,27 @@ impl Scene {
         if let Some((_, prior)) = outgoing {
             canvas = prior
         }
-        // Keep intermediate batches, adjustments and nested sequences in RGBA.
-        // The final MP4 pass only needs 1.5 bytes per pixel on the CPU.
+        if matches!(format, Output::Linear(_)) {
+            return flatten(canvas, &mut pending);
+        }
+        // A morph can finish the stack. Carry its scene-linear result through
+        // the same output transform used for a regular last layer.
+        if pending.is_empty() && device.is_some() && (!canvas.is_empty() || high) {
+            let pixels = if canvas.is_empty() {
+                linear_black()
+            } else {
+                std::mem::take(&mut canvas)
+            };
+            let input = device.unwrap().upload_surface(&pixels)?;
+            pending.push((
+                input,
+                vec![
+                    w as f32, h as f32, w as f32, h as f32, 0.5, 0.5, 1., 0., 1., 0., 0., 0., 0.,
+                    0., 6., 0.,
+                ],
+            ));
+        }
         if let Output::P010(color) = format {
-            if pending.is_empty() {
-                let pixels = if canvas.is_empty() { black() } else { canvas };
-                let input = device
-                    .ok_or("Main 10 needs GPU compositing")?
-                    .upload_surface(&pixels)?;
-                pending.push((
-                    input,
-                    vec![
-                        w as f32, h as f32, w as f32, h as f32, 0.5, 0.5, 1., 0., 1., 0., 0., 0.,
-                        0., 0., 0., 0., 0., 0., 0., 0., 0.5, 0.5, 1., 1., 0., 0., 1., 1.,
-                    ],
-                ));
-                canvas = vec![];
-            }
             let layers = pending
                 .iter()
                 .map(|(h, p)| (h, p.as_slice()))
@@ -617,7 +693,21 @@ impl Scene {
                 .ok_or("GPU unavailable")?
                 .layers_nv12((!canvas.is_empty()).then_some(canvas.as_slice()), &layers);
         }
-        let rgba = flatten(canvas, &mut pending)?;
+        let rgba = if pending.is_empty() {
+            if canvas.is_empty() {
+                black()
+            } else {
+                canvas
+            }
+        } else {
+            let layers = pending
+                .iter()
+                .map(|(h, p)| (h, p.as_slice()))
+                .collect::<Vec<_>>();
+            device
+                .ok_or("GPU unavailable")?
+                .compose_surfaces((!canvas.is_empty()).then_some(canvas.as_slice()), &layers)?
+        };
         if format == Output::Rgba {
             return Ok(rgba);
         }
