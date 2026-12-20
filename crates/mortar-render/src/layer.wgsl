@@ -172,6 +172,12 @@ fn rack(input:vec4f,s:vec2f,size:vec2f,k:u32,len:u32)->vec4f{
    h=(h^(h>>16u))*2246822519u;h=h^(h>>13u);
    let light=clamp(dot(rgb,vec3f(0.2126,0.7152,0.0722)),0.,1.);
    rgb+=vec3f((f32(h&65535u)/65535.-0.5)*amt*sqrt(light*(1.-light)));
+  }else if(kind==12u){
+   let block=max(1u,u32(r+0.5));
+   let point=vec2f((vec2u(s)/block)*block+vec2u(block/2u));
+   let dist=distance(s,key.xy*size)/min(size.x,size.y);
+   let coverage=1.-smoothstep(key.z*0.9,key.z+0.00001,dist);
+   rgb=mix(rgb,tex(point,size).rgb,amt*coverage);
   }else if(kind==4u){
    let offset=(s/size-0.5)*r;
    rgb=mix(rgb,vec3f(tex(s+offset,size).r,rgb.g,tex(s-offset,size).b),amt);

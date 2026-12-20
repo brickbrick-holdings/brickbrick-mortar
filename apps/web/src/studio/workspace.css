@@ -569,3 +569,16 @@
 .studio3 .screen .monitor-head {gap:4px;padding:0 0 4px;}
 .studio3 .screen .viewport {border-radius:6px;box-shadow:0 0 0 1px var(--line);}
 @media(prefers-reduced-motion:reduce) { :root { --ease: 0s; } }
+
+.diff11 {
+  margin: 8px 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--well);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  max-height: 220px;
+  overflow: auto;
+}
+.diff11 small, .diff11 svg {display:block; margin-top:4px}
+.diff11 small {color:var(--muted)}

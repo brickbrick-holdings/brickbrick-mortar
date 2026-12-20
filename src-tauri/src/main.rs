@@ -681,6 +681,23 @@ async fn track_point(
     .map_err(msg)?
 }
 #[tauri::command]
+async fn sub_bass(st: State<'_, Studio>, id: String, start: f64, duration: f64) -> R<Vec<f32>> {
+    if !start.is_finite() || start < 0. || !(0.00001..=600.).contains(&duration) {
+        return Err("Select up to ten minutes of audio for sub-bass analysis".into());
+    }
+    let path = st.source(&id)?;
+    tokio::task::spawn_blocking(move || {
+        let mut envelope = rhythm::Bass::default();
+        mortar_codecs::decode_pcm(&path, start, duration, |_, pcm| {
+            envelope.push(pcm);
+            Ok(())
+        })?;
+        Ok(envelope.finish())
+    })
+    .await
+    .map_err(msg)?
+}
+#[tauri::command]
 async fn classify_beats(
     st: State<'_, Studio>,
     id: String,
@@ -1049,6 +1066,7 @@ fn main() {
             inspect_frame,
             align_audio,
             track_point,
+            sub_bass,
             transcribe_clip,
             detect_beats,
             classify_beats,

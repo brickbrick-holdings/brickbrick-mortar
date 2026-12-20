@@ -25,7 +25,7 @@ pub fn valid(c: &Clip) -> bool {
     c.modulators.len() <= 7
         && c.modulators.iter().all(|m| m.valid())
         && c.pen.as_ref().is_none_or(|v| v.valid())
-        && c.effects.len() <= 10
+        && c.effects.len() <= 11
         && c.effects.iter().all(|v| v.valid())
         && (0.0..=100.).contains(&c.blur)
         && c.color_curves.as_ref().is_none_or(|v| v.valid())
@@ -73,6 +73,10 @@ pub fn valid(c: &Clip) -> bool {
                         | "fx8"
                         | "fx9"
                         | "fx10"
+                        | "fx12"
+                        | "mosaicX"
+                        | "mosaicY"
+                        | "mosaicSize"
                 ))
                 && keys.len() <= 4096
                 && keys.windows(2).all(|w| w[0].frame < w[1].frame)
@@ -82,7 +86,8 @@ pub fn valid(c: &Clip) -> bool {
                         && match name.as_str() {
                             "liftY" | "gammaY" | "gainY" => k.value.abs() <= 1.,
                             "blur" => (0.0..=100.).contains(&k.value),
-                            "maskX" | "maskY" | "feather" => (0.0..=1.).contains(&k.value),
+                            "maskX" | "maskY" | "feather" | "mosaicX" | "mosaicY"
+                            | "mosaicSize" => (0.0..=1.).contains(&k.value),
                             "maskWidth" | "maskHeight" => (0.001..=1.).contains(&k.value),
                             _ => true,
                         }

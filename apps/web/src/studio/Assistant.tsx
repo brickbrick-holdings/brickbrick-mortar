@@ -6,9 +6,10 @@ import {
   bind,
   settings as pulseDefaults,
   trackSource,
+  portraitSequence,
   pin,
 } from "./creative";
-import { track, clip } from "./model";
+import { track, clip, end } from "./model";
 import { TemplateTools } from "./TemplateTools";
 import { historyStep } from "./session";
 import { selectedIds } from "./session";
@@ -601,6 +602,75 @@ type Entry = {
   applied?: Project;
   state: string;
 };
+function TimelineDiff({ base, draft }: { base: Project; draft: Project }) {
+  const width = Math.max(1, end(base), end(draft));
+  const before = new Map(
+    base.tracks.flatMap((t) => t.clips.map((c) => [c.id, c] as const)),
+  );
+  const after = new Map(
+    draft.tracks.flatMap((t) => t.clips.map((c) => [c.id, c] as const)),
+  );
+  const rows = Array.from(
+    new Set([...base.tracks, ...draft.tracks].map((t) => t.id)),
+  ).filter(
+    (id) =>
+      base.tracks.find((t) => t.id === id) !==
+      draft.tracks.find((t) => t.id === id),
+  );
+  if (!rows.length) return null;
+  const removed = Array.from(before.keys()).filter(
+    (id) => !after.has(id),
+  ).length;
+  const added = Array.from(after.keys()).filter((id) => !before.has(id)).length;
+  const changed = Array.from(after).filter(
+    ([id, c]) => before.has(id) && before.get(id) !== c,
+  ).length;
+  return (
+    <figure className="diff11" aria-label="Timeline changes">
+      <figcaption>
+        {added} added · {changed} edited · {removed} removed
+      </figcaption>
+      {[base, draft].map((p, i) => (
+        <div key={i}>
+          <small>
+            {i ? "Draft" : "Before"} · {time(end(p), p.fps)}
+          </small>
+          <svg width="100%" height={rows.length * 10} aria-hidden="true">
+            {rows.map((id, j) => (
+              <g key={id}>
+                <rect width="100%" y={j * 10} height="9" fill="var(--well)" />
+                {p.tracks
+                  .find((t) => t.id === id)
+                  ?.clips.map((c) => {
+                    const edited = before.get(c.id) !== after.get(c.id);
+                    return (
+                      <rect
+                        key={c.id}
+                        x={(100 * c.start) / width + "%"}
+                        y={j * 10 + 1}
+                        width={(100 * c.duration) / width + "%"}
+                        height="7"
+                        rx="1"
+                        fill={
+                          !edited
+                            ? "var(--line-strong)"
+                            : i
+                              ? "var(--ink)"
+                              : "none"
+                        }
+                        stroke={edited ? "var(--ink)" : "var(--well)"}
+                        strokeDasharray={edited && !i ? "2 2" : undefined}
+                      />
+                    );
+                  })}
+              </g>
+            ))}
+          </svg>
+        </div>
+      ))}
+    </figure>
+  );
+}
 export function Assistant({ settings }: { settings: () => void }) {
   const s = useUI(),
     p = useProject((v) => v.project),
@@ -669,7 +739,13 @@ export function Assistant({ settings }: { settings: () => void }) {
               : "Bold Pop captions";
           draft = produce(base, (d) => {
             (d.transcripts ??= {})[c.assetId!] = words;
-            if (skill === "cleanup") ripple(d, id, cleanup(base, c, spans));
+            if (skill === "cleanup")
+              ripple(
+                d,
+                id,
+                cleanup(base, c, spans),
+                Math.min(2, Math.floor(0.08 * d.fps)),
+              );
             else kinetic(d, spans, 2);
           });
         } else if (skill === "pulse") {
@@ -692,9 +768,15 @@ export function Assistant({ settings }: { settings: () => void }) {
             "Pulse scale on detected kicks" +
             (/halation/i.test(raw) ? " and add subtle halation" : "");
         } else if (skill === "reframe") {
-          const path = await trackSource(base, c, 0.5, 0.5, ipc);
-          draft = produce(base, (d) => pin(d, id, "", path));
-          summary = "Follow center subject in 9:16";
+          if (/sequence|entire|whole|all clips/i.test(raw)) {
+            const applyPortrait = await portraitSequence(base, ipc);
+            draft = produce(base, applyPortrait);
+            summary = "Track each visible video shot in 9:16";
+          } else {
+            const path = await trackSource(base, c, c.x, c.y, ipc);
+            draft = produce(base, (d) => pin(d, id, "", path));
+            summary = "Follow center subject in 9:16";
+          }
         } else {
           const options = base.assets.filter(
             (a) => a.id !== c.assetId && a.kind === "video",
@@ -1151,6 +1233,15 @@ export function Assistant({ settings }: { settings: () => void }) {
                 <button onClick={() => R(i)}>Review changes</button>
               ) : (
                 <>
+                  {entry.ops.map((o, j) =>
+                    entry.included[j] && o.op === "director" ? (
+                      <TimelineDiff
+                        key={j}
+                        base={entry.base}
+                        draft={o.project}
+                      />
+                    ) : null,
+                  )}
                   {entry.ops.map((o, j) => (
                     <label className="check" key={j}>
                       <input

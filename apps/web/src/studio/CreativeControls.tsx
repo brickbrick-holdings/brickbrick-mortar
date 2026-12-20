@@ -9,6 +9,7 @@ import {
   lag,
   nestSequence,
   pin,
+  portraitSequence,
   settings,
   switchSequence,
   trackSource,
@@ -263,6 +264,7 @@ export function CreativeControls({ p, c }: { p: Project; c: Clip }) {
               <option value="kick">Kick</option>
               <option value="snare">Snare</option>
               <option value="hat">Hi-hat</option>
+              <option value="sub">Sub-bass</option>
               <option value="rms">RMS energy</option>
             </select>
           </label>
@@ -310,6 +312,19 @@ export function CreativeControls({ p, c }: { p: Project; c: Clip }) {
             disabled={busy}
             onClick={() =>
               void safe(async () => {
+                if (params.source === "sub") {
+                  const bass = await ipc<number[]>("sub_bass", {
+                    id: sound.assetId,
+                    start: sound.sourceIn,
+                    duration: (sound.duration * sound.speed) / p.fps,
+                  });
+                  return (d) =>
+                    bind(d, c.id, sound.id, [], {
+                      ...params,
+                      bass,
+                      bassStart: sound.sourceIn,
+                    });
+                }
                 const hits =
                   params.source === "rms" ? [] : await beatsFor(p, sound, ipc);
                 return (d) => bind(d, c.id, sound.id, hits, params);
@@ -323,6 +338,12 @@ export function CreativeControls({ p, c }: { p: Project; c: Clip }) {
       {p.assets.some((a) => a.id === c.assetId && a.kind === "video") && (
         <details className="bind11">
           <summary>Point tracker</summary>
+          <button
+            disabled={busy}
+            onClick={() => void safe(() => portraitSequence(p, ipc))}
+          >
+            {busy ? "Tracking…" : "Reframe sequence to 9:16"}
+          </button>
           <label>
             Apply to
             <select
@@ -331,6 +352,11 @@ export function CreativeControls({ p, c }: { p: Project; c: Clip }) {
               onChange={(e) => T(e.target.value)}
             >
               <option value="">Reframe to 9:16</option>
+              <option value="mosaic">Track a mosaic</option>
+              {!!c.matte?.shape && <option value="matte">Pin the mask</option>}
+              {(c.pen?.points.length ?? 0) >= 3 && (
+                <option value="pen">Pin the pen path</option>
+              )}
               {targets.map((v) => (
                 <option value={v.id} key={v.id}>
                   Pin {v.text || v.name}
@@ -339,8 +365,9 @@ export function CreativeControls({ p, c }: { p: Project; c: Clip }) {
             </select>
           </label>
           <small>
-            Uses the first frame. Replaces position and scale keys on the
-            target.
+            {target === "mosaic"
+              ? "Track from the first frame. Review the full shot for tracking drift."
+              : "Uses the first frame. Replaces position and scale keys on the target."}
           </small>
           <button
             disabled={busy}
@@ -386,7 +413,7 @@ function Effects({ c }: { c: Clip }) {
         </option>
         {effects.map(
           (name, i) =>
-            i > 0 &&
+            !!name &&
             !c.effects?.some((v) => v.kind === i) && (
               <option key={name} value={i}>
                 {name}
@@ -441,7 +468,12 @@ function Effects({ c }: { c: Clip }) {
                 onClick={() =>
                   change((d) => {
                     d.effects!.splice(i, 1);
-                    if (d.curves) delete d.curves[axis];
+                    if (d.curves) {
+                      delete d.curves[axis];
+                      if (v.kind === 12)
+                        for (const name of ["mosaicX", "mosaicY", "mosaicSize"])
+                          delete d.curves[name];
+                    }
                     const name = (
                       { 4: "aberration", 9: "bloom", 10: "halation" } as Record<
                         number,
@@ -514,7 +546,7 @@ function Effects({ c }: { c: Clip }) {
             )}
             {v.kind >= 4 && (
               <label>
-                Radius
+                {v.kind === 12 ? "Block size" : "Radius"}
                 <input
                   type="range"
                   min="0"

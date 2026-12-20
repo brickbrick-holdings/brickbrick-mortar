@@ -127,3 +127,70 @@ test("A moving sound source moves linked modulation without a playback loop", ()
   assert.equal(c.curves?.scale?.find((v) => v.frame === 40)?.value, 1.12);
   assert.deepEqual(a.beats, [10]);
 });
+
+test("Tracked pens preserve handle offsets and mosaics follow source coordinates", () => {
+  const { p, c } = fixture();
+  c.pen = {
+    points: [
+      [0.4, 0.25, 0.1, 0],
+      [0.6, 0.25, 0, 0],
+      [0.5, 0.6, 0, 0],
+    ],
+    feather: 0.01,
+    expansion: 0,
+    invert: false,
+  };
+  const motion = Array.from({ length: c.duration }, (_, i) =>
+    i ? [0.7, 0.4, 1.5] : [0.5, 0.25, 1],
+  );
+  pin(p, c.id, "pen", motion);
+  assert.ok(Math.abs(c.curves!.pen0![1].value - 0.55) < 1e-6);
+  assert.ok(Math.abs(c.curves!.pen2![1].value - 0.15) < 1e-6);
+  pin(p, c.id, "mosaic", motion);
+  assert.equal(c.effects![0].kind, 12);
+  assert.equal(c.curves!.mosaicX![1].value, 0.7);
+  assert.equal(c.curves!.mosaicSize![1].value, 0.14 * 1.5);
+});
+
+test("Silence cleanup rolls sound ahead and keeps the incoming phrase in sync", () => {
+  const { p, c } = fixture();
+  const spans = transcript(p, c);
+  const pause = cleanup(p, c, spans).filter((w) => w.pause);
+  ripple(p, c.id, pause, 2);
+  const v = p.tracks[0].clips[1],
+    a = p.tracks[2].clips[1];
+  assert.equal(a.start + 2, v.start);
+  assert.equal(a.duration - 2, v.duration);
+  assert.ok(Math.abs(a.sourceIn + 2 / p.fps - v.sourceIn) < 1e-7);
+  assert.equal(p.transitions[0].kind, "power");
+});
+test("Sub-bass follows the sampled envelope independently of drum markers", () => {
+  const { p, c } = fixture(),
+    a = p.tracks[2].clips[0];
+  const bass = Array(410).fill(0);
+  bass[100] = 1;
+  bind(p, c.id, a.id, [], { ...settings, source: "sub", bass, bassStart: 0 });
+  assert.equal(c.curves?.scale?.find((k) => k.frame === 30)?.value, 1.12);
+  assert.ok(!a.beatMarks?.length);
+});
+
+import { portraitSequence } from "../apps/web/src/studio/creative";
+test("Sequence portrait analysis is atomic and restarts tracking on every cut", async () => {
+  const { p, c } = fixture();
+  const second = insert(p, av, c.duration);
+  let shots = 0;
+  const commit = await portraitSequence(p, async <T>() => {
+    shots++;
+    return Array.from({ length: c.duration }, () => [
+      shots === 1 ? 0.25 : 0.75,
+      0.5,
+      1,
+    ]) as T;
+  });
+  assert.equal(shots, 2);
+  assert.equal(p.aspect, "16:9");
+  commit(p);
+  assert.equal(p.aspect, "9:16");
+  assert.ok(c.curves!.x![0].value > 0.5);
+  assert.ok(second.curves!.x![0].value < 0.5);
+});

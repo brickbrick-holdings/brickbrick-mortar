@@ -83,7 +83,7 @@ export function cleanup(p: Project, c: Clip, spans: Span[], opt = defaults) {
   }
   return cuts;
 }
-export function ripple(p: Project, id: string, cuts: Span[]) {
+export function ripple(p: Project, id: string, cuts: Span[], lead = 0) {
   const hit = locate(p, id);
   if (!hit || !cuts.length) throw Error("Select words or a pause to cut");
   const { c, t } = hit;
@@ -97,9 +97,12 @@ export function ripple(p: Project, id: string, cuts: Span[]) {
     if (w.start < c.start || w.end > c.start + c.duration || w.end <= w.start)
       throw Error("Transcript out of date");
     const prev = ranges.at(-1);
-    if (prev && w.start <= prev.end) prev.end = Math.max(prev.end, w.end);
-    else ranges.push({ ...w });
+    if (prev && w.start <= prev.end) {
+      prev.pause = prev.pause && w.pause;
+      prev.end = Math.max(prev.end, w.end);
+    } else ranges.push({ ...w });
   }
+  const joins: { id: string; available: number }[] = [];
   let next = id;
   for (const w of ranges.reverse()) {
     if (w.end < c.start + c.duration) split(p, id, w.end);
@@ -112,8 +115,49 @@ export function ripple(p: Project, id: string, cuts: Span[]) {
           ?.id ?? "";
     const l = sound?.clips.find((v) => v.start + v.duration === w.start),
       r = sound?.clips.find((v) => v.start === w.start);
-    if (l && r && Math.min(l.duration, r.duration) >= 2)
+    if (l && r && Math.min(l.duration, r.duration) >= 2) {
       seam(p, l.id, r.id, "power", 2);
+      if (
+        lead &&
+        w.pause &&
+        l.link &&
+        r.link &&
+        l.assetId === c.assetId &&
+        r.assetId === c.assetId
+      )
+        joins.push({ id: r.id, available: w.end - w.start });
+    }
+  }
+  // Roll only audio and only into verified silent handles. Keep the source
+  // clock at the video cut and the last sample of each right clip unchanged.
+  for (const { id: right, available } of joins) {
+    const r = sound?.clips.find((v) => v.id === right);
+    const l = sound?.clips.find((v) => v.start + v.duration === r?.start);
+    if (
+      !l ||
+      !r ||
+      [l, r].some(
+        (v) =>
+          v.reverse ||
+          v.keys.length ||
+          v.markers.length ||
+          v.fadeIn ||
+          v.fadeOut ||
+          Object.keys(v.curves ?? {}).length,
+      )
+    )
+      continue;
+    const n = Math.min(
+      lead,
+      available,
+      l.duration - 2,
+      Math.floor((r.sourceIn * p.fps) / r.speed),
+    );
+    if (n <= 0) continue;
+    l.duration -= n;
+    r.start -= n;
+    r.duration += n;
+    r.sourceIn -= (n * r.speed) / p.fps;
   }
   return next;
 }

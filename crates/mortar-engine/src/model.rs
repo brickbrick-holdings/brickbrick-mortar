@@ -593,7 +593,7 @@ pub struct EffectUnit {
 }
 impl EffectUnit {
     pub fn valid(&self) -> bool {
-        (1..=10).contains(&self.kind)
+        ((1..=10).contains(&self.kind) || self.kind == 12)
             && [self.amount, self.smooth, self.spill, self.choke]
                 .iter()
                 .chain(&self.color)
@@ -620,6 +620,10 @@ impl PenPath {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Modulator {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bass: Vec<f32>,
+    #[serde(default, rename = "bassStart", skip_serializing_if = "Option::is_none")]
+    pub bass_start: Option<f64>,
     pub audio: String,
     pub source: String,
     pub target: String,
@@ -630,7 +634,13 @@ pub struct Modulator {
 }
 impl Modulator {
     pub fn valid(&self) -> bool {
-        matches!(self.source.as_str(), "rms" | "kick" | "snare" | "hat")
+        self.bass.len() <= 60001
+            && self.bass.iter().all(|v| (0.0..=1.).contains(v))
+            && self.bass_start.is_none_or(|v| v.is_finite() && v >= 0.)
+            && matches!(
+                self.source.as_str(),
+                "rms" | "kick" | "snare" | "hat" | "sub"
+            )
             && matches!(
                 self.target.as_str(),
                 "scale" | "shake" | "bloom" | "aberration" | "exposure" | "blur" | "halation"

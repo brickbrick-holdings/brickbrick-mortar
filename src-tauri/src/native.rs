@@ -168,13 +168,25 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
         p.extend([len as f32, t.frame.floor() as f32]);
         for v in c.effects.iter().filter(|v| v.enabled) {
             let amount = value(c, &format!("fx{}", v.kind), t.frame, v.amount as f64).clamp(0., 1.);
+            let [r, g, b] = if v.kind == 12 {
+                ["mosaicX", "mosaicY", "mosaicSize"].map(|axis| {
+                    let i = match axis {
+                        "mosaicX" => 0,
+                        "mosaicY" => 1,
+                        _ => 2,
+                    };
+                    value(c, axis, t.frame, v.color[i] as f64).clamp(0., 1.) as f32
+                })
+            } else {
+                v.color
+            };
             p.extend([
                 v.kind as f32,
                 amount as f32,
                 v.radius,
-                v.color[0],
-                v.color[1],
-                v.color[2],
+                r,
+                g,
+                b,
                 v.smooth,
                 v.spill,
                 v.choke,

@@ -350,6 +350,19 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
                             *c += ((h & 65535) as f32 / 65535. - 0.5) * amt * (l * (1. - l)).sqrt()
                         }
                     }
+                    12 => {
+                        let block = (r + 0.5).floor().max(1.);
+                        let pixel = sample(
+                            ((x / block).floor() + 0.5) * block,
+                            ((y / block).floor() + 0.5) * block,
+                        );
+                        let dist = (x - key[0] * sw as f32).hypot(y - key[1] * sh as f32)
+                            / sw.min(sh) as f32;
+                        let t = ((dist - key[2] * 0.9) / (key[2] * 0.1 + 0.00001)).clamp(0., 1.);
+                        for i in 0..3 {
+                            fg[i] = mix(fg[i], pixel[i], amt * (1. - t * t * (3. - 2. * t)))
+                        }
+                    }
                     4 => {
                         fg[0] = mix(fg[0], sample(x + u * r, y + vv * r)[0], amt);
                         fg[2] = mix(fg[2], sample(x - u * r, y - vv * r)[2], amt)

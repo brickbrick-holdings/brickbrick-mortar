@@ -3,8 +3,9 @@
 ## In development
 
 - Click a transcript word to hear the cut at that point. Select a phrase and press Delete to ripple linked audio and video together.
-- Turn speech into word-timed titles, or map a kick, snare, hi-hat or the energy of a recording to editable visual keyframes.
-- Arrange effects in the Inspector, draw a mask in the Program monitor and follow a point with a title or portrait crop.
+- Turn speech into word-timed titles, or map a kick, snare, hi-hat, sub-bass or the energy of a recording to editable visual keyframes.
+- Arrange effects in the Inspector, draw a mask in the Program monitor and follow a point with a title, mask or mosaic. Reframe a shot or a sequence for portrait video.
+- Compare the original cut and the Director draft before applying edits. Silence cleanup can bring the next shot’s sound in just before the picture changes.
 - Keep alternate cuts in a single project. Align a second recording by waveform and export an individual track as WAV, FLAC or AAC.
 - Export HEVC Main 10 on supported hardware, or set CRF and a bitrate target for software H.264.
 

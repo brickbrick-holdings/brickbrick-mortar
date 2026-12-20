@@ -633,7 +633,7 @@ pub mod gpu {
                 ]
             })
             .collect::<Vec<_>>();
-        for kind in 1..=11 {
+        for kind in 1..=12 {
             let mut p = vec![
                 16., 16., 16., 16., 0.5, 0.5, 1., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
                 0., 0.5, 0.5, 1., 1., 0., 0., 1., 1., 1.,
@@ -652,6 +652,9 @@ pub mod gpu {
                 0.6,
                 0.02,
             ]);
+            if kind == 12 {
+                p[102..105].copy_from_slice(&[0.4, 0.6, 0.3]);
+            }
             if kind == 11 {
                 p.truncate(99);
                 for edge in [

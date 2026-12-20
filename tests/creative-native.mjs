@@ -78,7 +78,17 @@ export async function check({ page, root, invoke }) {
   await poll((p) => p.tracks[0].clips[0].effects?.[0]?.kind).toBe(1);
   await page.getByText("Point tracker", { exact: true }).click();
   const program = page.getByLabel("Program preview", { exact: true });
-  await page.getByLabel("Tracking destination").selectOption({ index: 1 });
+  await page.getByLabel("Tracking destination").selectOption("mosaic");
+  await btn("Choose tracking point").click();
+  await program.click();
+  await poll((p) => p.tracks[0].clips[0].curves?.mosaicX?.length).toBe(
+    c.duration,
+  );
+  await page.keyboard.press("Control+z");
+  await poll((p) => !p.tracks[0].clips[0].curves?.mosaicX).toBeTruthy();
+  await page
+    .getByLabel("Tracking destination")
+    .selectOption(p.tracks[1].clips[0].id);
   await btn("Choose tracking point").click();
   await program.click();
   await poll((p) => p.tracks[1].clips[0].curves?.x?.length).toBe(c.duration);

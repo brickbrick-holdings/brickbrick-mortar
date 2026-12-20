@@ -42,9 +42,14 @@ export function Transcript() {
   const lo = Math.min(...range),
     hi = Math.max(...range),
     chosen = lo < 0 ? [] : spans.slice(lo, hi + 1);
-  const cut = (items: Span[]) => {
+  const cut = (items: Span[], smooth = false) => {
     edit((d) => {
-      const selected = ripple(d, id, items);
+      const selected = ripple(
+        d,
+        id,
+        items,
+        smooth ? Math.min(2, Math.floor(config.pad * p.fps)) : 0,
+      );
       ui({ selected });
     });
     R([-1, -1]);
@@ -140,7 +145,7 @@ export function Transcript() {
             <button
               onClick={() => {
                 const list = cleanup(p, c, spans, config);
-                if (list.length) cut(list);
+                if (list.length) cut(list, true);
                 else error("No silences, fillers or repeated phrases found");
               }}
             >

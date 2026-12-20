@@ -24,6 +24,8 @@ export const effects = [
   "Sharpen",
   "Bloom",
   "Halation",
+  "", // Reserved for flattened path segments.
+  "Mosaic",
 ];
 export function addEffect(c: Clip, kind: number) {
   if (c.effects?.some((v) => v.kind === kind))
@@ -31,9 +33,9 @@ export function addEffect(c: Clip, kind: number) {
   (c.effects ??= []).push({
     kind,
     enabled: true,
-    amount: kind === 1 ? 0.18 : 0.4,
-    radius: kind === 8 ? 1 : 6,
-    color: kind === 1 ? [0, 1, 0] : [0, 0, 0],
+    amount: kind === 1 ? 0.18 : kind === 12 ? 1 : 0.4,
+    radius: kind === 8 ? 1 : kind === 12 ? 18 : 6,
+    color: kind === 1 ? [0, 1, 0] : kind === 12 ? [0.5, 0.5, 1] : [0, 0, 0],
     smooth: kind === 6 ? 0 : 0.14,
     spill: 0.5,
     choke: 0,
@@ -47,7 +49,7 @@ export const settings = {
   decay: 220,
   threshold: 0.2,
 };
-export type Binding = typeof settings;
+export type Binding = typeof settings & { bass?: number[]; bassStart?: number };
 export function audioSources(p: Project) {
   return p.tracks
     .filter((t) => t.kind === "audio")
@@ -91,14 +93,18 @@ export function bind(
   if (c.curves?.speed?.length || a.curves?.speed?.length)
     throw Error("Flatten speed ramps before binding");
   const signal = new Float32Array(c.duration);
-  if (s.source === "rms") {
+  if (s.source === "rms" || s.source === "sub") {
     for (let i = 0; i < c.duration; i++) {
       const n = c.start + i - a.start;
       if (n < 0 || n >= a.duration) continue;
       const seconds =
         a.sourceIn + ((a.reverse ? a.duration - 1 - n : n) * a.speed) / p.fps;
       signal[i] =
-        src.rms[Math.floor((seconds / src.durationSec) * src.rms.length)] ?? 0;
+        s.source === "sub"
+          ? (s.bass?.[Math.floor((seconds - (s.bassStart ?? 0)) * 100)] ?? 0)
+          : (src.rms[
+              Math.floor((seconds / src.durationSec) * src.rms.length)
+            ] ?? 0);
     }
   } else
     for (const h of hits) {
@@ -212,9 +218,27 @@ export function trackSource(
     y: 0.5 + ((y - c.y) * h) / (fit * asset.height),
   });
 }
+export async function portraitSequence(p: Project, invoke: Invoke) {
+  const paths = new Map<string, Motion>();
+  for (const t of p.tracks) {
+    if (t.kind !== "visual" || t.muted) continue;
+    for (const c of t.clips) {
+      const a = p.assets.find((v) => v.id === c.assetId);
+      if (a?.kind !== "video" || a.width / a.height <= 9 / 16) continue;
+      if (t.locked)
+        throw Error("Unlock all active video tracks before reframing");
+      paths.set(c.id, await trackSource(p, c, c.x, c.y, invoke));
+    }
+  }
+  if (!paths.size) throw Error("Place a landscape video in the sequence first");
+  return (d: Project) => {
+    for (const [id, path] of paths) pin(d, id, "", path);
+  };
+}
 export function pin(p: Project, id: string, target: string, points: Motion) {
+  const own = target === "matte" || target === "pen" || target === "mosaic";
   const hit = locate(p, id),
-    dest = locate(p, target || id);
+    dest = locate(p, own ? id : target || id);
   if (
     !hit ||
     !dest ||
@@ -237,7 +261,45 @@ export function pin(p: Project, id: string, target: string, points: Motion) {
         value: map(v, i),
       }))
       .filter((k) => k.frame >= 0 && k.frame < d.duration);
-  if (target) {
+  if (own) {
+    const curves = (d.curves ??= {});
+    const clamp = (n: number) => Math.max(0, Math.min(1, n));
+    if (target === "mosaic") {
+      if (!d.effects?.some((v) => v.kind === 12)) addEffect(d, 12);
+      const unit = d.effects!.find((v) => v.kind === 12)!;
+      unit.enabled = true;
+      unit.color = [points[0][0], points[0][1], 0.14];
+      curves.mosaicX = keys(([x]) => clamp(x));
+      curves.mosaicY = keys(([, y]) => clamp(y));
+      curves.mosaicSize = keys(([, , s]) => clamp(0.14 * s));
+    } else if (target === "matte") {
+      if (!d.matte?.shape)
+        throw Error("Choose a rectangle or ellipse mask first");
+      const m = d.matte;
+      curves.maskX = keys(([x]) => clamp(x));
+      curves.maskY = keys(([, y]) => clamp(y));
+      curves.maskWidth = keys(([, , s]) => Math.max(0.001, clamp(m.width * s)));
+      curves.maskHeight = keys(([, , s]) =>
+        Math.max(0.001, clamp(m.height * s)),
+      );
+    } else {
+      if (!d.pen || d.pen.points.length < 3)
+        throw Error("Close the pen mask before tracking");
+      d.pen.points.forEach((point, i) =>
+        point.forEach((v, j) => {
+          curves["pen" + (i * 4 + j)] = keys((pt) =>
+            Math.max(
+              -4,
+              Math.min(
+                4,
+                j < 2 ? pt[j] + (v - points[0][j]) * pt[2] : v * pt[2],
+              ),
+            ),
+          );
+        }),
+      );
+    }
+  } else if (target) {
     const x = keys(([x]) => c.x + ((x - 0.5) * fit * asset.width) / w);
     if (!x.length) throw Error("Target must overlap the tracked shot");
     d.curves = {
