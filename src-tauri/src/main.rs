@@ -197,6 +197,7 @@ mod looks;
 mod media;
 mod model;
 mod native;
+mod presets;
 mod projects;
 mod render;
 mod rhythm;
@@ -1097,6 +1098,10 @@ fn main() {
             webm::webm_pull,
             webm::webm_packets,
             looks::match_grade,
+            looks::match_shots,
+            native::local_words,
+            presets::import_preset,
+            presets::export_preset,
             looks::export_grade,
             master_audio,
             timeline_command,

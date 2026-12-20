@@ -1,4 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
+import { PresetLibrary, MomentResults } from "./LibraryTools";
 import { Share } from "./Share";
 import { Transcript } from "./Transcript";
 import "./creative.css";
@@ -19,6 +20,7 @@ import {
   Film,
   Type,
   Blend,
+  BookMarked,
   SlidersHorizontal,
   Captions,
   Plus,
@@ -66,6 +68,7 @@ const tabs = {
   Text: Type,
   Captions: Captions,
   Transitions: Blend,
+  Presets: BookMarked,
   Clip: SlidersHorizontal,
 };
 function Library() {
@@ -164,6 +167,7 @@ function Library() {
                 </button>
               ))}
             </div>
+            <MomentResults query={query} filter={filter} />
             <div className="assetgrid3">
               {p.assets
                 .filter(
@@ -259,6 +263,8 @@ function Library() {
                 ))}
             </div>
           </>
+        ) : s.bin === "Presets" ? (
+          <PresetLibrary />
         ) : s.bin === "Transitions" ? (
           <>
             <h2>Transitions</h2>

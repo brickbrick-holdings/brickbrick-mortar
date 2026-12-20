@@ -55,6 +55,63 @@ export async function check({ root, page, invoke }) {
   });
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const c = page.getByLabel("Program preview", { exact: true });
+  if (process.argv.includes("--library-tools")) {
+    const { project, revision } = await invoke("load_project");
+    const p = blank();
+    p.projectId = project.projectId;
+    p.fps = 30;
+    p.assets = [source, second];
+    const t = p.tracks.find((t) => t.kind === "visual");
+    const a = insert(p, source, 0, t.id, { start: 0, end: 3 });
+    a.exposure = 0.4;
+    const b = insert(p, second, 90, t.id, { start: 0, end: 3 });
+    await invoke("save_project", { project: p, revision });
+    await page.reload();
+    await expect(c).toHaveAttribute("data-frame", "0", { timeout: 15000 });
+    const select = (id) => page.locator('[data-clip-id="' + id + '"]').click();
+    await select(a.id);
+    await btn("Presets panel").click();
+    await page.getByLabel("Preset name").fill("Daylight");
+    await btn("Save from clip").click();
+    const saved = page.locator(".presets13 .item13").first();
+    await expect(saved).toContainText("Daylight");
+    await select(b.id);
+    await saved.click();
+    const read = async () =>
+      (await invoke("load_project")).project.tracks
+        .flatMap((t) => t.clips)
+        .find((c) => c.id === b.id);
+    await expect
+      .poll(async () => (await read()).exposure, { timeout: 6000 })
+      .toBe(0.4);
+    await btn("Match whole sequence").click();
+    await expect
+      .poll(async () => (await read()).wheels, { timeout: 12000 })
+      .toHaveLength(3);
+    await btn("Media panel").click();
+    await btn("Index locally").click();
+    await expect(btn("Index locally")).toBeEnabled({ timeout: 60000 });
+    await expect
+      .poll(
+        async () =>
+          (await invoke("load_project")).project.shotIndex?.[source.id]?.[0]
+            ?.histogram,
+        { timeout: 6000 },
+      )
+      .toHaveLength(12);
+    const shot = (await invoke("load_project")).project.shotIndex[source.id][0];
+    await page.getByLabel("Search media").fill(shot.incoming);
+    await expect(page.locator(".moments13 .item13").first()).toBeVisible();
+    await page.reload();
+    await btn("Presets panel").click();
+    await expect(saved).toContainText("Daylight");
+    await btn("Remove Daylight").click();
+    await expect(saved).toHaveCount(0);
+    console.log(
+      "PASS preset save, apply, reload and removal, OKLab batch matching, local shot indexing and search",
+    );
+    return;
+  }
   const cases = process.argv.includes("--stack-case")
     ? [process.argv[process.argv.indexOf("--stack-case") + 1]]
     : ["opaque", "pip", "offset"];

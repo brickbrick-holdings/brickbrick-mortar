@@ -68,6 +68,7 @@ export function libraryPointer(
   e: React.PointerEvent<HTMLElement>,
   asset: string,
   fx: Effect | "",
+  onDrop?: (lane: string, frame: number) => void,
 ) {
   if (e.button !== 0) return;
   const el = e.currentTarget,
@@ -109,6 +110,7 @@ export function libraryPointer(
       { capture: true, once: true },
     );
     const at = dropPosition(p.clientX, p.clientY);
+    if (at && onDrop) return onDrop(at.id, at.frame);
     if (at)
       window.dispatchEvent(
         new CustomEvent("mortar-library-drop", {

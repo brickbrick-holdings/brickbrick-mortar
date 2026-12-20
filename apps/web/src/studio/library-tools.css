@@ -1,0 +1,77 @@
+.studio3 .library3 > nav {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.studio3 .library3 > nav button {
+  flex-shrink: 0;
+}
+.presets13,
+.moments13 {
+  display: grid;
+  gap: 6px;
+  min-inline-size: 0;
+  border: none;
+  margin: 0 0 8px;
+  padding: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.presets13 legend {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.presets13 > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  align-items: center;
+  min-width: 0;
+}
+.presets13 > div > button:first-child {
+  flex: 1;
+  min-width: 52px;
+}
+.presets13 button,
+.moments13 button {
+  white-space: normal;
+  height: auto;
+  min-height: 27px;
+}
+.presets13 input {
+  width: 100%;
+  min-width: 0;
+  background: var(--well);
+}
+.library3 .item13 {
+  display: grid;
+  gap: 3px;
+  grid-template-columns: minmax(0, 1fr);
+  text-align: left;
+  min-width: 0;
+  padding: 6px;
+  background: var(--well);
+  cursor: grab;
+  touch-action: none;
+}
+.library3 .item13:hover {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+.library3 .item13 > * {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.moments13 h3,
+.presets13 h3 {
+  font-size: 12px;
+  margin: 6px 0 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.moments13 small,
+.presets13 small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}

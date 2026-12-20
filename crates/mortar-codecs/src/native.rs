@@ -35,6 +35,7 @@ pub struct FrameSurface<'a> {
     pub width: u32,
     pub height: u32,
     // 0 RGBA, 1 limited 601, 2 limited 709, -1 BGRA.
+    // 3 P010 709, 4 P010 BT.2020 PQ, 5 P010 601.
     pub format: f32,
 }
 impl<'a> FrameSurface<'a> {
@@ -52,6 +53,17 @@ pub struct Reader {
     still: Option<image::RgbaImage>,
 }
 impl Reader {
+    /// Request a high precision video surface. Never upgrade a decoded
+    /// eight-bit HEVC image to a nominal ten-bit surface.
+    pub fn high_precision(path: &Path) -> Result<Self> {
+        if inspect(path)?.still {
+            return Self::open(path);
+        }
+        Ok(Self {
+            data: Some(platform::Reader::high_precision(path)?),
+            still: None,
+        })
+    }
     pub fn surface(path: &Path) -> Result<Self> {
         #[cfg(windows)]
         if !inspect(path)?.still {
@@ -98,6 +110,10 @@ impl Reader {
                 height,
                 format,
             });
+        }
+        #[cfg(not(windows))]
+        if self.data.as_ref().is_some_and(|r| r.packed.is_some()) {
+            return self.data.as_mut().unwrap().at_p010(seconds);
         }
         #[cfg(target_os = "macos")]
         if let Some(r) = &mut self.data {

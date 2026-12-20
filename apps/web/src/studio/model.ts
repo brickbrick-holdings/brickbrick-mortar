@@ -10,6 +10,8 @@ export type Shot = {
   framing?: string;
   lighting?: string;
   quality_score?: number;
+  histogram?: number[];
+  tags?: string[];
   motion_direction?: string;
 };
 export type Kind = "visual" | "audio";
@@ -189,6 +191,7 @@ export const transitions = {
   circleclose: "Circle close",
   zoomin: "Zoom in",
   zoomout: "Zoom out",
+  morph: "Optical-Flow Morph Cut",
   power: "Constant power",
   exponential: "Exponential fade",
 };
@@ -323,7 +326,13 @@ export function place(t: Track, c: Clip) {
     throw Error("That range is occupied");
   t.clips.push(c);
 }
-export function insert(p: Project, a: Asset, at: number, tid?: string) {
+export function insert(
+  p: Project,
+  a: Asset,
+  at: number,
+  tid?: string,
+  range?: { start: number; end: number },
+) {
   const t = tid
     ? p.tracks.find((t) => t.id === tid)
     : p.tracks.find(
@@ -343,6 +352,18 @@ export function insert(p: Project, a: Asset, at: number, tid?: string) {
       : Math.max(1, Math.floor(a.durationSec * p.fps + 0.0001)),
   );
   c.assetId = a.id;
+  if (range) {
+    const stop = Math.min(a.durationSec, range.end);
+    if (
+      !Number.isFinite(range.start) ||
+      !Number.isFinite(stop) ||
+      range.start < 0 ||
+      stop - range.start < 1 / p.fps - 1e-7
+    )
+      throw Error("Choose a source range of at least one frame");
+    c.sourceIn = range.start;
+    c.duration = Math.max(1, Math.floor((stop - range.start) * p.fps + 1e-7));
+  }
   place(t, c);
   if (t.kind === "visual" && a.hasAudio) {
     const companion = { ...c, id: uid(), keys: [], markers: [], link: uid() };

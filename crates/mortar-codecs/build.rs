@@ -30,13 +30,19 @@ fn main() {
         println!("cargo:rerun-if-changed=src/apple.m");
     } else {
         let flags = Command::new("pkg-config")
-            .args(["--cflags", "gstreamer-app-1.0"])
+            .args(["--cflags", "gstreamer-app-1.0", "gstreamer-video-1.0"])
             .output()
             .expect("pkg-config");
         assert!(flags.status.success(), "Install GStreamer app headers");
         cc.args(String::from_utf8(flags.stdout).unwrap().split_whitespace())
             .arg("src/linux.c");
-        for l in ["gstapp-1.0", "gstreamer-1.0", "gobject-2.0", "glib-2.0"] {
+        for l in [
+            "gstvideo-1.0",
+            "gstapp-1.0",
+            "gstreamer-1.0",
+            "gobject-2.0",
+            "glib-2.0",
+        ] {
             println!("cargo:rustc-link-lib={l}")
         }
         println!("cargo:rerun-if-changed=src/linux.c");

@@ -560,6 +560,7 @@ impl Project {
                             "circleclose",
                             "zoomin",
                             "zoomout",
+                            "morph",
                         ]
                         .contains(&tr.kind.as_str())
                 }

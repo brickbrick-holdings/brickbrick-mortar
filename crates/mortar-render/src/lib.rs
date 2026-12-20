@@ -393,9 +393,13 @@ pub mod gpu {
                     return Err("Unsupported layer".into());
                 }
                 let (w, h) = (p[2] as usize, p[3] as usize);
-                if src.len != w * h * 4
-                    && !(p[14] > 0. && (w | h) & 1 == 0 && src.len == w * h * 3 / 2)
-                {
+                let consistent = if p[14] >= 3. {
+                    matches!(p[14], 3. | 4. | 5.) && (w | h) & 1 == 0 && src.len == w * h * 3
+                } else {
+                    src.len == w * h * 4
+                        || p[14] > 0. && (w | h) & 1 == 0 && src.len == w * h * 3 / 2
+                };
+                if !consistent {
                     return Err("Inconsistent input dimensions".into());
                 }
             }
@@ -761,6 +765,71 @@ pub mod gpu {
                 assert!(x.iter().zip(&y).all(|(u, v)| u.abs_diff(*v) <= 1));
                 assert_eq!(x[16 * 4], ((16. - 4. * t) * 7.) as u8)
             }
+        }
+    }
+    #[test]
+    fn p010_ramp_preserves_ten_bit_luma() {
+        let gpu = pollster::block_on(Compositor::new()).unwrap();
+        let width = 878;
+        let levels = (64u16..=940).chain([940]).collect::<Vec<_>>();
+        let src = levels
+            .iter()
+            .copied()
+            .cycle()
+            .take(width * 2)
+            .chain(std::iter::repeat_n(512, width))
+            .flat_map(|v| (v << 6).to_le_bytes())
+            .collect::<Vec<u8>>();
+        let img = gpu.upload_surface(&src).unwrap();
+        for (fmt, mode) in [(3., 4), (4., 2)] {
+            let p = [
+                width as f32,
+                2.,
+                width as f32,
+                2.,
+                0.5,
+                0.5,
+                1.,
+                0.,
+                1.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                fmt,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.5,
+                0.5,
+                1.,
+                1.,
+                0.,
+                0.,
+                1.,
+                1.,
+            ];
+            let out = gpu.layers_p010(None, &[(&img, &p)], mode).unwrap();
+            let values = out
+                .chunks_exact(2)
+                .take(width)
+                .map(|v| u16::from_le_bytes([v[0], v[1]]) >> 6)
+                .collect::<Vec<_>>();
+            let unique = values
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let difference = values
+                .iter()
+                .zip(&levels)
+                .map(|(x, y)| x.abs_diff(*y))
+                .max()
+                .unwrap();
+            println!("P010 {fmt}, {unique} distinct codes, max error {difference}");
+            assert!(unique >= 850 && difference <= 1);
         }
     }
     #[test]

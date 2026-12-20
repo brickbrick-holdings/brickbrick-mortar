@@ -94,7 +94,7 @@ pub async fn sync_preview_project(app: AppHandle, revision: String, project: Pro
                         super::scrub::schedule(a, path.clone(), c.source_in);
                         if visual.len() == 1 {
                             let key = format!("{}:surface:{}", c.id, path.display());
-                            if let Ok(r) = scene.readers.local(&key, &path, false) {
+                            if let Ok(r) = scene.readers.local(&key, &path, false, false) {
                                 *scene.metrics.decodes.entry(c.id.clone()).or_default() += 1;
                                 if let Ok(pic) = r.frame_surface(c.source_in) {
                                     if let Ok(handle) =

@@ -7,6 +7,8 @@
 @property(nonatomic,strong) AVAssetReader *reader;
 @property(nonatomic,strong) AVAssetReaderTrackOutput *output;
 @property BOOL audio;
+@property BOOL ten;
+@property int format;
 @property double last;
 @property double until;
 @end
@@ -16,8 +18,10 @@ void mort_close(void *raw){@autoreleasepool{
  MortarTrack *d=(__bridge_transfer MortarTrack *)raw;
  [d.reader cancelReading];
 }}
-void *mort_open(const char *path,int audio,int *width,int *height,int *has_audio,double *duration){@autoreleasepool{
+int mort_surface_format(void *raw){MortarTrack *d=(__bridge MortarTrack *)raw;return d.format;}
+void *mort_open(const char *path,int mode,int *width,int *height,int *has_audio,double *duration){@autoreleasepool{
  MortarTrack *d=[MortarTrack new];
+ int audio=mode==1;d.ten=mode==2;
  d.asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]] options:nil];
  d.audio=audio;d.track=[d.asset tracksWithMediaType:audio?AVMediaTypeAudio:AVMediaTypeVideo].firstObject;
  if(!d.track)return NULL;
@@ -32,7 +36,7 @@ int mort_read(void *raw,double pos,unsigned char *out,int cap){@autoreleasepool{
  [d.reader cancelReading];d.reader=[[AVAssetReader alloc] initWithAsset:d.asset error:NULL];
  NSDictionary *settings=d.audio?
  @{AVFormatIDKey:@(kAudioFormatLinearPCM),AVSampleRateKey:@48000,AVNumberOfChannelsKey:@2,AVLinearPCMBitDepthKey:@32,AVLinearPCMIsFloatKey:@YES,AVLinearPCMIsNonInterleaved:@NO}:
- @{(id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA)};
+ @{(id)kCVPixelBufferPixelFormatTypeKey:@(d.ten?kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:kCVPixelFormatType_32BGRA)};
  d.output=[[AVAssetReaderTrackOutput alloc] initWithTrack:d.track outputSettings:settings];
  if(![d.reader canAddOutput:d.output])return -1;
  [d.reader addOutput:d.output];
@@ -55,6 +59,19 @@ int mort_read(void *raw,double pos,unsigned char *out,int cap){@autoreleasepool{
  CVPixelBufferRef image=CMSampleBufferGetImageBuffer(sample);
  if(!image||CVPixelBufferLockBaseAddress(image,kCVPixelBufferLock_ReadOnly)!=0){CFRelease(sample);return -1;}
  size_t w=CVPixelBufferGetWidth(image),h=CVPixelBufferGetHeight(image),step=CVPixelBufferGetBytesPerRow(image);
+ if(d.ten){
+    int valid=w*h*3==cap && !((w|h)&1) && CVPixelBufferGetPixelFormatType(image)==kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange && CVPixelBufferGetPlaneCount(image)==2;
+    CFTypeRef tf=CVBufferGetAttachment(image,kCVImageBufferTransferFunctionKey,NULL);
+    CFTypeRef matrix=CVBufferGetAttachment(image,kCVImageBufferYCbCrMatrixKey,NULL);
+    d.format=tf&&CFEqual(tf,kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)?4:matrix&&CFEqual(matrix,kCVImageBufferYCbCrMatrix_ITU_R_601_4)?5:3;
+    for(size_t plane=0;valid&&plane<2;plane++){
+        const unsigned char *ptr=CVPixelBufferGetBaseAddressOfPlane(image,plane);
+        size_t stride=CVPixelBufferGetBytesPerRowOfPlane(image,plane),rows=plane?h/2:h;
+        if(!ptr||stride<w*2||CVPixelBufferGetHeightOfPlane(image,plane)<rows){valid=0;break;}
+        for(size_t y=0;y<rows;y++)memcpy(out+(y+(plane?h:0))*w*2,ptr+y*stride,w*2);
+    }
+    CVPixelBufferUnlockBaseAddress(image,kCVPixelBufferLock_ReadOnly);CFRelease(sample);return valid?cap:-1;
+ }
  unsigned char *src=CVPixelBufferGetBaseAddress(image);
  if(w*h*4==cap&&src&&step>=w*4){
  for(size_t y=0;y<h;y++)memcpy(out+y*w*4,src+y*step,w*4);

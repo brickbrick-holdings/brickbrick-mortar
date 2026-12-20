@@ -257,6 +257,8 @@ pub struct Reader {
     scrub_interval: i64,
     stride: i32,
     pub yuv: bool,
+    ten: bool,
+    pq: bool,
     packed: Vec<u8>,
     rows: usize,
     pub matrix: f32,
@@ -267,23 +269,53 @@ impl Reader {
         Self::format(path, false)
     }
     pub fn format(path: &Path, yuv: bool) -> Result<Self> {
+        Self::create(path, yuv, false)
+    }
+    pub fn high_precision(path: &Path) -> Result<Self> {
+        Self::create(path, true, true)
+    }
+    fn create(path: &Path, yuv: bool, mut ten: bool) -> Result<Self> {
         let _apartment = apartment()?;
         let r = source_mode(path, yuv).or_else(|_| source(path))?;
         unsafe {
-            select(
+            let native = r.GetNativeMediaType(V, 0).map_err(msg)?;
+            // The built-in AVC decoder on Windows supports baseline, main and
+            // high profiles at eight bits. Do not request an upconverted P010.
+            if ten
+                && native.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_H264)
+                && native
+                    .GetUINT32(&MF_MT_MPEG2_PROFILE)
+                    .is_ok_and(|p| matches!(p, 66 | 77 | 88 | 100))
+            {
+                ten = false;
+            }
+            let pq = native.GetUINT32(&MF_MT_TRANSFER_FUNCTION).ok()
+                == Some(MFVideoTransFunc_2084.0 as u32);
+            let selected = select(
                 &r,
                 V,
                 media(
                     MFMediaType_Video,
-                    if yuv {
+                    if ten {
+                        MFVideoFormat_P010
+                    } else if yuv {
                         MFVideoFormat_NV12
                     } else {
                         MFVideoFormat_RGB32
                     },
                 )
                 .map_err(msg)?,
-            )
-            .map_err(msg)?;
+            );
+            if selected.is_err()
+                && ten
+                && native.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_H264)
+                && !native
+                    .GetUINT32(&MF_MT_MPEG2_PROFILE)
+                    .is_ok_and(|p| p > 100)
+            {
+                return Self::format(path, true);
+            }
+            selected.map_err(msg)?;
             let t = r.GetCurrentMediaType(V).map_err(msg)?;
             let size = t.GetUINT64(&MF_MT_FRAME_SIZE).map_err(msg)?;
             let (w, h) = ((size >> 32) as u32, size as u32);
@@ -296,7 +328,13 @@ impl Reader {
             let stride = t
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                 .map(|s| s as i32)
-                .unwrap_or(if yuv { w as i32 } else { -(w as i32) * 4 });
+                .unwrap_or(if ten {
+                    w as i32 * 2
+                } else if yuv {
+                    w as i32
+                } else {
+                    -(w as i32) * 4
+                });
             let rate = t.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30 << 32 | 1);
             let period =
                 (CLOCK * (rate as u32) as f64 / ((rate >> 32).max(1) as f64)).round() as i64;
@@ -313,6 +351,8 @@ impl Reader {
                 period,
                 stride,
                 yuv,
+                ten,
+                pq,
                 packed: Vec::new(),
                 rows: h as usize,
                 matrix: match t.GetUINT32(&MF_MT_YUV_MATRIX) {
@@ -326,6 +366,9 @@ impl Reader {
         }
     }
     pub fn at(&mut self, t: f64) -> Result<&image::RgbaImage> {
+        if self.ten {
+            return Err("Use frame_surface to preserve P010 precision".into());
+        }
         self.decode(t)?;
         if self.yuv {
             let w = self.image.width() as usize;
@@ -346,7 +389,17 @@ impl Reader {
             &self.packed,
             self.image.width(),
             self.image.height(),
-            self.matrix,
+            if self.ten {
+                if self.pq {
+                    4.
+                } else if self.matrix == 1. {
+                    5.
+                } else {
+                    3.
+                }
+            } else {
+                self.matrix
+            },
         ))
     }
     fn decode(&mut self, t: f64) -> Result<()> {
@@ -391,6 +444,13 @@ impl Reader {
                 {
                     let media = self.r.GetCurrentMediaType(V).map_err(msg)?;
                     let size = media.GetUINT64(&MF_MT_FRAME_SIZE).map_err(msg)?;
+                    if self.ten {
+                        if media.GetGUID(&MF_MT_SUBTYPE).map_err(msg)? != MFVideoFormat_P010 {
+                            return Err("Decoder lost P010 precision".into());
+                        }
+                        self.pq |= media.GetUINT32(&MF_MT_TRANSFER_FUNCTION).ok()
+                            == Some(MFVideoTransFunc_2084.0 as u32);
+                    }
                     self.stride = media
                         .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                         .map(|x| x as i32)
@@ -434,13 +494,14 @@ impl Reader {
                 }
                 let data = std::slice::from_raw_parts(ptr, len as usize);
                 if self.yuv {
+                    let w = if self.ten { 2 * w } else { w };
                     if self.rows < h
                         || stride < w
                         || stride > 65536
                         || self.rows > 65536
                         || data.len() < stride * (self.rows + h / 2)
                     {
-                        return Err("Truncated NV12 surface".into());
+                        return Err("Truncated YUV surface".into());
                     }
                     let n = w * h;
                     self.packed.resize(n * 3 / 2, 0);

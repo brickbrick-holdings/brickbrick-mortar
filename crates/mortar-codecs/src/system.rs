@@ -14,6 +14,7 @@ extern "C" {
         a: *mut i32,
         t: *mut f64,
     ) -> *mut c_void;
+    fn mort_surface_format(raw: *mut c_void) -> i32;
     fn mort_close(raw: *mut c_void);
     fn mort_read(raw: *mut c_void, at: f64, out: *mut u8, len: i32) -> i32;
 }
@@ -25,13 +26,15 @@ impl Drop for Track {
 }
 impl Track {
     fn open(p: &Path, audio: bool) -> Result<(Self, Info)> {
+        Self::mode(p, audio as i32)
+    }
+    fn mode(p: &Path, mode: i32) -> Result<(Self, Info)> {
+        let audio = mode == 1;
         let path = CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
         let (mut w, mut h, mut a, mut t) = (0, 0, 0, 0.);
         let handle = Self(
-            NonNull::new(unsafe {
-                mort_open(path.as_ptr(), audio as i32, &mut w, &mut h, &mut a, &mut t)
-            })
-            .ok_or("No system decoder for this stream. Use compatibility mode in Settings.")?,
+            NonNull::new(unsafe { mort_open(path.as_ptr(), mode, &mut w, &mut h, &mut a, &mut t) })
+                .ok_or("No system decoder for this stream. Use compatibility mode in Settings.")?,
         );
         if !(0.001..=86400.).contains(&t)
             || !audio && (w < 1 || h < 1 || w as i64 * h as i64 > 64_000_000)
@@ -61,21 +64,51 @@ pub fn inspect(p: &Path) -> Result<Info> {
 }
 pub struct Reader {
     track: Track,
+    pub packed: Option<Vec<u8>>,
     image: image::RgbaImage,
     #[cfg(target_os = "macos")]
     rgba: image::RgbaImage,
 }
 impl Reader {
     pub fn open(p: &Path) -> Result<Self> {
-        let (track, i) = Track::open(p, false)?;
+        Self::create(p, false)
+    }
+    pub fn high_precision(p: &Path) -> Result<Self> {
+        Self::create(p, true)
+    }
+    fn create(p: &Path, high: bool) -> Result<Self> {
+        let (track, i) = Track::mode(p, if high { 2 } else { 0 })?;
+        if high && (i.width | i.height) & 1 != 0 {
+            return Err("P010 requires even dimensions".into());
+        }
         Ok(Self {
             track,
+            packed: high.then(|| vec![0; i.width as usize * i.height as usize * 3]),
             image: image::RgbaImage::new(i.width, i.height),
             #[cfg(target_os = "macos")]
             rgba: image::RgbaImage::new(0, 0),
         })
     }
+    pub fn at_p010(&mut self, t: f64) -> Result<super::FrameSurface<'_>> {
+        let data = self.packed.as_mut().ok_or("Expected a P010 decoder")?;
+        if self.track.read(t, data)? != data.len() {
+            return Err("Incomplete P010 video frame".into());
+        }
+        let format = unsafe { mort_surface_format(self.track.0.as_ptr()) };
+        if !(3..=5).contains(&format) {
+            return Err("Unexpected video format".into());
+        }
+        Ok(super::FrameSurface {
+            bytes: data,
+            width: self.image.width(),
+            height: self.image.height(),
+            format: format as f32,
+        })
+    }
     pub fn at(&mut self, t: f64) -> Result<&image::RgbaImage> {
+        if self.packed.is_some() {
+            return Err("Use frame_surface for P010".into());
+        }
         #[cfg(target_os = "macos")]
         {
             self.native_at(t)?;

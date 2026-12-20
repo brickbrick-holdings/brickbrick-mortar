@@ -188,6 +188,93 @@ fn frame(path: PathBuf, t: f64) -> R<RgbaImage> {
     let src = reader.at(t)?;
     Ok(image::imageops::thumbnail(src, 384, 216))
 }
+/// Keep only the previous corrected thumbnail in memory. A locked track cannot
+/// be the target of a batch, even if selected while the inspector is open.
+#[tauri::command]
+pub async fn match_shots(
+    st: State<'_, Studio>,
+    project: crate::model::Project,
+    selected: Option<String>,
+) -> R<Vec<(String, ColorGrade)>> {
+    project.validate()?;
+    let mut sets = vec![];
+    let mut bus = mortar_context::audio::Bus::default();
+    for track in project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == "visual" && !t.locked)
+    {
+        let mut clips = track
+            .clips
+            .iter()
+            .filter(|c| {
+                !c.disabled
+                    && !c.adjustment
+                    && c.asset_id.as_ref().is_some_and(|id| {
+                        project
+                            .assets
+                            .iter()
+                            .any(|a| a.id == *id && a.kind == "video")
+                    })
+            })
+            .collect::<Vec<_>>();
+        clips.sort_by_key(|c| c.start);
+        let range = if let Some(id) = selected.as_ref() {
+            let Some(i) = clips.iter().position(|c| c.id == *id) else {
+                continue;
+            };
+            if i == 0 {
+                return Err("Choose a shot with a previous video on this track".into());
+            }
+            &clips[i - 1..=i]
+        } else {
+            &clips[..]
+        };
+        if range.len() < 2 {
+            continue;
+        }
+        let mut rows = vec![];
+        for &c in range {
+            let path = st.source(c.asset_id.as_deref().ok_or("No shot source")?)?;
+            rows.push((
+                path,
+                bus.source(c, (c.duration - 1) as f64 * 0.5, project.fps),
+                c.clone(),
+            ));
+        }
+        sets.push(rows);
+    }
+    if sets.is_empty() {
+        return Err("Choose two video shots on an unlocked track".into());
+    }
+    let root = st.root.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut result = vec![];
+        for track in sets {
+            let mut previous = None;
+            for (path, t, mut clip) in track {
+                let mut shot = frame(path, t)?;
+                if let Some(target) = &previous {
+                    let g = match_reference(&shot, target)?;
+                    clip.exposure = g.exposure as f64;
+                    clip.contrast = g.contrast as f64;
+                    clip.temperature = g.temperature as f64;
+                    clip.saturation = g.saturation as f64;
+                    clip.wheels = Some(g.wheels);
+                    clip.look.clear();
+                    clip.color_curves = None;
+                    result.push((clip.id.clone(), g));
+                }
+                apply_table(&mut shot, grade(&root, &clip)?);
+                previous = Some(shot);
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(msg)?
+}
+
 #[tauri::command]
 pub async fn match_grade(
     st: State<'_, Studio>,

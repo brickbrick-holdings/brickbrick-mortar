@@ -121,11 +121,19 @@ impl Bank {
         }
         self.0.push_back((key, value));
     }
-    pub fn local(&mut self, key: &str, path: &Path, rgb: bool) -> R<&mut mortar_codecs::Reader> {
+    pub fn local(
+        &mut self,
+        key: &str,
+        path: &Path,
+        rgb: bool,
+        high: bool,
+    ) -> R<&mut mortar_codecs::Reader> {
         let reader = match self.take(key) {
             Some(Slot::Local(r)) => r,
             _ => Box::new(if rgb {
                 mortar_codecs::Reader::open(path)?
+            } else if high {
+                mortar_codecs::Reader::high_precision(path)?
             } else {
                 mortar_codecs::Reader::surface(path)?
             }),
@@ -136,7 +144,7 @@ impl Bank {
             _ => unreachable!(),
         }
     }
-    fn request(&mut self, key: String, path: PathBuf, at: f64) -> R<Reply> {
+    fn request(&mut self, key: String, path: PathBuf, at: f64, high: bool) -> R<Reply> {
         let sender = match self.take(&key) {
             Some(Slot::Lane(tx)) => tx,
             _ => {
@@ -148,7 +156,11 @@ impl Bank {
                         while let Ok((at, done)) = rx.recv() {
                             let result = (|| {
                                 if reader.is_none() {
-                                    reader = Some(mortar_codecs::Reader::surface(&path)?)
+                                    reader = Some(if high {
+                                        mortar_codecs::Reader::high_precision(&path)?
+                                    } else {
+                                        mortar_codecs::Reader::surface(&path)?
+                                    })
                                 }
                                 let f = reader.as_mut().unwrap().frame_surface(at)?;
                                 Ok(Picture {
@@ -202,6 +214,7 @@ impl Scene {
         active: &[(&Clip, Timing)],
         w: u32,
         h: u32,
+        high: bool,
     ) -> R<HashMap<String, Source>> {
         let mut plans = HashMap::new();
         let mut decode = Vec::new();
@@ -269,7 +282,13 @@ impl Scene {
             let key = format!(
                 "{}:{}:{}",
                 c.id,
-                if interpolate { "rgb" } else { "surface" },
+                if interpolate {
+                    "rgb"
+                } else if high {
+                    "p010"
+                } else {
+                    "surface"
+                },
                 path.display()
             );
             if self.preview {
@@ -303,7 +322,11 @@ impl Scene {
             }
             for id in decode {
                 let r = plans.get_mut(&id).unwrap();
-                r.pending = Some(self.readers.request(r.key.clone(), r.path.clone(), r.at)?);
+                r.pending =
+                    Some(
+                        self.readers
+                            .request(r.key.clone(), r.path.clone(), r.at, high)?,
+                    );
             }
         }
         Ok(plans)

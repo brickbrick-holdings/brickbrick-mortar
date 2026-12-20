@@ -1,5 +1,13 @@
 # What’s new in Mortar
 
+## Unreleased
+
+- Play stacked clips and picture-in-picture edits more smoothly. Mortar skips hidden video and reads overlapping sections of the same file independently.
+- Ask Director for a cut, preview the draft, then refine it before keeping or discarding it. Save prompts you use often as recipes.
+- Find a moment by spoken words, shot descriptions, movement or color. Drag the matching range from Media straight onto the timeline.
+- Save a grade, effects and audio reactions together in a portable preset. Match a shot to the previous clip or balance a sequence in one pass.
+- Smooth a jump cut with Optical-Flow Morph Cut. On supported hardware, Main 10 exports can read 10-bit video directly into the floating-point compositor.
+
 ## [0.12.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.12.0)
 
 **Cut to the beat, down to the hit.** Zoom in to see individual transients, expand a track to separate left and right channels, or switch to rectified waveforms to spot quiet dialogue. Half and quarter resolution previews respond faster when you jump around a sequence.

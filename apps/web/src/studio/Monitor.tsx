@@ -491,6 +491,7 @@ export function Monitor() {
           let zoom = 1;
           if (
             fx === "fade" ||
+            fx === "morph" ||
             fx === "hblur" ||
             fx === "flash" ||
             fx === "zoomin" ||

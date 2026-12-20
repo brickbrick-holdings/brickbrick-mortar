@@ -54,6 +54,7 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
     let u = t.mix;
     if t.incoming {
         match t.effect {
+            "morph" => {}
             "wipeleft" => mask = 1.,
             "wiperight" => mask = 2.,
             "diagonal" => mask = 3.,
@@ -348,8 +349,19 @@ impl Scene {
             }
             self.metrics.culled += skip as u64;
         }
-        let mut plans = self.plan(st, p, &active, w, h)?;
+        let high = matches!(format, Output::P010(_));
+        let mut plans = self.plan(st, p, &active, w, h, high)?;
+        // Each side of a morph is graded, cropped and transformed against the
+        // same background. Higher tracks stay sharp and are composited once.
+        let mut outgoing = None;
         for (c, t) in active {
+            let morph = t.effect == "morph";
+            let background = if morph && !t.incoming {
+                canvas = flatten(canvas, &mut pending)?;
+                Some(canvas.clone())
+            } else {
+                None
+            };
             let at = plans
                 .get(&c.id)
                 .map(|x| x.at)
@@ -366,7 +378,7 @@ impl Scene {
                 #[cfg(not(windows))]
                 let quick_frame: Option<FrameSurface<'_>> = None;
                 if r.interpolate {
-                    let reader = self.readers.local(&r.key, &r.path, true)?;
+                    let reader = self.readers.local(&r.key, &r.path, true, false)?;
                     let cadence = reader.frame_period().unwrap_or(1. / p.fps);
                     let base = (at / cadence + 1e-7).floor() * cadence;
                     let phase = ((at - base) / cadence).clamp(0., 1.) as f32;
@@ -395,7 +407,7 @@ impl Scene {
                         pic.surface()
                     } else {
                         self.readers
-                            .local(&r.key, &r.path, false)?
+                            .local(&r.key, &r.path, false, high)?
                             .frame_surface(at)?
                     }
                 }
@@ -534,7 +546,8 @@ impl Scene {
                         handle
                     }
                 };
-                if pending.len() == 8 {
+                // Main 10 keeps the full stack on the floating-point ping-pong textures.
+                if !high && pending.len() == 8 {
                     canvas = flatten(canvas, &mut pending)?
                 }
                 pending.push((handle, params));
@@ -544,6 +557,29 @@ impl Scene {
                 }
                 canvas = mortar_render::reference::layer(&canvas, img.bytes, &params)?;
             }
+            if let Some(bg) = background {
+                outgoing = Some((c.id.clone(), flatten(canvas, &mut pending)?));
+                canvas = bg;
+            } else if morph && t.incoming {
+                if let Some((_, from)) = outgoing.take().filter(|(id, _)| {
+                    p.transitions
+                        .iter()
+                        .any(|tr| tr.left == *id && tr.right == c.id)
+                }) {
+                    let to = flatten(canvas, &mut pending)?;
+                    canvas = match device {
+                        Some(g) => g.interpolate(&from, &to, w, h, t.mix as f32, true)?,
+                        None => {
+                            mortar_render::flow::interpolate(&from, &to, w, h, t.mix as f32, true)?
+                        }
+                    };
+                }
+            } else if let Some((_, prior)) = outgoing.take() {
+                canvas = prior;
+            }
+        }
+        if let Some((_, prior)) = outgoing {
+            canvas = prior
         }
         // Keep intermediate batches, adjustments and nested sequences in RGBA.
         // The final MP4 pass only needs 1.5 bytes per pixel on the CPU.
@@ -804,6 +840,73 @@ pub fn export(
     Ok(())
 }
 
+// Hue bins follow the media search vocabulary. Keep low-chroma pixels
+// separate so gray pavement, shadows and white titles do not vote for red.
+fn histogram(frame: &RgbaImage) -> [u32; 12] {
+    let mut bins = [0; 12];
+    for i in 0..64 * 36 {
+        let [r, g, b, _] = frame
+            .get_pixel(i % 64 * frame.width() / 64, i / 64 * frame.height() / 36)
+            .0
+            .map(f32::from);
+        let v = r.max(g).max(b);
+        let d = v - r.min(g).min(b);
+        let bin = if v < 38. {
+            8
+        } else if d < v * 0.17 {
+            if v > 208. {
+                10
+            } else {
+                9
+            }
+        } else {
+            let hue = 60.
+                * (if r == v {
+                    (g - b) / d
+                } else if g == v {
+                    2. + (b - r) / d
+                } else {
+                    4. + (r - g) / d
+                })
+                .rem_euclid(6.);
+            if (16.0..49.).contains(&hue) && v < 160. {
+                11
+            } else {
+                [16., 44., 76., 163., 201., 255., 293., 340.]
+                    .iter()
+                    .position(|&x| hue < x)
+                    .unwrap_or(0)
+            }
+        };
+        bins[bin] += 1;
+    }
+    bins
+}
+#[test]
+fn search_colors() {
+    for (rgb, i) in [
+        ([245, 0, 0, 255], 0),
+        ([0, 0, 235, 255], 5),
+        ([14, 13, 10, 255], 8),
+        ([210, 210, 210, 255], 10),
+    ] {
+        assert_eq!(
+            histogram(&RgbaImage::from_pixel(3, 5, image::Rgba(rgb)))[i],
+            64 * 36
+        );
+    }
+}
+#[tauri::command]
+pub fn local_words(st: tauri::State<'_, Studio>, id: String) -> R<Vec<serde_json::Value>> {
+    let path = st.dir(&id)?.join("transcript.json");
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).map_err(msg)?).map_err(msg)?;
+    serde_json::from_value(data["words"].take()).map_err(msg)
+}
+
 #[tauri::command]
 pub async fn index_shots(
     st: tauri::State<'_, Studio>,
@@ -868,6 +971,28 @@ pub async fn index_shots(
     })
     .await
     .map_err(msg)??;
+    if shots
+        .iter()
+        .any(|s| s["histogram"].as_array().is_none_or(|h| h.len() != 12))
+    {
+        let src = path.clone();
+        shots = tokio::task::spawn_blocking(move || -> R<_> {
+            let mut reader = mortar_codecs::Reader::open(&src)?;
+            for shot in &mut shots {
+                let a = shot["start"].as_i64().ok_or("Invalid shot start")?;
+                let b = shot["end"].as_i64().ok_or("Invalid shot end")?;
+                if a < 0 || a >= b || b > 86401 * 254016000000 {
+                    return Err("Invalid shot range".into());
+                }
+                shot["histogram"] = serde_json::json!(histogram(
+                    reader.at(mortar_engine::seconds(a + (b - a) / 2))?
+                ));
+            }
+            Ok(shots)
+        })
+        .await
+        .map_err(msg)??;
+    }
     if semantic {
         let settings = crate::assistant::Settings::load(&st.root)?;
         let missing = shots
@@ -936,6 +1061,15 @@ pub async fn index_shots(
         }
     }
     crate::media::atomic(&cache, &serde_json::to_vec(&shots).map_err(msg)?)?;
+    let sidecar = st.dir(&id)?.join("analysis.json");
+    let mut data = std::fs::read(&sidecar)
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok()
+        })
+        .unwrap_or_default();
+    data.insert("shots".into(), serde_json::json!(&shots));
+    crate::media::atomic(&sidecar, &serde_json::to_vec(&data).map_err(msg)?)?;
     Ok(shots)
 }
 
@@ -1065,4 +1199,204 @@ fn mp4_readback_matches_cpu() {
                 .unwrap();
         }
     }
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn morph_compares_rendered_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    let studio = Studio {
+        root: root.path().into(),
+        install: Default::default(),
+        render: Default::default(),
+        save: Default::default(),
+    };
+    let mut clips = vec![];
+    for (i, id) in ["a", "b"].iter().enumerate() {
+        let folder = studio.dir(id).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let im = RgbaImage::from_fn(64, 32, |x, y| {
+            let shift = 4 * i as u32;
+            if (12 + shift..44 + shift).contains(&x) && (8..24).contains(&y) {
+                image::Rgba([190, 81, 29, 255])
+            } else {
+                image::Rgba([12, 15, 20, 255])
+            }
+        });
+        im.save(folder.join("source.png")).unwrap();
+        clips.push(serde_json::json!({"name":"clip","start":i*30,"duration":30,"speed":1,"assetId":id,"id":format!("clip{i}"),"sourceIn":0,"x":0.5,"y":0.5,"opacity":1,"scale":1,"fadeIn":0,"fadeOut":0,"gainDb":0,"fontSize":60,"color":"#ffffff","keys":[],"markers":[]}));
+    }
+    let assets=["a","b"].map(|id|serde_json::json!({"name":id,"id":id,"kind":"image","width":64,"height":32,"hasAudio":false,"durationSec":0,"peaks":[],"rms":[]}));
+    let project:Project=serde_json::from_value(serde_json::json!({"version":3,"schemaVersion":4,"name":"Morph","aspect":"16:9","fps":30,"assets":assets,"markers":[],"transitions":[{"id":"seam","left":"clip0","right":"clip1","duration":10,"kind":"morph"}],"tracks":[{"id":"V1","kind":"visual","locked":false,"muted":false,"solo":false,"clips":clips},{"id":"A1","kind":"audio","locked":false,"muted":false,"solo":false,"clips":[]}]})).unwrap();
+    project.validate().unwrap();
+    let mut scene = Scene::default();
+    let g = gpu().unwrap();
+    let cpu = |scene: &mut Scene, f| {
+        scene
+            .composite(&studio, &project, f, 64, 32, true, None, Output::Rgba)
+            .unwrap()
+    };
+    let left = cpu(&mut scene, 22);
+    let right = cpu(&mut scene, 39);
+    assert_ne!(left, right);
+    for frame in [25, 28, 30, 34] {
+        let mix = (frame - 25) as f32 / 10.;
+        let expected = mortar_render::flow::interpolate(&left, &right, 64, 32, mix, true).unwrap();
+        let actual = cpu(&mut scene, frame);
+        assert_eq!(actual, expected);
+        let gpu = scene
+            .composite(
+                &studio,
+                &project,
+                frame,
+                64,
+                32,
+                true,
+                Some(g),
+                Output::Rgba,
+            )
+            .unwrap();
+        assert!(gpu.iter().zip(&actual).all(|(a, b)| a.abs_diff(*b) <= 1));
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg with x265 to generate an independent fixture, HEVC Main 10 decoder, GPU and encoder"]
+fn main10_source_delivery() {
+    use std::process::Command;
+    let folder = tempfile::tempdir().unwrap();
+    let raw = folder.path().join("ramp.yuv");
+    let input = folder.path().join("input.mp4");
+    let output = folder.path().join("delivery.mp4");
+    let (w, h) = (1280usize, 720usize);
+    let ramp = (0..w * h)
+        .map(|i| 64 + ((i % w) * 876 / (w - 1)) as u16)
+        .chain(std::iter::repeat_n(512, w * h / 2))
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<_>>();
+    std::fs::write(&raw, ramp).unwrap();
+    assert!(Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-s",
+            "1280x720",
+            "-r",
+            "30",
+            "-stream_loop",
+            "4",
+            "-i"
+        ])
+        .arg(&raw)
+        .args([
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "lossless=1:pools=2:log-level=error",
+            "-tag:v",
+            "hvc1",
+            "-colorspace",
+            "bt709"
+        ])
+        .arg(&input)
+        .status()
+        .unwrap()
+        .success());
+    let mut reader =
+        mortar_codecs::Reader::high_precision(&input).expect("HEVC P010 source reader");
+    let image = reader.frame_surface(0.).unwrap();
+    assert_eq!(image.format, 3.);
+    let levels = |b: &[u8]| {
+        b.chunks_exact(2)
+            .take(w)
+            .map(|v| u16::from_le_bytes([v[0], v[1]]) >> 6)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    println!("Decoded luma levels {}", levels(image.bytes));
+    assert_eq!(levels(image.bytes), 877);
+    let device = gpu().unwrap();
+    let handle = device.upload_surface(image.bytes).unwrap();
+    let params = [
+        1280.,
+        720.,
+        1280.,
+        720.,
+        0.5,
+        0.5,
+        1.,
+        0.,
+        1.,
+        0.,
+        0.,
+        0.,
+        0.,
+        0.,
+        image.format,
+        0.,
+        0.,
+        0.,
+        0.,
+        0.,
+        0.5,
+        0.5,
+        1.,
+        1.,
+        0.,
+        0.,
+        1.,
+        1.,
+    ];
+    let data = device.layers_p010(None, &[(&handle, &params)], 4).unwrap();
+    assert!(levels(&data) >= 850);
+    let mut writer =
+        mortar_codecs::Writer::main10(&output, 1280, 720, 30.).expect("HEVC Main 10 encoder");
+    for _ in 0..12 {
+        writer.frame_p010(&data, &vec![0.; 3200]).unwrap()
+    }
+    writer.finish().unwrap();
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,profile,pix_fmt,nb_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&output)
+        .output()
+        .unwrap();
+    let info = String::from_utf8_lossy(&probe.stdout);
+    println!("Delivery {info}");
+    assert!(
+        probe.status.success()
+            && info.contains("hevc,Main 10")
+            && info.contains("yuv420p10le")
+            && info.trim().ends_with(",12")
+    );
+    let result = Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(output)
+        .args([
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "p010le",
+            "-frames:v",
+            "1",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let samples = levels(&result.stdout);
+    println!("Main 10 exported luma levels {samples}");
+    assert!(samples > 256);
 }

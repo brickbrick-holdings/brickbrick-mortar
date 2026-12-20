@@ -1,23 +1,27 @@
 // Read through the system media service installed with WebKitGTK.
 #include <gst/gst.h>
+#include <gst/video/video.h>
+#include <string.h>
 #include <gst/app/gstappsink.h>
-typedef struct {GstElement *player,*sink;gint64 pts,duration;int started;} Decoder;
+typedef struct {GstElement *player,*sink;gint64 pts,duration;int started,ten,format;} Decoder;
+int mort_surface_format(Decoder *d){return d->format;}
 void mort_close(Decoder *d){
  if(!d)return;
  if(d->player){gst_element_set_state(d->player,GST_STATE_NULL);gst_object_unref(d->player);}
  if(d->sink)gst_object_unref(d->sink);
  g_free(d);
 }
-Decoder *mort_open(const char *path,int audio,int *width,int *height,int *has_audio,double *duration){
+Decoder *mort_open(const char *path,int mode,int *width,int *height,int *has_audio,double *duration){
  if(!gst_init_check(NULL,NULL,NULL))return NULL;
  Decoder *d=g_new0(Decoder,1);
+ int audio=mode==1;d->ten=mode==2;
  d->player=gst_element_factory_make("playbin",NULL);
  d->sink=gst_element_factory_make("appsink",NULL);
  if(!d->player||!d->sink)goto fail;
  gst_object_ref_sink(d->player);gst_object_ref_sink(d->sink);
  char *uri=gst_filename_to_uri(path,NULL);
  if(!uri)goto fail;
- GstCaps *caps=gst_caps_from_string(audio?"audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved":"video/x-raw,format=RGBA");
+ GstCaps *caps=gst_caps_from_string(audio?"audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved":d->ten?"video/x-raw,format=P010_10LE":"video/x-raw,format=RGBA");
  g_object_set(d->sink,"caps",caps,"sync",FALSE,"max-buffers",3u,NULL);
  gst_caps_unref(caps);
  GstElement *unused=gst_element_factory_make("fakesink",NULL);
@@ -52,6 +56,23 @@ int mort_read(Decoder *d,double pos,unsigned char *out,int cap){
  d->pts=GST_BUFFER_PTS_IS_VALID(b)?GST_BUFFER_PTS(b):goal;
  d->duration=GST_BUFFER_DURATION_IS_VALID(b)?GST_BUFFER_DURATION(b):1;
  if(pos<0||goal<d->pts+d->duration){
+ if(d->ten){
+    GstVideoInfo info;
+    GstVideoFrame view;
+    if(!gst_video_info_from_caps(&info,gst_sample_get_caps(s))||GST_VIDEO_INFO_FORMAT(&info)!=GST_VIDEO_FORMAT_P010_10LE||
+       (guint64)info.width*info.height*3!=cap||((info.width|info.height)&1)||
+       !gst_video_frame_map(&view,&info,b,GST_MAP_READ)){gst_sample_unref(s);return -1;}
+    d->format=info.colorimetry.transfer==GST_VIDEO_TRANSFER_SMPTE2084?4:info.colorimetry.matrix==GST_VIDEO_COLOR_MATRIX_BT601?5:3;
+    int valid=1;
+    for(int plane=0;plane<2;plane++){
+        const guint8 *ptr=GST_VIDEO_FRAME_PLANE_DATA(&view,plane);
+        int stride=GST_VIDEO_FRAME_PLANE_STRIDE(&view,plane);
+        if(!ptr||stride<info.width*2){valid=0;break;}
+        for(int y=0;y<(plane?info.height/2:info.height);y++)
+            memcpy(out+(gsize)(y+(plane?info.height:0))*info.width*2,ptr+(gsize)y*stride,info.width*2);
+    }
+    gst_video_frame_unmap(&view);gst_sample_unref(s);return valid?cap:-1;
+ }
  gsize size=gst_buffer_get_size(b);
  int n=size>cap?-1:(int)gst_buffer_extract(b,0,out,size);
  gst_sample_unref(s);return n;

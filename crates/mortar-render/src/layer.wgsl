@@ -23,6 +23,14 @@ fn pixel(i:u32)->u32{
 fn sample8(i:u32)->f32{return f32((pixel(i>>2u)>>((i&3u)*8u))&255u)/255.0;}
 fn linear(c:vec3f)->vec3f{return select(pow((c+0.055)/1.055,vec3f(2.4)),c/12.92,c<=vec3f(0.04045));}
 fn srgb(c:vec3f)->vec3f{return select(1.055*pow(c,vec3f(1.0/2.4))-0.055,c*12.92,c<=vec3f(0.0031308));}
+// P010 stores two left-aligned 10-bit components per little-endian word.
+// Keep the low bits through YCbCr conversion and the scene-linear texture.
+fn sample10(i:u32)->f32{return f32((pixel(i>>1u)>>((i&1u)*16u+6u))&1023u);}
+fn inversePQ(v:vec3f)->vec3f{
+ let n=pow(clamp(v,vec3f(0.),vec3f(1.)),vec3f(32./2523.));
+ let scene=pow(max(n-3424./4096.,vec3f(0.))/(2413./128.-(2392./128.)*n),vec3f(16384./2610.))/0.0203;
+ return mat3x3f(vec3f(1.660491,-.12455,-.018151),vec3f(-.587641,1.1329,-.100579),vec3f(-.07285,-.00835,1.11873))*scene;
+}
 fn lut(pt:vec3u)->vec3f{
  let n=u32(params[start+9]);
  let k=16u+3u*(pt.x+n*(pt.y+n*pt.z));
@@ -107,6 +115,18 @@ fn tex(pos:vec2f,size:vec2f)->vec4f{
  var c:vec4f;
  if(planar){
    let uv=stride*u32(size.y)+(q.y/2u)*stride+(q.x&~1u);
+   let fmt=params[start+14];
+   if(fmt>=3.){
+     let y=(sample10(off)-64.)/876.;
+     let u=(sample10(uv)-512.)/896.;
+     let v=(sample10(uv+1u)-512.)/896.;
+     if(fmt==4.){
+       let rgb=y+vec3f(1.4746*v,-.164553*u-.571353*v,1.8814*u);
+       return vec4f(srgb(max(inversePQ(rgb),vec3f(0.))),1.);
+     }
+     if(fmt==5.){return vec4f(y+vec3f(1.402*v,-.344136*u-.714136*v,1.772*u),1.);}
+     return vec4f(y+vec3f(1.5748*v,-.187324*u-.468124*v,1.8556*u),1.);
+   }
    c=vec4f(sample8(off),sample8(uv),sample8(uv+1u),1.0);
  }else{c=unpack4x8unorm(pixel(off));}
  if(params[start+14]<0.0){return vec4f(c.bgr,1.0);}
@@ -240,8 +260,9 @@ fn applyLayer(i:u32,bottom:vec3f)->vec3f{
  let total=u32(params[5u+layerIndex*3u]);
  if(total>=k+92u){src=rack(src,s,size,k,total);}
  let old=srgb(bottom);
- let col=composite(old,clamp(mix(grade(src.xyz),vec3f(params[start+13]),params[start+12]),vec3f(0),vec3f(1)),mode);
- return mix(bottom,linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*params[start+8]*coverage,0.0,1.0));
+ let ceiling=select(vec3f(1.),vec3f(8.),params[2]==2.0);
+ let col=composite(old,clamp(mix(grade(src.xyz),vec3f(params[start+13]),params[start+12]),vec3f(0),ceiling),mode);
+ return mix(bottom,linear(clamp(col,vec3f(0),ceiling)),clamp(src.a*params[start+8]*coverage,0.0,1.0));
 }
 
 // All four normal layers are 8-bit sRGB. Share exact transfer values
