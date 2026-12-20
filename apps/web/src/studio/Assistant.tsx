@@ -1416,8 +1416,27 @@ export function Assistant({ settings }: { settings: () => void }) {
               (review !== i ? (
                 <button
                   onClick={() => {
-                    dismissDraft();
-                    R(i);
+                    if (p !== entry.base) {
+                      E("The timeline changed. Send the request again.");
+                      return;
+                    }
+                    try {
+                      const ops = entry.ops.filter((_, j) => entry.included[j]);
+                      const candidate =
+                        ops.length === 1 && ops[0].op === "director"
+                          ? ops[0].project
+                          : produce(entry.base, (d) =>
+                              apply(d, ops, entry.scope),
+                            );
+                      useDraft.setState({
+                        base: entry.base,
+                        candidate,
+                        project: undefined,
+                      });
+                      R(i);
+                    } catch (e) {
+                      E(String(e));
+                    }
                   }}
                 >
                   Review changes

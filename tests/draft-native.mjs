@@ -333,6 +333,7 @@ export async function check({ invoke, root, page, live = false }) {
       await expect(button("Review changes")).toBeVisible({
         timeout: live ? 180000 : 15000,
       });
+      await expect(page.getByLabel("Draft comparison")).toBeVisible();
       await button("Review changes").click();
       await expect(button("Preview draft")).toBeVisible();
       await expect(page.getByLabel("Draft comparison")).toBeVisible();
