@@ -129,7 +129,14 @@ export async function check({ root, page, invoke }) {
     assert.equal(down.width, origin.width);
     assert.equal(down.ratio, origin.ratio);
     await pan(6000, true);
-    assert.equal((await axes()).y, origin.max);
+    // CSSOM rounds scrollHeight to integers but scrollTop uses device pixels.
+    // Compare to the real scrollbar endpoint at the current display scale.
+    const wheelBottom = (await axes()).y;
+    const scrollbarBottom = await port.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    assert.equal(wheelBottom, scrollbarBottom);
     await pan(-6000, true);
     assert.deepEqual(await axes(), { ...origin, y: 0 });
     console.log(

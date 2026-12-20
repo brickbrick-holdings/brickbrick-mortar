@@ -210,4 +210,73 @@ export async function check({ invoke, root, page, story = false }) {
   }
   await cdp.send("Emulation.clearDeviceMetricsOverride");
   console.log("PASS coverage and six snapshots", lower.name);
+  // Compare a rendered title and an SDF primitive in disjoint bands.
+  // Check foreground pixels only so an empty black export cannot pass.
+  const fixture = blank();
+  fixture.fps = 30;
+  graphic(fixture, 0, 0);
+  graphic(fixture, 0, 4, true);
+  const revision = crypto.randomUUID(),
+    width = 640,
+    height = 360,
+    frame = 21;
+  await invoke("sync_preview_project", { project: fixture, revision });
+  const rgba = await page.evaluate(
+    async (req) =>
+      Array.from(
+        new Uint8Array(
+          await window.__TAURI__.core.invoke("preview_frame", req),
+        ),
+      ),
+    { revision, width, height, frame, rawGrade: false, shuttle: 0 },
+  );
+  assert.equal(rgba.length, width * height * 4);
+  const path = join(root, "title-parity.mp4");
+  await invoke("export_project", {
+    project: fixture,
+    path,
+    height,
+    captions: true,
+    normalize: false,
+    portable: true,
+  });
+  const rgb = execFileSync(
+    resolve(".tools/ffmpeg.exe"),
+    [
+      "-v",
+      "error",
+      "-i",
+      path,
+      "-vf",
+      "select=eq(n\\,21)",
+      "-frames:v",
+      "1",
+      "-pix_fmt",
+      "rgb24",
+      "-f",
+      "rawvideo",
+      "-",
+    ],
+    { windowsHide: true },
+  );
+  assert.equal(rgb.length, width * height * 3);
+  for (const [part, top, bottom] of [
+    ["vector", 110, 244],
+    ["lower third", 244, height],
+  ]) {
+    let count = 0,
+      error = 0;
+    for (let i = top * width; i < bottom * width; i++) {
+      const a = (rgba[4 * i] + 2 * rgba[4 * i + 1] + rgba[4 * i + 2]) / 4;
+      const b = (rgb[3 * i] + 2 * rgb[3 * i + 1] + rgb[3 * i + 2]) / 4;
+      if (Math.max(a, b) < 48) continue;
+      count++;
+      error += Math.abs(a - b);
+    }
+    console.log("Graphics parity", part, count, error / count);
+    assert.ok(
+      count > 40 && error / count < 12,
+      part + " preview and encoded foreground differ",
+    );
+  }
 }
