@@ -15,6 +15,7 @@ struct Table {
     offsets: Vec<u64>,
     counts: Vec<u32>,
     end: u64,
+    hevc: bool,
     cts: Vec<i32>,
     sync: Vec<u32>,
 }
@@ -105,13 +106,13 @@ impl Table {
         };
         let sample = if let Some(c) = config {
             atom(
-                b"avc1",
+                if self.hevc { b"hvc1" } else { b"avc1" },
                 &[
                     words(&[0, 1, 0, 0, 0, 0, w << 16 | h, 0x480000, 0x480000, 0]),
                     vec![0, 1],
                     vec![0; 32],
                     vec![0, 24, 255, 255],
-                    atom(b"avcC", &c),
+                    atom(if self.hevc { b"hvcC" } else { b"avcC" }, &c),
                     atom(
                         b"colr",
                         if h >= 720 {
@@ -221,7 +222,7 @@ impl Index {
         fps: f64,
         config: Vec<u8>,
     ) -> Result<Self> {
-        o.write_all(&atom(b"ftyp", b"isom\0\0\x02\0isomiso2avc1mp41mtr9"))?;
+        o.write_all(&atom(b"ftyp", b"isom\0\0\x02\0isomiso2mp41mtr9"))?;
         let base = o.stream_position()?;
         o.write_all(b"\0\0\0\x01mdat")?;
         o.write_all(&[0; 8])?;
@@ -252,11 +253,13 @@ impl Index {
         bytes: &[u8],
         config: &[u8],
         sync: bool,
+        main10: bool,
     ) -> Result<()> {
         if self.frames() == 0 {
             if !sync || config.len() < 7 || config[0] != 1 {
                 return Err(std::io::Error::other("Missing initial AVC configuration"));
             }
+            self.v.hevc = main10;
             self.config = config.to_vec()
         }
         self.v.cts.push(0);

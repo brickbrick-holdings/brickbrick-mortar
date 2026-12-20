@@ -143,6 +143,35 @@ export async function check({ page, root, invoke }) {
     ff("-i", file, "-f", "null", "-");
   }
   console.log("PASS waveform sync, lossless stems, AAC and custom MP4");
+  if (process.argv.includes("--main10")) {
+    const file = join(root, "hevc.mp4");
+    await invoke("export_project", {
+      project: cut,
+      path: file,
+      height: 1080,
+      captions: true,
+      normalize: false,
+      hevc: true,
+    });
+    const format = execFileSync(
+      resolve(".tools/ffprobe.exe"),
+      [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name,profile,pix_fmt,nb_frames",
+        "-of",
+        "csv=p=0",
+        file,
+      ],
+      { encoding: "utf8", windowsHide: true },
+    ).trim();
+    assert.match(format, /hevc,Main 10,yuv420p10le,\d+/);
+    ff("-i", file, "-f", "null", "-");
+    console.log("PASS Main 10 export", format);
+  }
   await page.getByLabel("Sequence actions").selectOption("duplicate");
   await poll((p) => p.sequences?.length).toBe(1);
   console.log("PASS duplicate sequence persistence");

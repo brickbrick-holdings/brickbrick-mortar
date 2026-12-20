@@ -140,6 +140,13 @@ export async function check({ root, page, invoke }) {
     await expect
       .poll(() => page.evaluate(() => window.ramps.some((v) => v > 0)))
       .toBe(true);
+    // A scheduled gain ramp can precede the first decoded block. Confirm
+    // actual sound before testing the release, including on a cold device.
+    await expect
+      .poll(() => page.evaluate(() => window.fixtureSignal.segments), {
+        timeout: 1800,
+      })
+      .toBe(i + 1);
     await delay(180);
     await page.evaluate(() => {
       window.ramps = [];

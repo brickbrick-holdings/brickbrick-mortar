@@ -155,6 +155,7 @@ pub struct Writer {
     inner: crate::software::Writer,
     device: Option<Device>,
     first: bool,
+    main10: bool,
     candidate: i32,
     rate: i32,
     keyint: i32,
@@ -164,20 +165,27 @@ pub struct Writer {
 }
 impl Writer {
     pub fn new(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::with_gop(path, w, h, fps, (fps * 2.).round() as i32)
+        Self::with_gop(path, w, h, fps, (fps * 2.).round() as i32, false)
     }
     pub fn proxy(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::with_gop(path, w, h, fps, 8)
+        Self::with_gop(path, w, h, fps, 8, false)
     }
-    fn with_gop(path: &Path, w: u32, h: u32, fps: f64, keyint: i32) -> Result<Self> {
+    pub fn main10(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
+        Self::with_gop(path, w, h, fps, (fps * 2.).round() as i32, true)
+    }
+    fn with_gop(path: &Path, w: u32, h: u32, fps: f64, keyint: i32, main10: bool) -> Result<Self> {
         let mut inner =
             crate::software::Writer::new(path, w, h, fps)?.key_interval(keyint as usize);
         #[cfg(target_os = "macos")]
         inner.enable_audio_toolbox();
-        let mut candidate = 0;
+        let mut candidate = if main10 { 4 } else { 0 };
         let rate = (fps * 1000.).round() as i32;
-        let device = Self::next_device(&mut candidate, w as i32, h as i32, rate, keyint);
+        let device = Self::next_device(&mut candidate, w as i32, h as i32, rate, keyint, main10);
+        if main10 && device.is_none() {
+            return Err("No HEVC Main 10 hardware encoder is available".into());
+        }
         Ok(Self {
+            main10,
             inner,
             device,
             candidate,
@@ -189,8 +197,15 @@ impl Writer {
             packet: vec![],
         })
     }
-    fn next_device(index: &mut i32, w: i32, h: i32, rate: i32, keyint: i32) -> Option<Device> {
-        while *index < 4 {
+    fn next_device(
+        index: &mut i32,
+        w: i32,
+        h: i32,
+        rate: i32,
+        keyint: i32,
+        main10: bool,
+    ) -> Option<Device> {
+        while *index < if main10 { 6 } else { 4 } {
             let candidate = *index;
             *index += 1;
             if let Some(ptr) = NonNull::new(unsafe { mort_avc_open(w, h, rate, keyint, candidate) })
@@ -207,10 +222,29 @@ impl Writer {
         self.frame_nv12(&crate::nv12(rgb, self.w, self.h)?, audio)
     }
     pub fn frame_nv12(&mut self, data: &[u8], audio: &[f32]) -> Result<()> {
-        if data.len() != self.w * self.h * 3 / 2 || audio.len() % 2 != 0 {
+        if self.main10 {
+            return Err("A Main 10 export requires P010 frames".into());
+        }
+        self.send(data, audio)
+    }
+    pub fn frame_p010(&mut self, data: &[u8], audio: &[f32]) -> Result<()> {
+        if !self.main10 {
+            return Err("Open a Main 10 stream first".into());
+        }
+        self.send(data, audio)
+    }
+    fn send(&mut self, data: &[u8], audio: &[f32]) -> Result<()> {
+        if data.len() != self.w * self.h * 3 / (if self.main10 { 1 } else { 2 })
+            || audio.len() % 2 != 0
+        {
             return Err("Invalid NV12 frame or incomplete stereo pair".into());
         }
         let Some(device) = &self.device else {
+            if self.main10 {
+                return Err(
+                    "The device rejected HEVC Main 10. Choose H.264 or another encoder.".into(),
+                );
+            }
             return self.inner.frame_nv12(data, audio);
         };
         let mut config = [0u8; 4096];
@@ -240,14 +274,20 @@ impl Writer {
                 self.h as i32,
                 self.rate,
                 self.keyint,
+                self.main10,
             );
-            return self.frame_nv12(data, audio);
+            return self.send(data, audio);
+        }
+        if self.main10 && (len < 23 || config[0] != 1 || config[17] & 7 != 2 || config[18] & 7 != 2)
+        {
+            return Err("Hardware did not deliver 10-bit HEVC".into());
         }
         self.first = false;
         self.inner.encoded(
             &self.packet[..n as usize],
             &config[..len as usize],
             sync != 0,
+            self.main10,
             audio,
         )
     }

@@ -6,6 +6,7 @@
 - Turn speech into word-timed titles, or map a kick, snare, hi-hat or the energy of a recording to editable visual keyframes.
 - Arrange effects in the Inspector, draw a mask in the Program monitor and follow a point with a title or portrait crop.
 - Keep alternate cuts in a single project. Align a second recording by waveform and export an individual track as WAV, FLAC or AAC.
+- Export HEVC Main 10 on supported hardware, or set CRF and a bitrate target for software H.264.
 
 ## [0.10.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0)
 

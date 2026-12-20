@@ -357,7 +357,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
         throw Error("Use a width and height between 2 and 8192");
       const path = await ipc<string | null>("choose_export", {
         name: p.name,
-        format,
+        format: format === "hevc" ? "mp4" : format,
       });
       if (!path) return;
       if (!useUI.getState().legacy) {
@@ -377,6 +377,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
           captions: cap,
           normalize,
           portable,
+          hevc: format === "hevc",
           quality,
           ...(portable && quality === "Custom" ? { crf, kbps } : {}),
         })
@@ -500,6 +501,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
             <option value="mp4">MP4 / H.264</option>
             {!useUI.getState().legacy && (
               <>
+                <option value="hevc">MP4 / HEVC Main 10 (hardware)</option>
                 <option value="wav">WAV / 24-bit PCM</option>
                 <option value="flac">FLAC / 24-bit</option>
                 <option value="aac">AAC / ADTS</option>

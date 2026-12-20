@@ -479,6 +479,7 @@ async fn export_project(
     quality: Option<String>,
     crf: Option<u8>,
     kbps: Option<u32>,
+    hevc: Option<bool>,
 ) -> R<()> {
     let _lock = st
         .render
@@ -497,6 +498,7 @@ async fn export_project(
                 captions,
                 normalize,
                 portable.unwrap_or(false),
+                hevc.unwrap_or(false),
                 match (crf, kbps.unwrap_or(0)) {
                     (Some(crf @ 14..=36), kbps @ 0..=200000) => {
                         mortar_codecs::software::Quality::Custom { crf, kbps }

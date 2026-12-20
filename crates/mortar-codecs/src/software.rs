@@ -1,9 +1,9 @@
 //! Portable AVC and AAC-LC writer. No platform APIs or codec dependencies.
 pub use avc::Quality;
 mod aac;
-pub mod stems;
 mod avc;
 mod mp4;
+pub mod stems;
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -97,10 +97,11 @@ impl Writer {
         data: &[u8],
         config: &[u8],
         sync: bool,
+        main10: bool,
         pcm: &[f32],
     ) -> Result<(), String> {
         self.mux
-            .packet(&mut self.out, data, config, sync)
+            .packet(&mut self.out, data, config, sync, main10)
             .map_err(|e| e.to_string())?;
         self.buf.extend_from_slice(pcm);
         self.flush_pcm().map_err(|e| e.to_string())

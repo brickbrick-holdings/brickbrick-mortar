@@ -628,6 +628,7 @@ pub fn export(
     captions: bool,
     normalize: bool,
     portable: bool,
+    hevc: bool,
     quality: mortar_codecs::software::Quality,
 ) -> R<()> {
     p.validate()?;
@@ -708,6 +709,26 @@ pub fn export(
             }
         }
         sink.finish()?;
+        canceled()?;
+        file.persist(&path).map_err(msg)?;
+        return Ok(());
+    }
+    if hevc {
+        let mut writer = mortar_codecs::Writer::main10(&file, w, h, p.fps)?;
+        for f in 0..n {
+            canceled()?;
+            let rgba = scene.image(st, &p, f, w, h, captions)?;
+            let yuv = mortar_codecs::p010(&rgba, w as usize, h as usize)?;
+            let mut pcm = scene.bus.mix(|id| st.source(id), &p, f)?;
+            for v in &mut pcm {
+                *v *= gain;
+            }
+            writer.frame_p010(&yuv, &pcm)?;
+            if f % 3 == 0 {
+                let _ = app.emit("render-progress", (f + 1) as f64 / n as f64);
+            }
+        }
+        writer.finish()?;
         canceled()?;
         file.persist(&path).map_err(msg)?;
         return Ok(());

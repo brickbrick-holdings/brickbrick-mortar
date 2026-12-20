@@ -347,3 +347,57 @@ fn portable_mix_reads_frame_range() {
     assert!(pcm(&path, -1., 0.25).is_err());
     std::fs::remove_file(path).unwrap();
 }
+
+/// Convert an SDR program surface directly to limited-range 10-bit samples.
+/// The UV plane is 2x2 box filtered before rounding. No 8-bit YUV intermediate.
+pub fn p010(rgba: &[u8], w: usize, h: usize) -> Result<Vec<u8>, String> {
+    if !(2..=8192).contains(&w)
+        || !(2..=8192).contains(&h)
+        || (w | h) & 1 != 0
+        || rgba.len() != w * h * 4
+    {
+        return Err("Invalid P010 surface".into());
+    }
+    let (kr, kb) = if h >= 720 {
+        (0.2126f32, 0.0722f32)
+    } else {
+        (0.299, 0.114)
+    };
+    let mut buf = vec![0; w * h * 3];
+    let mut put = |i: usize, x: f32| {
+        buf[2 * i..2 * i + 2].copy_from_slice(&((x.round() as u16) << 6).to_le_bytes())
+    };
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            let i = y * w + x;
+            let (mut u, mut v) = (0., 0.);
+            for k in [i, i + 1, i + w, i + w + 1] {
+                let [r, g, b] = [0, 1, 2].map(|a| rgba[k * 4 + a] as f32 / 255.);
+                let l = kr * r + (1. - kr - kb) * g + kb * b;
+                put(k, 64. + 876. * l);
+                u += b - l;
+                v += r - l;
+            }
+            let uv = w * h + y / 2 * w + x;
+            put(uv, 512. + 112. * u / (1. - kb));
+            put(uv + 1, 512. + 112. * v / (1. - kr));
+        }
+    }
+    Ok(buf)
+}
+#[test]
+fn p010_levels() {
+    let data = p010(
+        &[
+            0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255,
+        ],
+        2,
+        2,
+    )
+    .unwrap();
+    let samples = data
+        .chunks_exact(2)
+        .map(|v| u16::from_le_bytes([v[0], v[1]]) >> 6)
+        .collect::<Vec<_>>();
+    assert_eq!(samples, [64, 940, 64, 940, 512, 512]);
+}

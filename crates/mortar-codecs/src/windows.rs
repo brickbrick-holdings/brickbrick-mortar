@@ -464,10 +464,16 @@ unsafe fn tune(sink: &IMFSinkWriter, stream: u32, w: u32, h: u32, fps: f64, gop:
     set(CODECAPI_AVEncMPVGOPSize, gop)?;
     Ok(())
 }
-unsafe fn video(w: u32, h: u32, fps: f64, avc: bool) -> Win<IMFMediaType> {
+unsafe fn video(w: u32, h: u32, fps: f64, avc: bool, main10: bool) -> Win<IMFMediaType> {
     let t = media(
         MFMediaType_Video,
-        if avc {
+        if main10 {
+            if avc {
+                MFVideoFormat_HEVC
+            } else {
+                MFVideoFormat_P010
+            }
+        } else if avc {
             MFVideoFormat_H264
         } else {
             MFVideoFormat_NV12
@@ -487,7 +493,14 @@ unsafe fn video(w: u32, h: u32, fps: f64, avc: bool) -> Win<IMFMediaType> {
         t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
     }
     if avc {
-        t.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+        t.SetUINT32(
+            &MF_MT_MPEG2_PROFILE,
+            if main10 {
+                eAVEncH265VProfile_Main_420_10.0 as u32
+            } else {
+                eAVEncH264VProfile_High.0 as u32
+            },
+        )?;
         t.SetUINT32(
             &MF_MT_AVG_BITRATE,
             ((w as f64 * h as f64 * fps * 0.019) as u32).clamp(500000, 100_000_000),
@@ -509,6 +522,7 @@ unsafe fn packet(writer: &IMFSinkWriter, track: u32, t: i64, d: i64, bytes: &[u8
     writer.WriteSample(track, &s)
 }
 pub struct Writer {
+    main10: bool,
     path: std::path::PathBuf,
     sink: IMFSinkWriter,
     v: u32,
@@ -522,12 +536,22 @@ pub struct Writer {
 }
 impl Writer {
     pub fn new(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::open_gop(path, w, h, fps, None)
+        Self::open_gop(path, w, h, fps, None, false)
+    }
+    pub fn main10(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
+        Self::open_gop(path, w, h, fps, None, true)
     }
     pub fn proxy(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::open_gop(path, w, h, fps, Some(8))
+        Self::open_gop(path, w, h, fps, Some(8), false)
     }
-    fn open_gop(path: &Path, w: u32, h: u32, fps: f64, gop: Option<u32>) -> Result<Self> {
+    fn open_gop(
+        path: &Path,
+        w: u32,
+        h: u32,
+        fps: f64,
+        gop: Option<u32>,
+        main10: bool,
+    ) -> Result<Self> {
         if !(2..=8192).contains(&w)
             || !(2..=8192).contains(&h)
             || (w | h) % 2 != 0
@@ -540,7 +564,7 @@ impl Writer {
         let open = |hardware| unsafe {
             let attr = attributes(hardware)?;
             let sink = MFCreateSinkWriterFromURL(PCWSTR(p.as_ptr()), None, &attr)?;
-            let v = sink.AddStream(&video(w, h, fps, true)?)?;
+            let v = sink.AddStream(&video(w, h, fps, true, main10)?)?;
             // Video-only proxies must not register an empty audio stream. The
             // sink throttles video waiting for interleaving if audio never arrives.
             let a = if gop.is_none() {
@@ -548,28 +572,37 @@ impl Writer {
             } else {
                 None
             };
-            sink.SetInputMediaType(v, &video(w, h, fps, false)?, None)?;
+            sink.SetInputMediaType(v, &video(w, h, fps, false, main10)?, None)?;
             if let Some(a) = a {
                 sink.SetInputMediaType(a, &audio(false)?, None)?;
             }
-            let configured = tune(
-                &sink,
-                v,
-                w,
-                h,
-                fps,
-                gop.unwrap_or((fps * 2.).round() as u32),
-            );
-            if gop.is_some() {
-                configured?;
+            if !main10 {
+                let configured = tune(
+                    &sink,
+                    v,
+                    w,
+                    h,
+                    fps,
+                    gop.unwrap_or((fps * 2.).round() as u32),
+                );
+                if gop.is_some() {
+                    configured?;
+                }
             }
             sink.BeginWriting()?;
             Win::Ok((sink, v, a.unwrap_or(u32::MAX)))
         };
-        let (sink, v, a) = open(true).or_else(|_| open(false)).map_err(msg)?;
+        let (sink, v, a) = if main10 {
+            open(true).map_err(|e| {
+                format!("HEVC Main 10 is unavailable through Media Foundation on this device ({e})")
+            })?
+        } else {
+            open(true).or_else(|_| open(false)).map_err(msg)?
+        };
         Ok(Self {
             path: path.to_owned(),
             sink,
+            main10,
             v,
             a,
             w,
@@ -585,7 +618,19 @@ impl Writer {
         self.frame_nv12(&yuv, audio)
     }
     pub fn frame_nv12(&mut self, yuv: &[u8], audio: &[f32]) -> Result<()> {
-        if yuv.len() != self.w as usize * self.h as usize * 3 / 2 {
+        if self.main10 {
+            return Err("A Main 10 export requires P010 frames".into());
+        }
+        self.send(yuv, audio)
+    }
+    pub fn frame_p010(&mut self, yuv: &[u8], audio: &[f32]) -> Result<()> {
+        if !self.main10 {
+            return Err("Open a Main 10 stream first".into());
+        }
+        self.send(yuv, audio)
+    }
+    fn send(&mut self, yuv: &[u8], audio: &[f32]) -> Result<()> {
+        if yuv.len() != self.w as usize * self.h as usize * 3 / if self.main10 { 1 } else { 2 } {
             return Err("Invalid NV12 frame".into());
         }
         let vt = |i: u64| (i as f64 * CLOCK / self.fps).round() as i64;

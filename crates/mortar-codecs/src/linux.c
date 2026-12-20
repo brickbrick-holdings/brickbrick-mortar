@@ -73,24 +73,25 @@ void mort_avc_close(VideoDevice *d){
 }
 VideoDevice *mort_avc_open(int w,int h,int rate,int keyint,int candidate){
  if(w%4||!gst_init_check(NULL,NULL,NULL))return NULL;
- static const char *plugins[]={"vah264enc","vaapih264enc","nvh264enc","x264enc"};
- static const char *options[]={"vah264enc b-frames=0 key-int-max=%d","vaapih264enc max-bframes=0 keyframe-period=%d","nvh264enc bframes=0 zerolatency=true gop-size=%d","x264enc bframes=0 tune=zerolatency speed-preset=veryfast key-int-max=%d"};
- if(candidate<0||candidate>3||keyint<1)return NULL;
+ static const char *plugins[]={"vah264enc","vaapih264enc","nvh264enc","x264enc","vah265enc","nvh265enc"};
+ static const char *options[]={"vah264enc b-frames=0 key-int-max=%d","vaapih264enc max-bframes=0 keyframe-period=%d","nvh264enc bframes=0 zerolatency=true gop-size=%d","x264enc bframes=0 tune=zerolatency speed-preset=veryfast key-int-max=%d","vah265enc b-frames=0 key-int-max=%d","nvh265enc bframes=0 zerolatency=true gop-size=%d"};
+ if(candidate<0||candidate>5||keyint<1)return NULL;
+ int main10=candidate>=4;
  GstElementFactory *available=gst_element_factory_find(plugins[candidate]);
  if(!available)return NULL;
  gst_object_unref(available);
  VideoDevice *d=g_new0(VideoDevice,1);
- d->bytes=w*h*3/2;d->rate=rate;
+ d->bytes=w*h*3/(main10?1:2);d->rate=rate;
  GError *error=NULL;
  char *encoder=g_strdup_printf(options[candidate],keyint);
- char *pipeline=g_strdup_printf("appsrc name=source format=time is-live=true ! %s ! h264parse ! video/x-h264,stream-format=avc,alignment=au ! appsink name=out sync=false async=false",encoder);
+ char *pipeline=g_strdup_printf(main10?"appsrc name=source format=time is-live=true ! %s ! h265parse ! video/x-h265,stream-format=hvc1,profile=main-10,alignment=au ! appsink name=out sync=false async=false":"appsrc name=source format=time is-live=true ! %s ! h264parse ! video/x-h264,stream-format=avc,alignment=au ! appsink name=out sync=false async=false",encoder);
  g_free(encoder);
  d->pipeline=gst_parse_launch(pipeline,&error);
  g_free(pipeline);
  if(error||!d->pipeline){g_clear_error(&error);mort_avc_close(d);return NULL;}
  d->src=gst_bin_get_by_name(GST_BIN(d->pipeline),"source");
  d->sink=gst_bin_get_by_name(GST_BIN(d->pipeline),"out");
- GstCaps *caps=gst_caps_new_simple("video/x-raw","format",G_TYPE_STRING,"NV12","width",G_TYPE_INT,w,"height",G_TYPE_INT,h,"framerate",GST_TYPE_FRACTION,rate,1000,NULL);
+ GstCaps *caps=gst_caps_new_simple("video/x-raw","format",G_TYPE_STRING,main10?"P010_10LE":"NV12","width",G_TYPE_INT,w,"height",G_TYPE_INT,h,"framerate",GST_TYPE_FRACTION,rate,1000,NULL);
  gst_app_src_set_caps(GST_APP_SRC(d->src),caps);
  gst_caps_unref(caps);
  if(gst_element_set_state(d->pipeline,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE){mort_avc_close(d);return NULL;}

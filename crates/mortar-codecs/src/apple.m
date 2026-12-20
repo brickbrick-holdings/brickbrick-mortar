@@ -68,7 +68,7 @@ int mort_read(void *raw,double pos,unsigned char *out,int cap){@autoreleasepool{
 // Deliver AVC access units and decoder configuration to Mortar's Rust muxer.
 typedef struct {
  VTCompressionSessionRef session;
- int w,h,rate,index;
+ int w,h,rate,index,main10;
  CMSampleBufferRef sample;
 } VideoDevice;
 static void receive_frame(void *ref,void *request,OSStatus status,VTEncodeInfoFlags flags,CMSampleBufferRef sample){
@@ -82,15 +82,16 @@ void mort_avc_close(VideoDevice *d){
  free(d);
 }
 VideoDevice *mort_avc_open(int w,int h,int rate,int keyint,int candidate){@autoreleasepool{
- if(candidate!=0)return NULL;
+ if(candidate!=0&&candidate!=4)return NULL;
  VideoDevice *d=calloc(1,sizeof(VideoDevice));
  if(!d)return NULL;
- d->w=w;d->h=h;d->rate=rate;
+ d->w=w;d->h=h;d->rate=rate;d->main10=candidate==4;
  NSDictionary *require=@{(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder:@YES};
- NSDictionary *format=@{(__bridge NSString *)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
- if(VTCompressionSessionCreate(NULL,w,h,kCMVideoCodecType_H264,(__bridge CFDictionaryRef)require,(__bridge CFDictionaryRef)format,NULL,receive_frame,d,&d->session)){
+ NSDictionary *format=@{(__bridge NSString *)kCVPixelBufferPixelFormatTypeKey:@(d->main10?kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
+ if(VTCompressionSessionCreate(NULL,w,h,d->main10?kCMVideoCodecType_HEVC:kCMVideoCodecType_H264,(__bridge CFDictionaryRef)require,(__bridge CFDictionaryRef)format,NULL,receive_frame,d,&d->session)){
  mort_avc_close(d);return NULL;
  }
+ if(d->main10&&VTSessionSetProperty(d->session,kVTCompressionPropertyKey_ProfileLevel,kVTProfileLevel_HEVC_Main10_AutoLevel)){mort_avc_close(d);return NULL;}
  VTSessionSetProperty(d->session,kVTCompressionPropertyKey_RealTime,kCFBooleanTrue);
  VTSessionSetProperty(d->session,kVTCompressionPropertyKey_AllowFrameReordering,kCFBooleanFalse);
  VTSessionSetProperty(d->session,kVTCompressionPropertyKey_MaxKeyFrameInterval,(__bridge CFNumberRef)@(keyint));
@@ -107,7 +108,9 @@ int mort_avc_packet(VideoDevice *d,const uint8_t *src,uint8_t *out,int capacity,
  for(int plane=0;plane<2;plane++){
  size_t stride=CVPixelBufferGetBytesPerRowOfPlane(frame,plane);
  uint8_t *dst=CVPixelBufferGetBaseAddressOfPlane(frame,plane);
- for(int j=0;j<(d->h>>plane);j++){memcpy(dst+j*stride,src,d->w);src+=d->w;}
+ size_t row=d->w*(d->main10?2:1);
+ if(stride<row){CVPixelBufferUnlockBaseAddress(frame,0);CFRelease(frame);return -1;}
+ for(int j=0;j<(d->h>>plane);j++){memcpy(dst+j*stride,src,row);src+=row;}
  }
  CVPixelBufferUnlockBaseAddress(frame,0);
  CMTime pts=CMTimeMake((int64_t)d->index++*1000,d->rate);
@@ -116,7 +119,7 @@ int mort_avc_packet(VideoDevice *d,const uint8_t *src,uint8_t *out,int capacity,
  if(status||VTCompressionSessionCompleteFrames(d->session,pts)||!d->sample)return -1;
  CMSampleBufferRef sample=d->sample;d->sample=NULL;
  NSDictionary *atoms=(__bridge NSDictionary *)CMFormatDescriptionGetExtension(CMSampleBufferGetFormatDescription(sample),kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms);
- NSData *avcc=atoms[@"avcC"];
+ NSData *avcc=atoms[d->main10?@"hvcC":@"avcC"];
  NSArray *flags=(__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample,false);
  *sync=![[flags.firstObject objectForKey:(__bridge NSString *)kCMSampleAttachmentKey_NotSync] boolValue];
  CMBlockBufferRef data=CMSampleBufferGetDataBuffer(sample);
