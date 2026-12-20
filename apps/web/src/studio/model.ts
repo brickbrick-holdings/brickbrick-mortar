@@ -89,6 +89,9 @@ export type EffectUnit = {
   choke: number;
 };
 export type Clip = {
+  voiceMaster?: { hz: number; q: number; gain: number; threshold: number };
+  labelColor?: number;
+  subject?: { feather: number; choke: number; threshold: number; blur: number };
   interpolation?: "nearest" | "blend" | "flow";
   isolation?: number;
   modulators?: (import("./creative").Binding & { audio: string })[];
@@ -220,6 +223,7 @@ export type Join = {
   duration: number;
 };
 export type Project = {
+  organization?: import("./bins").Organization;
   colorSpace?: "srgb" | "pq" | "p3";
   master?: Strip;
   editDna?: Record<string, string | number>;

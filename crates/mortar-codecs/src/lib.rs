@@ -401,3 +401,27 @@ fn p010_levels() {
         .collect::<Vec<_>>();
     assert_eq!(samples, [64, 940, 64, 940, 512, 512]);
 }
+
+#[cfg(feature = "system-media")]
+pub fn write_blocks(
+    destination: &std::path::Path,
+    count: i64,
+    mut render: impl FnMut(i64) -> Result<Vec<f32>, String>,
+) -> Result<(), String> {
+    let mut out = hound::WavWriter::create(
+        destination,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    for f in 0..count {
+        for x in render(f)? {
+            out.write_sample(x).map_err(|e| e.to_string())?;
+        }
+    }
+    out.finalize().map_err(|e| e.to_string())
+}

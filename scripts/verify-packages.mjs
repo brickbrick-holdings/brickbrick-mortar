@@ -26,6 +26,23 @@ for (const arch of ["x64", "arm64"]) {
       "utf8",
     ),
   );
+  assert.ok(
+    verify(
+      null,
+      Buffer.from("mortar-release\n" + manifest.details),
+      publicKey,
+      Buffer.from(manifest.detailsSignature, "base64"),
+    ),
+  );
+  const details = JSON.parse(manifest.details);
+  assert.equal(details.version, pkg.version);
+  assert.equal(details.arch, arch);
+  assert.ok(details.highlights.length >= 3);
+  for (const [target, entry] of Object.entries(details.targets)) {
+    const path = "Mortar-" + pkg.version + "-" + target;
+    assert.ok(hashes.includes(entry.sha256 + "  " + path));
+    assert.equal((await readFile(dir + path)).length, entry.size);
+  }
   const name = "Mortar-" + pkg.version + "-windows-" + arch + ".exe";
   const data = await readFile(dir + name);
   assert.equal(manifest.size, data.length);

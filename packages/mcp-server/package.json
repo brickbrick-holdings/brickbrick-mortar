@@ -1,7 +1,7 @@
 {
   "name": "@mortar/mcp-server",
   "private": true,
-  "version": "0.14.0",
+  "version": "0.15.0",
   "type": "module",
   "scripts": {
     "test": "node --test server.test.mjs"

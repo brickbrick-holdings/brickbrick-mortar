@@ -113,7 +113,7 @@ pub fn valid(c: &Clip) -> bool {
                         && k.incoming
                             .iter()
                             .chain(k.outgoing.iter())
-                            .all(|v| (0.001..=0.5).contains(&v[0]) && v[1].abs() < 100000.)
+                            .all(|v| (0.001..=0.9).contains(&v[0]) && v[1].abs() < 100000.)
                 })
         })
 }

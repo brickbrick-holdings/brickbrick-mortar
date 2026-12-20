@@ -94,13 +94,21 @@ export async function check({ page, invoke, root }) {
         [0, 0, 0],
       );
       const underlines = await page.evaluate(() =>
-        Array.from(document.querySelectorAll(".modes9 button,.dock9 nav button,.scopes9 button,.chips3 button,.project-tabs button,.toolset button"))
+        Array.from(
+          document.querySelectorAll(
+            ".modes9 button,.dock9 nav button,.scopes9 button,.chips3 button,.project-tabs button,.toolset button",
+          ),
+        )
           .filter((el) => {
-            const s=getComputedStyle(el);
-            return s.textDecorationLine.includes("underline") || /0px -[1-3]px 0px/.test(s.boxShadow);
-          }).map(el=>el.textContent)
+            const s = getComputedStyle(el);
+            return (
+              s.textDecorationLine.includes("underline") ||
+              /0px -[1-3]px 0px/.test(s.boxShadow)
+            );
+          })
+          .map((el) => el.textContent),
       );
-      assert.deepEqual(underlines,[]);
+      assert.deepEqual(underlines, []);
       assert.equal(info.width, width);
       assert.deepEqual(info.overflow, [0, 0, 0]);
       await page.mouse.wheel(0, 500);
@@ -206,182 +214,184 @@ export async function check({ page, invoke, root }) {
   console.log("PASS nested timeline saved within its parent");
   await session.send("Emulation.clearDeviceMetricsOverride");
   if (process.argv.includes("--perf")) {
-    await wait(650);
-    const { project, revision } = await invoke("load_project");
-    const clips = project.tracks.flatMap((t) => t.clips);
-    const template = clips.find((c) => c.assetId && !c.compound && c.link);
-    assert(template);
-    project.tracks = Array.from({ length: 10 }, (_, t) => ({
-      id: "lane-" + t,
-      kind: t < 5 ? "visual" : "audio",
-      muted: t !== 0 && t !== 5,
-      locked: false,
-      solo: false,
-      clips: Array.from({ length: 50 }, (_, i) => ({
-        ...template,
-        id: "bench-" + t + "-" + i,
-        start: 90 * i,
-        duration: 90,
-        sourceIn: 0,
-        link: null,
-        matte: undefined,
-        curves: {},
-        markers: [],
-        keys: [],
-        beats: [],
-      })),
-    }));
-    project.transitions = [];
-    await invoke("save_project", { project, revision });
-    await page.addInitScript(() => {
-      window.commits = 0;
-      window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
-        supportsFiber: true,
-        inject: () => 1,
-        onCommitFiberRoot: () => window.commits++,
-        onCommitFiberUnmount: () => {},
-        onPostCommitFiberRoot: () => {},
-      };
-    });
-    await page.reload();
-    await expect(page.getByLabel("Program preview")).toBeVisible();
-    await wait(1200);
-    const commits = () => page.evaluate(() => window.commits);
-    assert((await commits()) > 0, "React commit hook did not initialize");
-    await btn("Play").click();
-    await wait(600);
-    const start = await commits();
-    const frame = await page.locator(".tc9").first().innerText();
-    await wait(1200);
-    const finished = await commits();
-    assert.notEqual(await page.locator(".tc9").first().innerText(), frame);
-    await btn("Pause").click();
-    console.log("Dense sequence playback commits", finished - start);
-    await wait(600);
-    const perf = await page.evaluate(async () => {
-      const el = document.querySelector(".nle-scroll"),
-        timeline = document.querySelector(".nle-content");
-      const x = el.clientWidth * 0.4;
-      const tick = () => new Promise((r) => requestAnimationFrame(r));
-      const scale = () => parseFloat(timeline.style.width) - 144;
-      const cursor = document.querySelector(".playhead3");
-      const head = () =>
-        cursor.getBoundingClientRect().left -
-        timeline.getBoundingClientRect().left -
-        144;
-      const frameFraction = head() / scale();
-      const measure = async (deltaY) => {
-        const before = performance.now(),
-          at = (x + el.scrollLeft) / scale();
-        el.dispatchEvent(
-          new WheelEvent("wheel", {
-            clientX: el.getBoundingClientRect().left + 144 + x,
-            deltaY,
-            altKey: true,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-        const handler = performance.now() - before;
-        await tick();
-        const elapsed = performance.now() - before;
-        await tick();
-        return {
-          elapsed,
-          handler,
-          headError: Math.abs(head() - frameFraction * scale()),
-          drift: Math.abs(at * scale() - el.scrollLeft - x),
-        };
-      };
-      const idle = [];
-      for (let i = 0; i < 10; i++) {
-        const start = performance.now();
-        await tick();
-        idle.push(performance.now() - start);
-      }
-      const initial = document.querySelectorAll(".nle-clip").length;
-      const jump = await measure(-1090);
-      const zoomed = document.querySelectorAll(".nle-clip").length;
-      const a = [];
-      for (let i = 0; i < 20; i++) a.push(await measure(i % 2 ? -80 : 80));
-      const widestTile = Math.max(
-        ...Array.from(
-          document.querySelectorAll(".track-window"),
-          (tile) => tile.offsetWidth,
-        ),
+    await dense({ page, invoke });
+  }
+}
+export async function dense({ page, invoke }) {
+  const wait = (ms) => page.waitForTimeout(ms);
+  const btn = (name) => page.getByRole("button", { name, exact: true });
+  await wait(650);
+  const { project, revision } = await invoke("load_project");
+  const clips = project.tracks.flatMap((t) => t.clips);
+  const template = clips.find((c) => c.assetId && !c.compound && c.link);
+  assert(template);
+  project.tracks = Array.from({ length: 10 }, (_, t) => ({
+    id: "lane-" + t,
+    kind: t < 5 ? "visual" : "audio",
+    muted: t !== 0 && t !== 5,
+    locked: false,
+    solo: false,
+    clips: Array.from({ length: 50 }, (_, i) => ({
+      ...template,
+      id: "bench-" + t + "-" + i,
+      start: 90 * i,
+      duration: 90,
+      sourceIn: 0,
+      link: null,
+      matte: undefined,
+      curves: {},
+      markers: [],
+      keys: [],
+      beats: [],
+    })),
+  }));
+  project.transitions = [];
+  await invoke("save_project", { project, revision });
+  await page.addInitScript(() => {
+    window.commits = 0;
+    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      supportsFiber: true,
+      inject: () => 1,
+      onCommitFiberRoot: () => window.commits++,
+      onCommitFiberUnmount: () => {},
+      onPostCommitFiberRoot: () => {},
+    };
+  });
+  await page.reload();
+  await expect(page.getByLabel("Program preview")).toBeVisible();
+  await wait(1200);
+  const commits = () => page.evaluate(() => window.commits);
+  assert((await commits()) > 0, "React commit hook did not initialize");
+  await btn("Play").click();
+  await wait(600);
+  const start = await commits();
+  const frame = await page.locator(".tc9").first().innerText();
+  await wait(1200);
+  const finished = await commits();
+  assert.notEqual(await page.locator(".tc9").first().innerText(), frame);
+  await btn("Pause").click();
+  console.log("Dense sequence playback commits", finished - start);
+  await wait(600);
+  const perf = await page.evaluate(async () => {
+    const el = document.querySelector(".nle-scroll"),
+      timeline = document.querySelector(".nle-content");
+    const x = el.clientWidth * 0.4;
+    const tick = () => new Promise((r) => requestAnimationFrame(r));
+    const scale = () => parseFloat(timeline.style.width) - 144;
+    const cursor = document.querySelector(".playhead3");
+    const head = () =>
+      cursor.getBoundingClientRect().left -
+      timeline.getBoundingClientRect().left -
+      144;
+    const frameFraction = head() / scale();
+    const measure = async (deltaY) => {
+      const before = performance.now(),
+        at = (x + el.scrollLeft) / scale();
+      el.dispatchEvent(
+        new WheelEvent("wheel", {
+          clientX: el.getBoundingClientRect().left + 144 + x,
+          deltaY,
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
       );
-      const tileLimit = el.clientWidth + 528;
-      const times = a.map((v) => v.elapsed).sort((a, b) => a - b);
+      const handler = performance.now() - before;
+      await tick();
+      const elapsed = performance.now() - before;
+      await tick();
       return {
-        jump,
-        idleMaxMs: Math.max(...idle),
-        maxHandlerMs: Math.max(...a.map((v) => v.handler)),
-        slowFrames: a.flatMap((v, i) =>
-          v.elapsed > 16.6 ? [[i, Math.round(v.elapsed * 10) / 10]] : [],
-        ),
-        initial,
-        zoomed,
-        widestTile,
-        tileLimit,
-        medianMs: times[10],
-        maxMs: times.at(-1),
-        maxDriftPx: Math.max(...a.map((v) => v.drift)),
-        maxPlayheadErrorPx: Math.max(...a.map((v) => v.headError)),
+        elapsed,
+        handler,
+        headError: Math.abs(head() - frameFraction * scale()),
+        drift: Math.abs(at * scale() - el.scrollLeft - x),
+      };
+    };
+    const idle = [];
+    for (let i = 0; i < 10; i++) {
+      const start = performance.now();
+      await tick();
+      idle.push(performance.now() - start);
+    }
+    const initial = document.querySelectorAll(".nle-clip").length;
+    const jump = await measure(-1090);
+    const zoomed = document.querySelectorAll(".nle-clip").length;
+    const a = [];
+    for (let i = 0; i < 20; i++) a.push(await measure(i % 2 ? -80 : 80));
+    const widestTile = Math.max(
+      ...Array.from(
+        document.querySelectorAll(".track-window"),
+        (tile) => tile.offsetWidth,
+      ),
+    );
+    const tileLimit = el.clientWidth + 528;
+    const times = a.map((v) => v.elapsed).sort((a, b) => a - b);
+    return {
+      jump,
+      idleMaxMs: Math.max(...idle),
+      maxHandlerMs: Math.max(...a.map((v) => v.handler)),
+      slowFrames: a.flatMap((v, i) =>
+        v.elapsed > 14 ? [[i, Math.round(v.elapsed * 10) / 10]] : [],
+      ),
+      initial,
+      zoomed,
+      widestTile,
+      tileLimit,
+      medianMs: times[10],
+      maxMs: times.at(-1),
+      maxDriftPx: Math.max(...a.map((v) => v.drift)),
+      maxPlayheadErrorPx: Math.max(...a.map((v) => v.headError)),
+    };
+  });
+  console.log("Dense sequence measurements", JSON.stringify(perf));
+  const waveforms = await page.evaluate(() => {
+    const lanes = [...document.querySelectorAll(".nle-lane")].filter((lane) =>
+      lane.querySelector(".nle-clip.sound"),
+    );
+    return lanes.map((lane) => {
+      const canvases = lane.querySelectorAll("canvas.waveform");
+      const canvas = canvases[0];
+      const ctx = canvas.getContext("2d");
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const reds = new Set();
+      for (let i = 0; i < pixels.length; i += 4)
+        if (pixels[i + 3] === 255) reds.add(pixels[i]);
+      return {
+        count: canvases.length,
+        signal: reds.size,
+        width: canvas.offsetWidth,
       };
     });
-    console.log("Dense sequence measurements", JSON.stringify(perf));
-    const waveforms = await page.evaluate(() => {
-      const lanes = [...document.querySelectorAll(".nle-lane")].filter((lane) =>
-        lane.querySelector(".nle-clip.sound"),
-      );
-      return lanes.map((lane) => {
-        const canvases = lane.querySelectorAll("canvas.waveform");
-        const canvas = canvases[0];
-        const ctx = canvas.getContext("2d");
-        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        const reds = new Set();
-        for (let i = 0; i < pixels.length; i += 4)
-          if (pixels[i + 3] === 255) reds.add(pixels[i]);
-        return {
-          count: canvases.length,
-          signal: reds.size,
-          width: canvas.offsetWidth,
-        };
-      });
-    });
-    assert.equal(waveforms.length, 5);
-    for (const lane of waveforms) {
-      assert.equal(lane.count, 1);
-      assert(
-        lane.signal >= 3 && lane.width <= perf.tileLimit,
-        "Expected a bounded lane with visible peak and RMS data",
-      );
-    }
-    console.log(
-      "PASS repeated audio renders peak and RMS data in five bounded canvases",
-    );
-    // After the wheel stream, full-resolution canvases replace the temporarily scaled view.
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            Array.from(
-              document.querySelectorAll(".track-window, .lane-paint"),
-            ).filter((el) => el.style.transform).length,
-        ),
-      )
-      .toBe(0);
-    assert.equal(finished - start, 0);
-    assert.equal(perf.initial, 500);
-    assert(perf.zoomed < 100);
-    assert(perf.widestTile > 0 && perf.widestTile <= perf.tileLimit);
+  });
+  assert.equal(waveforms.length, 5);
+  for (const lane of waveforms) {
+    assert.equal(lane.count, 1);
     assert(
-      perf.maxPlayheadErrorPx < 0.5,
-      "Playhead moved off the current frame",
-    );
-    assert(
-      perf.maxMs <= 16.6 && perf.maxDriftPx === 0,
-      "Dense timeline frame or position gate failed",
+      lane.signal >= 3 && lane.width <= perf.tileLimit,
+      "Expected a bounded lane with visible peak and RMS data",
     );
   }
+  console.log(
+    "PASS repeated audio renders peak and RMS data in five bounded canvases",
+  );
+  // After the wheel stream, full-resolution canvases replace the temporarily scaled view.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          Array.from(
+            document.querySelectorAll(".track-window, .lane-paint"),
+          ).filter((el) => el.style.transform).length,
+      ),
+    )
+    .toBe(0);
+  assert.equal(finished - start, 0);
+  assert.equal(perf.initial, 500);
+  assert(perf.zoomed < 100);
+  assert(perf.widestTile > 0 && perf.widestTile <= perf.tileLimit);
+  assert(perf.maxPlayheadErrorPx < 0.5, "Playhead moved off the current frame");
+  assert(
+    perf.maxMs <= 14 && perf.maxDriftPx === 0,
+    "Dense timeline frame or position gate failed",
+  );
 }

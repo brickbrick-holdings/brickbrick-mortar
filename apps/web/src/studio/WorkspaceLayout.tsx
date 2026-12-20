@@ -101,16 +101,29 @@ export function WorkspaceButtons({
         setOpen(true);
       }
     };
+    let owned = false;
     const start = (e: PointerEvent) => {
       if (
         (e.target as Element)?.closest?.(
           "input[type=range],.wheel8,.graph8 svg,.scrub9,.pan9",
         )
-      )
+      ) {
+        owned = true;
         beginTransaction();
+      }
     };
-    const finish = () => commitTransaction(),
-      abort = () => commitTransaction(true);
+    const finish = () => {
+        if (owned) {
+          owned = false;
+          commitTransaction();
+        }
+      },
+      abort = () => {
+        if (owned) {
+          owned = false;
+          commitTransaction(true);
+        }
+      };
     const resize = () => {
       const { l, r, h } = read(useUI.getState().workspace as Mode);
       layout(l, r, h);

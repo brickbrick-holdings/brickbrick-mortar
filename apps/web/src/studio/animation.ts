@@ -38,3 +38,30 @@ export function at(keys: CurveKey[], frame: number, fallback = 0) {
   const [v, g] = cubic([a.value, a.value + p, b.value + q, b.value], u);
   return [v, g / (n * Math.max(cubic(xs, u)[1], 1e-7))];
 }
+
+export const easings = {
+  Linear: [0.33, 0.33, 0.67, 0.67],
+  "Ease In/Out": [0.42, 0, 0.58, 1],
+  "Expo Out": [0.16, 1, 0.3, 1],
+  "Whip Snap": [0.76, -0.12, 0.24, 1.12],
+  Overshoot: [0.25, 1.45, 0.55, 1],
+  "Cine Smooth": [0.65, 0, 0.35, 1],
+} as const;
+export function easeSegment(
+  keys: CurveKey[],
+  frame: number,
+  name: keyof typeof easings,
+) {
+  if (keys.length < 2) return keys;
+  const out = keys.map((k) => ({ ...k }));
+  const index = keys.findIndex((k) => k.frame > frame);
+  const j = index < 0 ? keys.length - 2 : Math.max(0, index - 1);
+  const a = out[j],
+    b = out[j + 1],
+    d = b.value - a.value;
+  const [x1, y1, x2, y2] = easings[name];
+  a.mode = name === "Linear" ? "Linear" : "Continuous Bezier";
+  a.outgoing = [x1, y1 * d];
+  b.incoming = [1 - x2, (y2 - 1) * d];
+  return out;
+}

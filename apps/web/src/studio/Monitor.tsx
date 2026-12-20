@@ -222,7 +222,35 @@ export function Monitor() {
       const file = useUI.getState().paths[a.id];
       let url =
         monitorProject().proxyMode === "off" ? file?.original : file?.proxy;
-      if (c.reverse && a.kind !== "image") {
+      if (audioOnly && c.curves?.speed?.length) {
+        const key = JSON.stringify([
+          a.id,
+          c.sourceIn,
+          c.duration,
+          c.speed,
+          fps,
+          c.maintainPitch,
+          c.reverse,
+          c.curves.speed,
+        ]);
+        if (!reversed.has(key)) {
+          reversed.set(key, "");
+          ipc<string>("ramp_audio", {
+            project: playable(monitorProject()),
+            clipId: c.id,
+          })
+            .then((path) => {
+              reversed.set(key, window.__TAURI__.core.convertFileSrc(path));
+              previous = null;
+              wake();
+            })
+            .catch((e) => {
+              reversed.delete(key);
+              error(e);
+            });
+        }
+        url = reversed.get(key) || "";
+      } else if (c.reverse && a.kind !== "image") {
         const k = [a.id, c.sourceIn, c.duration, c.speed, fps, audioOnly].join(
           "/",
         );
@@ -396,9 +424,11 @@ export function Monitor() {
               }
               const starting = el.paused;
               el.preservesPitch = c.maintainPitch;
-              const offset =
-                  (c.reverse ? 0 : c.sourceIn) + (s.local * c.speed) / p.fps,
-                rate = c.speed * s.rate;
+              const ramp = sound && !!c.curves?.speed?.length;
+              const offset = ramp
+                  ? s.local / p.fps
+                  : (c.reverse ? 0 : c.sourceIn) + (s.local * c.speed) / p.fps,
+                rate = (ramp ? 1 : c.speed) * s.rate;
               el.playbackRate = Math.min(
                 16,
                 Math.max(0.0625, rate * Math.abs(shuttle)),
@@ -411,7 +441,10 @@ export function Monitor() {
               )
                 el.currentTime = Math.max(
                   0,
-                  Math.min(a.durationSec - 0.001, offset),
+                  Math.min(
+                    (ramp ? c.duration / p.fps : a.durationSec) - 0.001,
+                    offset,
+                  ),
                 );
               if ((!playing || shuttle < 0) && !el.paused) el.pause();
               if (sound && audio) {

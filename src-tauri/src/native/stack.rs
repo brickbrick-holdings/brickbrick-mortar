@@ -21,6 +21,7 @@ fn covers(c: &Clip, t: &Timing, a: &Asset, w: u32, h: u32) -> bool {
         || !t.effect.is_empty()
         || c.adjustment
         || c.caption
+        || c.subject.is_some()
         || c.matte.is_some()
         || c.pen.is_some()
         || !c.effects.is_empty()
@@ -229,7 +230,11 @@ impl Scene {
             let interpolate = matches!(c.interpolation.as_deref(), Some("blend" | "flow"))
                 && (c.speed < 1. || c.curves.contains_key("speed"))
                 && a.kind == "video";
-            let reduced = self.preview && w.max(h) <= 960 && a.kind == "video" && !interpolate;
+            let reduced = c.subject.is_none()
+                && self.preview
+                && w.max(h) <= 960
+                && a.kind == "video"
+                && !interpolate;
             let scale = pose(c, t.frame)[2].max(0.001);
             let factor =
                 scale * (w as f64 / a.width.max(1) as f64).min(h as f64 / a.height.max(1) as f64);
@@ -237,7 +242,7 @@ impl Scene {
             let need_h =
                 (factor * a.height as f64 * value(c, "stretchY", t.frame, 1.).clamp(0.05, 8.))
                     .ceil() as u32;
-            let mode = if self.preview && !interpolate && a.kind == "video" {
+            let mode = if c.subject.is_none() && self.preview && !interpolate && a.kind == "video" {
                 match p.proxy_mode.as_deref() {
                     Some(m @ ("quarter" | "half")) => Some(m),
                     _ if reduced && need_w <= a.width / 4 && need_h <= a.height / 4 => {
@@ -282,7 +287,9 @@ impl Scene {
             let key = format!(
                 "{}:{}:{}",
                 c.id,
-                if interpolate {
+                if c.subject.is_some() {
+                    "subject"
+                } else if interpolate {
                     if high {
                         "flow10"
                     } else {
@@ -304,7 +311,7 @@ impl Scene {
                     self.metrics.proxies += 1
                 }
             }
-            if !indexed && !interpolate && a.kind == "video" {
+            if c.subject.is_none() && !indexed && !interpolate && a.kind == "video" {
                 decode.push(c.id.clone());
             }
             plans.insert(

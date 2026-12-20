@@ -1,3 +1,4 @@
+import { Labels } from "./BinTools";
 import { closeGaps } from "./edits";
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import {
@@ -179,9 +180,10 @@ export function clipShortcut(e: KeyboardEvent) {
   return false;
 }
 const labels: Record<Group, string> = {
-  transform: "Video transform",
+  transform: "Transform",
+  effects: "Effects",
   color: "Color",
-  audio: "Audio gain and channel routing",
+  audio: "Audio",
   speed: "Speed and direction",
 };
 export function ClipMenu() {
@@ -199,7 +201,7 @@ export function ClipMenu() {
       "transform",
       "color",
       "audio",
-      "speed",
+      "effects",
     ]);
   const menu = useRef<HTMLDivElement>(null),
     dialog = useRef<HTMLDialogElement>(null);
@@ -209,6 +211,21 @@ export function ClipMenu() {
       if (!menu.current?.contains(e.target as Node)) setPos(null);
     };
     const esc = (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.altKey &&
+        /^[cv]$/i.test(e.key) &&
+        !document.querySelector("dialog[open]") &&
+        !(e.target as HTMLElement)?.closest(
+          "input,select,textarea,[contenteditable=true]",
+        )
+      ) {
+        e.preventDefault();
+        if (e.key.toLowerCase() === "c") perform("attributes");
+        else if (copiedAttributes && selectedIds().length) pick(true);
+        else
+          ui({ status: "Copy attributes and select destination clips first." });
+      }
       if (e.key === "Escape") setPos(null);
     };
     window.addEventListener("clip-menu", open);
@@ -429,6 +446,17 @@ export function ClipMenu() {
         </>
       )}
       <hr />
+      <Labels
+        choose={(n) => {
+          edit((d) => {
+            for (const id of selection) {
+              const h = locate(d, id);
+              if (h && !h.t.locked) h.c.labelColor = n;
+            }
+          });
+          setPos(null);
+        }}
+      />
       <details open className="group10">
         <summary>Edit</summary>
         {button("copy", "Copy", "Ctrl+C")}
@@ -439,8 +467,13 @@ export function ClipMenu() {
       <hr />
       <details className="group10">
         <summary>Attributes</summary>
-        {button("attributes", "Copy attributes")}
-        {button("picker", "Paste attributes...", "", !copiedAttributes)}
+        {button("attributes", "Copy attributes", "Ctrl+Alt+C")}
+        {button(
+          "picker",
+          "Paste attributes...",
+          "Ctrl+Alt+V",
+          !copiedAttributes,
+        )}
       </details>
       <hr />
       {button(

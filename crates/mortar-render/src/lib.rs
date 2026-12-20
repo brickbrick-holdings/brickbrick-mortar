@@ -1,3 +1,4 @@
+pub mod subject;
 pub mod reference;
 /// Straight-alpha linear-light pixels. Convert to sRGB only at the display boundary.
 pub type Pixel = [f32; 4];

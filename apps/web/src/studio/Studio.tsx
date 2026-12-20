@@ -1,3 +1,5 @@
+import { BinTools, Labels } from "./BinTools";
+import { colors, binFilter, organization } from "./bins";
 import { useShallow } from "zustand/react/shallow";
 import { PresetLibrary, MomentResults } from "./LibraryTools";
 import { Share } from "./Share";
@@ -87,7 +89,14 @@ function Library() {
       })),
     ),
     [query, Q] = useState(""),
-    [filter, F] = useState("All");
+    [filter, F] = useState("All"),
+    [folder, selectFolder] = useState(""),
+    [labelAsset, chooseAsset] = useState("");
+  const labelsPanel = useRef<HTMLDialogElement>(null);
+  const scope = p.organization?.folders.some((f) => f.id === folder)
+    ? folder
+    : "";
+  const visible = binFilter(p, filter, scope, query);
   function putGraphic(
     i: number,
     vector: boolean,
@@ -170,112 +179,137 @@ function Library() {
                 onChange={(e) => Q(e.target.value)}
               />
             </label>
-            <div className="chips3">
-              {["All", "Video", "Audio", "Images"].map((k) => (
-                <button
-                  key={k}
-                  aria-label={"Filter " + k.toLowerCase()}
-                  aria-pressed={filter === k}
-                  onClick={() => F(k)}
-                >
-                  {k}
-                </button>
-              ))}
+            <BinTools p={p} folder={scope} select={selectFolder} />
+            <dialog
+              className="modal3"
+              ref={labelsPanel}
+              aria-label="Asset Label Color"
+            >
+              <Labels
+                choose={(n) => {
+                  edit((d) => {
+                    const b = organization(d);
+                    if (n < 0) delete b.labels[labelAsset];
+                    else b.labels[labelAsset] = n;
+                  });
+                  labelsPanel.current?.close();
+                }}
+              />
+              <button onClick={() => labelsPanel.current?.close()}>
+                Close
+              </button>
+            </dialog>
+            <div className="chips3 smart15">
+              {["All", "Video", "Audio", "Images", "High Motion", "Unused"].map(
+                (k) => (
+                  <button
+                    key={k}
+                    aria-label={"Filter " + k.toLowerCase()}
+                    aria-pressed={filter === k}
+                    onClick={() => F(k)}
+                  >
+                    {k === "All" ? "All Media" : k}
+                  </button>
+                ),
+              )}
             </div>
+            {filter === "High Motion" && !p.assets.some(visible) && (
+              <small>Index shots to find high-motion footage.</small>
+            )}
             <MomentResults query={query} filter={filter} />
             <div className="assetgrid3">
-              {p.assets
-                .filter(
-                  (a) =>
-                    a.name.toLowerCase().includes(query.toLowerCase()) &&
-                    (filter === "All" ||
-                      a.kind ===
-                        { Video: "video", Audio: "audio", Images: "image" }[
-                          filter
-                        ]),
-                )
-                .map((a) => (
-                  <button
-                    key={a.id}
-                    className="asset3"
-                    onPointerDown={(e) => libraryPointer(e, a.id, "")}
-                    onDragStart={(e) => e.preventDefault()}
-                    title={"Append " + a.name}
-                    onDoubleClick={() => {
+              {p.assets.filter(visible).map((a) => (
+                <button
+                  key={a.id}
+                  className="asset3"
+                  style={{
+                    borderBottom:
+                      p.organization?.labels[a.id] !== undefined
+                        ? "3px solid " +
+                          colors[p.organization.labels[a.id]]?.[1]
+                        : undefined,
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    clearTimeout(append.current);
+                    chooseAsset(a.id);
+                    labelsPanel.current?.showModal();
+                  }}
+                  onPointerDown={(e) => libraryPointer(e, a.id, "")}
+                  onDragStart={(e) => e.preventDefault()}
+                  title={"Append " + a.name}
+                  onDoubleClick={() => {
+                    clearTimeout(append.current);
+                    ui({ source: a.id, playing: false });
+                  }}
+                  onClick={(e) => {
+                    if (e.detail > 1) {
                       clearTimeout(append.current);
-                      ui({ source: a.id, playing: false });
-                    }}
-                    onClick={(e) => {
-                      if (e.detail > 1) {
-                        clearTimeout(append.current);
-                        return;
-                      }
-                      append.current = window.setTimeout(
-                        () =>
-                          edit((d) => {
-                            const t = d.tracks.find(
-                              (t) =>
-                                t.kind ===
-                                (a.kind === "audio" ? "audio" : "visual"),
-                            )!;
-                            const c = insert(
-                              d,
-                              a,
-                              Math.max(
-                                0,
-                                ...t.clips.map((c) => c.start + c.duration),
-                              ),
-                              t.id,
-                            );
-                            ui({ selected: c.id });
-                            seek(c.start);
-                          }),
-                        260,
-                      );
-                    }}
-                  >
-                    <span>
-                      {a.kind === "audio" ? (
-                        <svg
-                          viewBox="0 0 100 40"
-                          preserveAspectRatio="none"
-                          className="audio-art"
-                        >
-                          {Array.from({ length: 55 }, (_, i) => {
-                            const h = Math.max(
-                              1,
-                              35 *
-                                (a.peaks[
-                                  Math.floor((i * a.peaks.length) / 55)
-                                ] || 0),
-                            );
-                            return (
-                              <path
-                                key={i}
-                                d={
-                                  "M" + i * 1.82 + " " + (20 - h / 2) + "v" + h
-                                }
-                                stroke="currentColor"
-                                strokeWidth="1.2"
-                              />
-                            );
-                          })}
-                        </svg>
-                      ) : (
-                        <img alt="" src={s.paths[a.id]?.thumb} />
-                      )}
-                      <small>
-                        {a.kind === "image"
-                          ? "Still"
-                          : time(
-                              Math.floor(a.durationSec * p.fps),
-                              p.fps,
-                            ).slice(0, 5)}
-                      </small>
-                    </span>
-                    <b>{a.name}</b>
-                  </button>
-                ))}
+                      return;
+                    }
+                    append.current = window.setTimeout(
+                      () =>
+                        edit((d) => {
+                          const t = d.tracks.find(
+                            (t) =>
+                              t.kind ===
+                              (a.kind === "audio" ? "audio" : "visual"),
+                          )!;
+                          const c = insert(
+                            d,
+                            a,
+                            Math.max(
+                              0,
+                              ...t.clips.map((c) => c.start + c.duration),
+                            ),
+                            t.id,
+                          );
+                          ui({ selected: c.id });
+                          seek(c.start);
+                        }),
+                      260,
+                    );
+                  }}
+                >
+                  <span>
+                    {a.kind === "audio" ? (
+                      <svg
+                        viewBox="0 0 100 40"
+                        preserveAspectRatio="none"
+                        className="audio-art"
+                      >
+                        {Array.from({ length: 55 }, (_, i) => {
+                          const h = Math.max(
+                            1,
+                            35 *
+                              (a.peaks[Math.floor((i * a.peaks.length) / 55)] ||
+                                0),
+                          );
+                          return (
+                            <path
+                              key={i}
+                              d={"M" + i * 1.82 + " " + (20 - h / 2) + "v" + h}
+                              stroke="currentColor"
+                              strokeWidth="1.2"
+                            />
+                          );
+                        })}
+                      </svg>
+                    ) : (
+                      <img alt="" src={s.paths[a.id]?.thumb} />
+                    )}
+                    <small>
+                      {a.kind === "image"
+                        ? "Still"
+                        : time(Math.floor(a.durationSec * p.fps), p.fps).slice(
+                            0,
+                            5,
+                          )}
+                    </small>
+                  </span>
+                  <b>{a.name}</b>
+                </button>
+              ))}
             </div>
           </>
         ) : s.bin === "Presets" ? (
@@ -1096,7 +1130,7 @@ export default function Studio() {
           <b>Mortar</b>
         </div>
         <i />
-        <UpdateBanner />
+        <UpdateBanner name={p.name} />
         {s.renderPct >= 0 && (
           <button
             aria-label="Cancel export"

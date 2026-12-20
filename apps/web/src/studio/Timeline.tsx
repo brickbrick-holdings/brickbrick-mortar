@@ -1,3 +1,4 @@
+import { organization, labelColor } from "./bins";
 import { draftClips } from "./editor14";
 import { useDraft } from "./session";
 import { range as waveRange, paintDetail } from "./Waveform";
@@ -83,7 +84,7 @@ export function libraryPointer(
       const next =
         document
           .elementFromPoint(p.clientX, p.clientY)
-          ?.closest<HTMLElement>("[data-slot]") ?? null;
+          ?.closest<HTMLElement>("[data-slot],[data-folder]") ?? null;
       if (next !== slot) {
         slot?.classList.remove("replace10");
         slot = next;
@@ -111,6 +112,17 @@ export function libraryPointer(
       },
       { capture: true, once: true },
     );
+    const folder = document
+      .elementFromPoint(p.clientX, p.clientY)
+      ?.closest<HTMLElement>("[data-folder]")?.dataset.folder;
+    if (asset && folder !== undefined) {
+      edit((d) => {
+        const b = organization(d);
+        if (folder) b.files[asset] = folder;
+        else delete b.files[asset];
+      });
+      return;
+    }
     const at = dropPosition(p.clientX, p.clientY);
     if (at && onDrop) return onDrop(at.id, at.frame);
     if (at)
@@ -540,6 +552,36 @@ function anchoredScale(
 export function Timeline() {
   const pending = useDraft();
   const [timelineZoom, setZoom] = useState(1);
+  const zoomPreview = useRef<HTMLCanvasElement>(null);
+  const previewAnimation = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(previewAnimation.current), []);
+  function previewWindow(left: number, span: number, scale: number) {
+    const el = zoomPreview.current;
+    if (!el) return;
+    const ctx = el.getContext("2d");
+    if (!ctx) return;
+    // Show exactly which slice of the full cut the pointer is zooming into.
+    const started = performance.now();
+    const ink =
+      document.documentElement.dataset.theme === "light"
+        ? "#33302b"
+        : "#eceae5";
+    cancelAnimationFrame(previewAnimation.current);
+    const draw = (now: number) => {
+      ctx.clearRect(0, 0, 220, 40);
+      const age = now - started;
+      if (age >= 260) return;
+      ctx.fillStyle = ink;
+      ctx.globalAlpha = Math.min(1, (260 - age) / 150);
+      ctx.font = "20px monospace";
+      ctx.fillText(scale.toFixed(1) + "×", 4, 23);
+      ctx.fillRect(left * 220, 32, Math.max(2, span * 220), 5);
+      ctx.globalAlpha *= 0.25;
+      ctx.fillRect(0, 32, 220, 5);
+      previewAnimation.current = requestAnimationFrame(draw);
+    };
+    draw(started);
+  }
   const [rectified, setRectified] = useState(
     () => localStorage.getItem("mortar-rectified") === "1",
   );
@@ -810,6 +852,7 @@ export function Timeline() {
           base * 64,
           devicePixelRatio,
         );
+        previewWindow(target / exact, (view - gutter) / exact, exact / base);
         // Resize the existing clip geometry during a gesture. Reconcile only
         // when the old overscan no longer covers the visible time span.
         if (live.current) clearTimeout(live.current.timer);
@@ -1511,6 +1554,9 @@ export function Timeline() {
                     (c.disabled ? " disabled-clip" : "")
                   }
                   style={{
+                    borderTop: labelColor(p, c)
+                      ? "3px solid " + labelColor(p, c)
+                      : undefined,
                     backgroundColor: painted ? "transparent" : undefined,
                     left: show.start * ppf - tileLeft,
                     width: show.duration * ppf,
@@ -2062,6 +2108,13 @@ export function Timeline() {
         </button>
         <div className="spacer" />
         <label>
+          <canvas
+            ref={zoomPreview}
+            className="zoom15"
+            width="220"
+            height="40"
+            aria-hidden="true"
+          />
           Zoom{" "}
           <input
             type="range"

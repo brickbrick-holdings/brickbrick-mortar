@@ -1,6 +1,6 @@
 [package]
 name="mortar"
-version="0.14.0"
+version="0.15.0"
 authors=["BrickBrick LLC"]
 edition="2021"
 license="MIT"
@@ -34,6 +34,7 @@ woff2-patched = "0.4"
 ring = "0.17"
 semver = "1"
 [target.'cfg(windows)'.dependencies]
+winreg="0.56"
 webview2-com="0.39"
 windows-core="0.62"
 [target.'cfg(not(windows))'.dependencies]

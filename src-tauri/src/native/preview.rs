@@ -69,59 +69,75 @@ pub async fn sync_preview_project(app: AppHandle, revision: String, project: Pro
     }
     idle::cancel_idle();
     project.validate()?;
-    let warm = app.clone();
-    let initial = Arc::new(project.clone());
-    preview_queue()?
-        .try_send(Box::new(move |scene| {
-            scene.metrics = Default::default();
-            scene.paths.clear();
-            scene.opaque.clear();
-            #[cfg(windows)]
-            {
-                let st = warm.state::<Studio>();
-                let (w, h) = super::dimensions(&initial, 0).unwrap_or((1920, 1080));
-                let (active, _) =
-                    super::stack::visible(&st, &initial, 0, w, h, true, &mut scene.opaque);
-                let visual: Vec<_> = active
-                    .iter()
-                    .filter_map(|(c, _)| {
-                        initial
-                            .assets
-                            .iter()
-                            .find(|a| Some(&a.id) == c.asset_id.as_ref() && a.kind == "video")
-                            .map(|a| (*c, a))
-                    })
-                    .collect();
-                for (c, a) in visual.iter().take(2) {
-                    if let Ok(path) = st.source(&a.id) {
-                        super::scrub::schedule(a, path.clone(), c.source_in);
-                        if visual.len() == 1 {
-                            let key = format!("{}:surface:{}", c.id, path.display());
-                            if let Ok(r) = scene.readers.local(&key, &path, false, false) {
-                                *scene.metrics.decodes.entry(c.id.clone()).or_default() += 1;
-                                if let Ok(pic) = r.frame_surface(c.source_in) {
-                                    if let Ok(handle) =
-                                        gpu().and_then(|g| g.upload_surface(pic.bytes))
-                                    {
-                                        scene.resident.insert(
-                                            c.id.clone(),
-                                            (
-                                                format!("asset:{key}:{}", c.source_in.to_bits()),
-                                                handle,
-                                                pic.bytes.len(),
-                                            ),
-                                        );
+    // Warming the decoder at frame zero after every pointer movement
+    // displaces the playhead and can saturate the render queue. Only warm
+    // when the project or source set actually changes.
+    let warm_sources = lock().edits.as_ref().is_none_or(|old| {
+        old.project_id != project.project_id
+            || !old
+                .assets
+                .iter()
+                .map(|a| &a.id)
+                .eq(project.assets.iter().map(|a| &a.id))
+    });
+    if warm_sources {
+        let warm = app.clone();
+        let initial = Arc::new(project.clone());
+        preview_queue()?
+            .try_send(Box::new(move |scene| {
+                scene.metrics = Default::default();
+                scene.paths.clear();
+                scene.opaque.clear();
+                #[cfg(windows)]
+                {
+                    let st = warm.state::<Studio>();
+                    let (w, h) = super::dimensions(&initial, 0).unwrap_or((1920, 1080));
+                    let (active, _) =
+                        super::stack::visible(&st, &initial, 0, w, h, true, &mut scene.opaque);
+                    let visual: Vec<_> = active
+                        .iter()
+                        .filter_map(|(c, _)| {
+                            initial
+                                .assets
+                                .iter()
+                                .find(|a| Some(&a.id) == c.asset_id.as_ref() && a.kind == "video")
+                                .map(|a| (*c, a))
+                        })
+                        .collect();
+                    for (c, a) in visual.iter().take(2) {
+                        if let Ok(path) = st.source(&a.id) {
+                            super::scrub::schedule(a, path.clone(), c.source_in);
+                            if visual.len() == 1 {
+                                let key = format!("{}:surface:{}", c.id, path.display());
+                                if let Ok(r) = scene.readers.local(&key, &path, false, false) {
+                                    *scene.metrics.decodes.entry(c.id.clone()).or_default() += 1;
+                                    if let Ok(pic) = r.frame_surface(c.source_in) {
+                                        if let Ok(handle) =
+                                            gpu().and_then(|g| g.upload_surface(pic.bytes))
+                                        {
+                                            scene.resident.insert(
+                                                c.id.clone(),
+                                                (
+                                                    format!(
+                                                        "asset:{key}:{}",
+                                                        c.source_in.to_bits()
+                                                    ),
+                                                    handle,
+                                                    pic.bytes.len(),
+                                                ),
+                                            );
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-            #[cfg(not(windows))]
-            let _ = (warm, initial);
-        }))
-        .map_err(|_| "Preview queue busy".to_string())?;
+                #[cfg(not(windows))]
+                let _ = (warm, initial);
+            }))
+            .map_err(|_| "Preview queue busy".to_string())?;
+    }
     *lock() = Timeline {
         revision,
         edits: Some(Arc::new(project)),

@@ -381,19 +381,271 @@ button[data-recording="true"]::after {
   align-items: center;
 }
 
-.motion14 [data-handle] {cursor:grab}
-.motion14 rect[data-handle] {fill:#8fd9ff}
-.angles14 {position:absolute;inset:0;display:grid;grid-template:repeat(2,minmax(0,1fr))/repeat(2,minmax(0,1fr));gap:2px;background:#101112;z-index:7}
-.studio3 .angles14 button {position:relative;min-width:0;min-height:0;background:black;padding:0;overflow:hidden;border-radius:0;border:2px solid transparent}
-.studio3 .angles14 button[aria-pressed=true] {border-color:#f89672}
-.angles14 video {width:100%;height:100%;object-fit:contain}
-.angles14 b {position:absolute;top:6px;left:6px;padding:3px 7px;background:#111e;color:white;font-variant-numeric:tabular-nums}
-.diff14 {position:absolute;top:3px;bottom:3px;pointer-events:none;z-index:6;border:2px dashed #ffc666;border-radius:4px;box-sizing:border-box;box-shadow:inset 0 0 0 1px #171719}
-.diff14[data-diff=added]{border:2px solid #71dcb2;background:#56b68838}
-.diff14[data-diff=removed]{border-color:#fc8f7a;background:#de5e4b29}
+.motion14 [data-handle] {
+  cursor: grab;
+}
+.motion14 rect[data-handle] {
+  fill: #8fd9ff;
+}
+.angles14 {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  background: #101112;
+  z-index: 7;
+}
+.studio3 .angles14 button {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: black;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 0;
+  border: 2px solid transparent;
+}
+.studio3 .angles14 button[aria-pressed="true"] {
+  border-color: #f89672;
+}
+.angles14 video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.angles14 b {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 3px 7px;
+  background: #111e;
+  color: white;
+  font-variant-numeric: tabular-nums;
+}
+.diff14 {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  pointer-events: none;
+  z-index: 6;
+  border: 2px dashed #ffc666;
+  border-radius: 4px;
+  box-sizing: border-box;
+  box-shadow: inset 0 0 0 1px #171719;
+}
+.diff14[data-diff="added"] {
+  border: 2px solid #71dcb2;
+  background: #56b68838;
+}
+.diff14[data-diff="removed"] {
+  border-color: #fc8f7a;
+  background: #de5e4b29;
+}
 
-.nle-row[data-proposal] {pointer-events:none}
-.nle-row[data-proposal] .track-head{color:var(--muted)}
-.studio3 .nle-toolbar:has(.seg14){overflow-x:auto;scrollbar-width:thin}
-.studio3 .nle-toolbar .seg14{flex:none}
-.studio3 .screen .monitor-head strong {white-space:nowrap}
+.nle-row[data-proposal] {
+  pointer-events: none;
+}
+.nle-row[data-proposal] .track-head {
+  color: var(--muted);
+}
+.studio3 .nle-toolbar:has(.seg14) {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.studio3 .nle-toolbar .seg14 {
+  flex: none;
+}
+.studio3 .screen .monitor-head strong {
+  white-space: nowrap;
+}
+
+.scrub10 .drag10 b {
+  white-space: nowrap;
+  cursor: text;
+  flex: none;
+}
+.scrub10 .drag10 span {
+  flex: 1;
+}
+.scrub10 .drag10:focus-visible,
+.scrub10 input:focus {
+  outline: 1px solid var(--ink);
+  outline-offset: -1px;
+}
+.scrub10.scrub10 input {
+  text-align: right;
+  font: 12px monospace;
+}
+.mixer9 .channel9 {
+  min-width: 195px;
+  min-height: 248px;
+}
+.mixer9 .strip9 > div:last-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio3 .ready15 {
+  background: var(--ink);
+  color: var(--well);
+  padding: 5px 12px;
+  border-radius: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.studio3 .upgrade15 {
+  width: min(460px, 90vw);
+  line-height: 1.55;
+  white-space: normal;
+  padding: 22px;
+}
+.upgrade15 li {
+  margin: 7px 0;
+}
+.upgrade15 code {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.upgrade15 progress {
+  width: 100%;
+  accent-color: var(--ink);
+}
+.upgrade15 footer,
+.about15 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.upgrade15 footer {
+  justify-content: flex-end;
+}
+.about15 h3 {
+  width: 100%;
+  margin: 0;
+}
+.about15 small,
+.updated15 {
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 6px;
+  color: var(--ink);
+}
+.updated15 {
+  position: fixed;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  padding: 8px 12px;
+  pointer-events: none;
+}
+
+.bins15 {
+  font-size: 11px;
+  margin: 4px 0;
+}
+.bins15 > div,
+.labels15,
+.smart15.chips3 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  height: auto;
+}
+.bins15 button,
+.smart15.chips3 button {
+  font-size: 11px;
+  padding: 3px 5px;
+}
+.bins15 [aria-pressed="true"] {
+  background: var(--well);
+  box-shadow: inset 2px 0 var(--ink);
+}
+.folderTree15 {
+  max-height: 116px;
+  overflow: auto;
+}
+.folderTree15 button {
+  width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  justify-content: flex-start;
+}
+.bins15 .replace10 {
+  outline: 1px solid var(--ink);
+  outline-offset: -1px;
+}
+.labels15 {
+  padding: 5px;
+}
+.labels15 span {
+  width: 100%;
+  color: var(--muted);
+  font-size: 11px;
+}
+.studio3 .labels15 button {
+  width: 17px;
+  min-width: 0;
+  padding: 0;
+  height: 17px;
+  border-radius: 3px;
+}
+.easings15 {
+  display: grid !important;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 3px;
+}
+.studio3 .easings15 button {
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+}
+.studio3 .easings15 svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  background: none;
+  pointer-events: none;
+}
+
+.subject15 {
+  padding: 6px 0;
+}
+.subject15 > button {
+  width: 100%;
+  white-space: normal;
+  height: auto;
+}
+.subject15 small {
+  display: block;
+  line-height: 1.4;
+  margin: 4px 0;
+  color: var(--muted);
+}
+.nle-content[data-zooming] .track-window,
+.nle-content[data-zooming] .ticks {
+  will-change: transform;
+}
+
+.zoom15 {
+  width: 110px;
+  height: 20px;
+  pointer-events: none;
+  color: var(--ink);
+  position: absolute;
+  right: calc(100% + 4px);
+}
+label:has(> .zoom15) {
+  position: relative;
+}
+@media (max-width: 1120px) {
+  .zoom15 {
+    display: none;
+  }
+}

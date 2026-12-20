@@ -1,4 +1,4 @@
-import { AnimatedInput } from "./ScrubInput";
+import { AnimatedInput, ScrubInput } from "./ScrubInput";
 import type { Clip, Matte } from "./model";
 import { at } from "./animation";
 export const defaults: Matte = {
@@ -73,66 +73,117 @@ export function MatteControls({
     );
   };
   return (
-    <details className="matte9">
-      <summary>Mask, crop and blend</summary>
-      <label>
-        Blend
-        <select
-          value={m.blend}
-          onChange={(e) => patch({ blend: Number(e.target.value) })}
-        >
-          {modes.map((name, i) => (
-            <option key={name} value={i}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Mask
-        <select
-          value={m.shape}
-          onChange={(e) => patch({ shape: Number(e.target.value) })}
-        >
-          <option value={0}>None</option>
-          <option value={1}>Rectangle</option>
-          <option value={2}>Ellipse</option>
-        </select>
-      </label>
-      {!!m.shape && (
-        <>
-          {slider("x")}
-          {slider("y")}
-          {slider("width")}
-          {slider("height")}
-          <AnimatedInput
-            c={c}
-            axis="feather"
-            frame={frame}
-            write={write}
-            label="Feather"
-            min={0}
-            max={1}
-            step={0.01}
-            reset={0}
-            value={m.feather}
-            change={(v) => patch({ feather: v })}
-          />
-          <label>
-            <input
-              type="checkbox"
-              checked={m.invert}
-              onChange={() => patch({ invert: !m.invert })}
-            />
-            Invert mask
-          </label>
-        </>
+    <>
+      {c.assetId && (
+        <section className="subject15">
+          <button
+            type="button"
+            aria-pressed={!!c.subject}
+            onClick={() =>
+              write(
+                "subject",
+                c.subject
+                  ? undefined
+                  : { threshold: 0.32, choke: 0, feather: 0.12, blur: 0 },
+              )
+            }
+          >
+            {c.subject
+              ? "Remove subject mask"
+              : "Isolate Subject / Remove Background"}
+          </button>
+          {c.subject && (
+            <>
+              <small>
+                Local matte uses edge colors. For best results use a distinct
+                background. Place replacement media on the track below.
+              </small>
+              {(["threshold", "choke", "feather", "blur"] as const).map(
+                (k, i) => (
+                  <ScrubInput
+                    key={k}
+                    label={
+                      [
+                        "Separation",
+                        "Matte choke",
+                        "Edge feather",
+                        "Background blur",
+                      ][i]
+                    }
+                    min={i === 1 ? -1 : 0}
+                    max={1}
+                    step={0.01}
+                    value={c.subject![k]}
+                    reset={[0.32, 0, 0.12, 0][i]}
+                    change={(v) => write("subject", { ...c.subject, [k]: v })}
+                  />
+                ),
+              )}
+            </>
+          )}
+        </section>
       )}
-      <h4>Crop</h4>
-      {slider("left")}
-      {slider("right")}
-      {slider("top")}
-      {slider("bottom")}
-    </details>
+      <details className="matte9">
+        <summary>Mask, crop and blend</summary>
+        <label>
+          Blend
+          <select
+            value={m.blend}
+            onChange={(e) => patch({ blend: Number(e.target.value) })}
+          >
+            {modes.map((name, i) => (
+              <option key={name} value={i}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Mask
+          <select
+            value={m.shape}
+            onChange={(e) => patch({ shape: Number(e.target.value) })}
+          >
+            <option value={0}>None</option>
+            <option value={1}>Rectangle</option>
+            <option value={2}>Ellipse</option>
+          </select>
+        </label>
+        {!!m.shape && (
+          <>
+            {slider("x")}
+            {slider("y")}
+            {slider("width")}
+            {slider("height")}
+            <AnimatedInput
+              c={c}
+              axis="feather"
+              frame={frame}
+              write={write}
+              label="Feather"
+              min={0}
+              max={1}
+              step={0.01}
+              reset={0}
+              value={m.feather}
+              change={(v) => patch({ feather: v })}
+            />
+            <label>
+              <input
+                type="checkbox"
+                checked={m.invert}
+                onChange={() => patch({ invert: !m.invert })}
+              />
+              Invert mask
+            </label>
+          </>
+        )}
+        <h4>Crop</h4>
+        {slider("left")}
+        {slider("right")}
+        {slider("top")}
+        {slider("bottom")}
+      </details>
+    </>
   );
 }

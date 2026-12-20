@@ -16,6 +16,6 @@
   <url type="homepage">https://mortar.brick-brick.org/</url>
   <url type="bugtracker">https://github.com/brickbrick-holdings/brickbrick-mortar/issues</url>
   <provides><binary>mortar</binary></provides>
-  <releases><release version="0.14.0" date="2026-12-13"><description><p>Shape motion titles, switch between cameras and preview a story cut before applying it.</p></description></release></releases>
+  <releases><release version="0.15.0" date="2026-12-20"><description><p>Organize footage in folders, adjust clips precisely and apply easing presets.</p></description></release><release version="0.14.0" date="2026-12-13"><description><p>Shape motion titles, switch between cameras and preview a story cut before applying it.</p></description></release></releases>
   <content_rating type="oars-1.1"/>
 </component>

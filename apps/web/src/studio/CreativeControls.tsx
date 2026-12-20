@@ -1,3 +1,4 @@
+import { ScrubInput } from "./ScrubInput";
 import { useState, useEffect } from "react";
 import {
   addEffect,
@@ -175,21 +176,20 @@ export function CreativeControls({ p, c }: { p: Project; c: Clip }) {
             later in the shot to animate it.
           </small>
           {(["feather", "expansion"] as const).map((k) => (
-            <label key={k}>
-              {k === "feather" ? "Feather" : "Expansion"}
-              <input
-                type="range"
-                min={k === "feather" ? 0 : -0.5}
-                max=".5"
-                step=".001"
-                value={c.pen![k]}
-                onChange={(e) =>
-                  edit((d) => {
-                    locate(d, c.id)!.c.pen![k] = +e.target.value;
-                  })
-                }
-              />
-            </label>
+            <ScrubInput
+              key={k}
+              label={k === "feather" ? "Feather" : "Expansion"}
+              min={k === "feather" ? 0 : -0.5}
+              max={0.5}
+              step={0.001}
+              value={c.pen![k]}
+              reset={0}
+              change={(v) =>
+                edit((d) => {
+                  locate(d, c.id)!.c.pen![k] = v;
+                })
+              }
+            />
           ))}
           <button
             aria-pressed={c.pen.invert}
@@ -291,22 +291,16 @@ export function CreativeControls({ p, c }: { p: Project; c: Clip }) {
               ["threshold", "Threshold", 1, 0.01],
             ] as const
           ).map(([k, label, max, step]) => (
-            <label key={k}>
-              {label}
-              <input
-                type="number"
-                value={params[k]}
-                min={0}
-                max={max}
-                step={step}
-                onChange={(e) =>
-                  P({
-                    ...params,
-                    [k]: Math.min(max, Math.max(0, +e.target.value)),
-                  })
-                }
-              />
-            </label>
+            <ScrubInput
+              key={k}
+              label={label}
+              min={0}
+              max={max}
+              step={step}
+              reset={settings[k]}
+              value={params[k]}
+              change={(v) => P({ ...params, [k]: v })}
+            />
           ))}
           <button
             disabled={busy}
@@ -490,20 +484,15 @@ function Effects({ c }: { c: Clip }) {
                 ×
               </button>
             </div>
-            <label>
-              {v.kind === 1 ? "Similarity" : "Amount"}
-              <input
-                type="range"
-                min="0"
-                max="1"
-                step=".01"
-                value={amount}
-                onChange={(e) =>
-                  keys.length
-                    ? write(+e.target.value)
-                    : set("amount", +e.target.value)
-                }
-              />
+            <ScrubInput
+              label={v.kind === 1 ? "Similarity" : "Amount"}
+              min={0}
+              max={1}
+              step={0.01}
+              reset={v.kind === 1 ? 0.18 : v.kind === 12 ? 1 : 0.4}
+              value={amount}
+              change={(n) => (keys.length ? write(n) : set("amount", n))}
+            >
               <button
                 title="Toggle keyframe at playhead"
                 aria-pressed={keys.some((k) => k.frame === frame)}
@@ -516,7 +505,7 @@ function Effects({ c }: { c: Clip }) {
               >
                 ◇
               </button>
-            </label>
+            </ScrubInput>
             {(v.kind === 1 || v.kind === 5) && (
               <label>
                 Color
@@ -545,38 +534,43 @@ function Effects({ c }: { c: Clip }) {
               </label>
             )}
             {v.kind >= 4 && (
-              <label>
-                {v.kind === 12 ? "Block size" : "Radius"}
-                <input
-                  type="range"
-                  min="0"
-                  max="64"
-                  step=".5"
-                  value={v.radius}
-                  onChange={(e) => set("radius", +e.target.value)}
-                />
-              </label>
+              <ScrubInput
+                label={v.kind === 12 ? "Block size" : "Radius"}
+                min={0}
+                max={64}
+                step={0.5}
+                reset={v.kind === 8 ? 1 : v.kind === 12 ? 18 : 6}
+                value={v.radius}
+                change={(n) => set("radius", n)}
+              />
             )}
             {(["smooth", "spill", "choke"] as const).map(
               (k) =>
                 (v.kind === 1 || (v.kind === 6 && k === "smooth")) && (
-                  <label key={k}>
-                    {v.kind === 6
-                      ? "Angle"
-                      : k === "smooth"
-                        ? "Smoothness"
+                  <ScrubInput
+                    key={k}
+                    label={
+                      v.kind === 6
+                        ? "Angle"
+                        : k === "smooth"
+                          ? "Smoothness"
+                          : k === "spill"
+                            ? "Spill suppression"
+                            : "Matte choke"
+                    }
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    reset={
+                      k === "smooth" && v.kind !== 6
+                        ? 0.14
                         : k === "spill"
-                          ? "Spill suppression"
-                          : "Matte choke"}
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step=".01"
-                      value={v[k]}
-                      onChange={(e) => set(k, +e.target.value)}
-                    />
-                  </label>
+                          ? 0.5
+                          : 0
+                    }
+                    value={v[k]}
+                    change={(n) => set(k, n)}
+                  />
                 ),
             )}
           </section>

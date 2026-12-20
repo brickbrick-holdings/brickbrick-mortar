@@ -1,5 +1,13 @@
 # What’s new in Mortar
 
+## [0.15.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.15.0)
+
+- Drag a value, type an exact number or nudge it with the wheel. Undo a whole drag in one step.
+- See the running version in Settings and the window title. Windows updates refresh portable filenames and installed versions.
+- Group footage into folders, filter smart bins and color-code clips.
+- Separate a subject from the background locally and place titles behind it.
+- Apply easing curves and paste just the grade, effects, transform or audio you want.
+
 ## [0.14.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.14.0)
 
 - Ask Director to color grade the whole project. Each unlocked shot stays editable.

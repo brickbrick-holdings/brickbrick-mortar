@@ -35,8 +35,21 @@ export const controls = {
     "look",
     "lookName",
     "intensity",
+    "colorCurves",
+    "wheels",
   ],
-  audio: ["gainDb", "fill", "pan", "keys", "fadeIn", "fadeOut", "fadeCurve"],
+  effects: ["effects", "matte", "subject", "pen", "blur"],
+  audio: [
+    "voiceMaster",
+    "isolation",
+    "gainDb",
+    "fill",
+    "pan",
+    "keys",
+    "fadeIn",
+    "fadeOut",
+    "fadeCurve",
+  ],
   speed: ["speed", "maintainPitch", "reverse"],
 } as const;
 export type Group = keyof typeof controls;
@@ -210,8 +223,35 @@ export function attributes(
             .map((x) => ({ ...x }));
         } else if (k === "fadeIn" || k === "fadeOut") {
           c[k] = Math.min(c.duration, source[k]);
-        } else Object.assign(c, { [k]: source[k] });
+        } else
+          Object.assign(c, {
+            [k]: source[k] === undefined ? undefined : clone(source[k]),
+          });
       }
+    const axes = (key: string): Group =>
+      /^(x|y|scale|rotation|opacity|stretchY)$/.test(key)
+        ? "transform"
+        : /^(contrast|temperature|exposure|intensity|saturation|liftY|gammaY|gainY)$/.test(
+              key,
+            )
+          ? "color"
+          : key === "gain"
+            ? "audio"
+            : key === "speed"
+              ? "speed"
+              : "effects";
+    for (const key of new Set([
+      ...Object.keys(c.curves ?? {}),
+      ...Object.keys(source.curves ?? {}),
+    ])) {
+      if (!groups.includes(axes(key))) continue;
+      const keys = source.curves?.[key];
+      if (keys?.length)
+        (c.curves ??= {})[key] = clone(
+          keys.filter((k) => k.frame < c.duration),
+        );
+      else if (c.curves) delete c.curves[key];
+    }
   }
 }
 export function fragment(p: Project, ids: string[], includeLinks = true) {

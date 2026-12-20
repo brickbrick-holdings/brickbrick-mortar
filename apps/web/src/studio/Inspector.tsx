@@ -10,9 +10,16 @@ import { useState } from "react";
 import { Graph, Wheels, ColorSplines } from "./Controls";
 import { locate, transformAt, setTransform, type Clip } from "./model";
 import { retime, expand, linkClips } from "./edits";
-import { edit, error, ipc, ui, useProject, useUI } from "./session";
+import {
+  gestureBase,
+  edit,
+  error,
+  ipc,
+  ui,
+  useProject,
+  useUI,
+} from "./session";
 export function Inspector() {
-  const [eq, Eq] = useState({ hz: 2700, q: 1, gain: 2, threshold: -18 });
   const p = useProject((s) => s.project),
     id = useUI((s) => s.selected),
     playhead = useUI((s) => s.frame),
@@ -54,6 +61,7 @@ export function Inspector() {
   ];
   const active = tabs.includes(tab) ? tab : tabs[0];
   const target = active === "Audio" && audio ? audio : c;
+  const eq = target.voiceMaster ?? { hz: 2700, q: 1, gain: 2, threshold: -18 };
   const relative = Math.min(c.duration - 1, Math.max(0, playhead - c.start));
   const ticks = p.tracks
     .flatMap((t) =>
@@ -75,28 +83,16 @@ export function Inspector() {
     <>
       {" "}
       {(["fadeIn", "fadeOut"] as const).map((k) => (
-        <label key={k}>
-          {k === "fadeIn" ? "Fade in (s)" : "Fade out (s)"}
-          <input
-            type="number"
-            min={0}
-            max={target.duration / p.fps}
-            step={1 / p.fps}
-            value={+(target[k] / p.fps).toFixed(3)}
-            onChange={(e) =>
-              field(
-                k,
-                Math.max(
-                  0,
-                  Math.min(
-                    target.duration,
-                    Math.round(+e.target.value * p.fps),
-                  ),
-                ),
-              )
-            }
-          />
-        </label>
+        <ScrubInput
+          key={k}
+          label={k === "fadeIn" ? "Fade in (s)" : "Fade out (s)"}
+          min={0}
+          max={target.duration / p.fps}
+          step={1 / p.fps}
+          reset={0}
+          value={target[k] / p.fps}
+          change={(v) => field(k, Math.round(v * p.fps))}
+        />
       ))}
     </>
   );
@@ -259,7 +255,7 @@ export function Inspector() {
                     step={step}
                     reset={{ hz: 2700, q: 1, gain: 2, threshold: -18 }[k]}
                     value={eq[k]}
-                    change={(v) => Eq({ ...eq, [k]: v })}
+                    change={(v) => field("voiceMaster", { ...eq, [k]: v })}
                   />
                 ))}
                 <p>
@@ -325,22 +321,24 @@ export function Inspector() {
                   <option value="flow">Optical Flow</option>
                 </select>
               </label>
-              <label>
-                Speed multiplier
-                <input
-                  aria-label="Speed multiplier"
-                  type="number"
-                  min={0.25}
-                  max={4}
-                  step={0.05}
-                  key={c.id + c.speed}
-                  defaultValue={c.speed}
-                  onBlur={(e) => {
-                    if (!edit((p) => retime(p, id, { speed: +e.target.value })))
-                      e.target.value = String(c.speed);
-                  }}
-                />
-              </label>
+              <ScrubInput
+                label="Speed multiplier"
+                min={0.25}
+                max={4}
+                step={0.05}
+                reset={1}
+                value={c.speed}
+                change={(speed) =>
+                  edit((p) => {
+                    const base = gestureBase();
+                    if (base) {
+                      p.tracks = structuredClone(base.tracks);
+                      p.transitions = structuredClone(base.transitions);
+                    }
+                    retime(p, id, { speed });
+                  })
+                }
+              />
               {(["maintainPitch", "reverse"] as const).map((k) => (
                 <label className="check" key={k}>
                   <input

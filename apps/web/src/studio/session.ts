@@ -79,10 +79,20 @@ export function commitTransaction(cancel = false) {
   if (!transaction) return;
   const base = transaction,
     result = useProject.getState().project;
-  if (base !== result) useProject.setState({ project: base });
-  useProject.temporal.getState().resume();
+  if (base !== result) {
+    if (cancel) useProject.setState({ project: base });
+    else
+      useProject.temporal.setState(({ pastStates }) => ({
+        pastStates: [...pastStates.slice(-79), { project: base }],
+        futureStates: [],
+      }));
+  }
   transaction = undefined;
-  if (base !== result && !cancel) useProject.setState({ project: result });
+  useProject.temporal.getState().resume();
+  if (!cancel && base !== result && unsubscribe) saveChange(result, base);
+}
+export function gestureBase() {
+  return transaction;
 }
 export const useUI = create(() => ({
   source: "",
@@ -314,6 +324,7 @@ function joinNested(child: Project, n: Nest): Project {
     };
     p.assets = child.assets;
     p.shotIndex = child.shotIndex;
+    p.organization = child.organization;
     p.transcripts = child.transcripts;
   });
 }
@@ -434,29 +445,31 @@ function subscribeSave() {
   unsubscribe?.();
   nativeCommit(useProject.getState().project, "timeline.open");
   unsubscribe = useProject.subscribe(({ project }, { project: old }) => {
-    if (transaction) return;
-    const state = useUI.getState();
-    if (
-      !state.dirty ||
-      !state.fileDirty ||
-      project === savedDoc ||
-      old.projectId !== project.projectId
-    )
-      ui({
-        dirty: true,
-        fileDirty: project !== savedDoc,
-        ...(old.projectId !== project.projectId ? { filePath: "" } : {}),
-      });
-    nativeCommit(
-      project,
-      project.projectId !== old.projectId
-        ? "timeline.open"
-        : moveHistory || "timeline.replace",
-    );
-    void ipc("set_dirty", { dirty: true }).catch(error);
-    clearTimeout(timer);
-    timer = setTimeout(() => flush().catch(error), 200);
+    if (!transaction) saveChange(project, old);
   });
+}
+function saveChange(project: Project, old: Project) {
+  const state = useUI.getState();
+  if (
+    !state.dirty ||
+    !state.fileDirty ||
+    project === savedDoc ||
+    old.projectId !== project.projectId
+  )
+    ui({
+      dirty: true,
+      fileDirty: project !== savedDoc,
+      ...(old.projectId !== project.projectId ? { filePath: "" } : {}),
+    });
+  nativeCommit(
+    project,
+    project.projectId !== old.projectId
+      ? "timeline.open"
+      : moveHistory || "timeline.replace",
+  );
+  void ipc("set_dirty", { dirty: true }).catch(error);
+  clearTimeout(timer);
+  timer = setTimeout(() => flush().catch(error), 200);
 }
 export async function skipExample() {
   ++generation;

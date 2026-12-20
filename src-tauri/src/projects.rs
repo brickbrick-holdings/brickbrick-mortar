@@ -529,3 +529,79 @@ fn document_names() {
     assert_eq!(filename(" LPT1. "), "_LPT1.mortar");
     assert_eq!(filename("1/2:3?"), "1_2_3_.mortar");
 }
+
+/// Cache only the clock-mapped source. The live mixer still owns gain, pan,
+/// fades and processing. The export bus supplies the same WSOLA grain offsets.
+#[tauri::command]
+pub async fn ramp_audio(
+    st: State<'_, Studio>,
+    app: tauri::AppHandle,
+    mut project: Project,
+    clip_id: String,
+) -> R<PathBuf> {
+    use sha2::{Digest, Sha256};
+    use tauri::Manager;
+    project.validate()?;
+    let mut track = project
+        .tracks
+        .iter()
+        .find(|t| t.kind == "audio" && t.clips.iter().any(|c| c.id == clip_id))
+        .ok_or("Missing audio track")?
+        .clone();
+    track.clips.retain(|c| c.id == clip_id);
+    let c = &mut track.clips[0];
+    let id = c.asset_id.as_ref().ok_or("Missing audio source")?;
+    let dir = st.dir(id)?;
+    let input = st.source(id)?;
+    c.curves.retain(|k, _| k == "speed");
+    let frames = c.duration;
+    if frames <= 0 || frames as f64 > project.fps * 7200. || !c.curves.contains_key("speed") {
+        return Err("Invalid speed ramp".into());
+    }
+    let key = Sha256::digest(
+        serde_json::to_vec(&(
+            project.fps,
+            c.duration,
+            c.speed,
+            c.source_in,
+            c.reverse,
+            c.maintain_pitch,
+            &c.curves,
+        ))
+        .map_err(msg)?,
+    );
+    let dst = dir.join(format!("speed-v1-{}.wav", hex::encode(key)));
+    if !dst.is_file() {
+        c.start = 0;
+        c.fade_in = 0;
+        c.fade_out = 0;
+        c.gain_db = 0.;
+        c.pan = 0.;
+        c.keys.clear();
+        c.isolation = None;
+        c.fill = "stereo".into();
+        c.disabled = false;
+        track.muted = false;
+        track.solo = false;
+        track.mix = Default::default();
+        project.tracks = vec![track];
+        project.transitions.clear();
+        project.master = Default::default();
+        let output = dst.clone();
+        tokio::task::spawn_blocking(move || {
+            let tmp = tempfile::NamedTempFile::new_in(dir).map_err(msg)?;
+            let mut bus = mortar_context::audio::Bus::default();
+            mortar_codecs::write_blocks(tmp.path(), frames, |f| {
+                bus.mix(|_| Ok(input.clone()), &project, f)
+            })?;
+            if !output.is_file() {
+                tmp.persist(output).map_err(msg)?;
+            }
+            R::Ok(())
+        })
+        .await
+        .map_err(msg)??;
+    }
+    app.asset_protocol_scope().allow_file(&dst).map_err(msg)?;
+    Ok(dst)
+}

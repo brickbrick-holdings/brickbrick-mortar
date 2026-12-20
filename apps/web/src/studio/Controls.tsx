@@ -1,7 +1,7 @@
 import { AnimatedInput, ScrubInput } from "./ScrubInput";
 import { useState, useRef } from "react";
 import { type Axis, type Clip, type CurveKey, transformAt } from "./model";
-import { at } from "./animation";
+import { at, easings, easeSegment } from "./animation";
 import {
   beginTransaction,
   commitTransaction,
@@ -152,7 +152,7 @@ export function Graph({
             other = keys[d.i + (incoming ? -1 : 1)];
           const f = Math.max(
             0.001,
-            Math.min(0.5, (mx - x(k.frame)) / (x(other.frame) - x(k.frame))),
+            Math.min(0.9, (mx - x(k.frame)) / (x(other.frame) - x(k.frame))),
           );
           const dy = lo + ((106 - my) * (hi - lo)) / 96 - k.value;
           const opposite = incoming ? "outgoing" : "incoming",
@@ -258,31 +258,75 @@ export function Graph({
           Next
         </button>
       </div>
-      <label>
-        Frame {frame}
-        <input
-          aria-label="Graph value"
-          type="number"
-          ref={(el) => {
-            if (el && document.activeElement !== el)
-              el.value = String(+value.toFixed(4));
-          }}
-          defaultValue={+value.toFixed(4)}
-          step=".01"
-          onBlur={(e) => {
-            const val = Number(e.target.value);
-            if (Number.isFinite(val) && val !== +value.toFixed(4))
-              set({
-                value:
-                  axis === "gain"
-                    ? Math.max(-60, Math.min(12, val))
-                    : axis === "speed"
-                      ? Math.max(0.05, Math.min(16, val))
-                      : val,
-              });
-          }}
-        />
-      </label>
+      <ScrubInput
+        label="Graph value"
+        min={
+          axis === "gain"
+            ? -60
+            : axis === "speed"
+              ? 0.05
+              : axis === "scale"
+                ? 0.05
+                : axis === "opacity"
+                  ? 0
+                  : axis === "rotation"
+                    ? -360
+                    : -2
+        }
+        max={
+          axis === "gain"
+            ? 12
+            : axis === "speed"
+              ? 16
+              : axis === "scale"
+                ? 8
+                : axis === "opacity"
+                  ? 1
+                  : axis === "rotation"
+                    ? 360
+                    : 2
+        }
+        value={value}
+        step={0.01}
+        reset={["scale", "speed", "opacity"].includes(axis) ? 1 : 0}
+        change={(value) => set({ value })}
+      />
+      <div className="easings15" aria-label="Easing presets">
+        {(Object.keys(easings) as (keyof typeof easings)[]).map((name) => {
+          const [x, y, z, w] = easings[name];
+          return (
+            <button
+              type="button"
+              key={name}
+              title={
+                keys.length < 2
+                  ? "Add two keyframes first"
+                  : "Apply to the segment at the playhead"
+              }
+              disabled={keys.length < 2}
+              onClick={() => change(easeSegment(keys, frame, name))}
+            >
+              <svg aria-hidden="true" viewBox="0 -5 24 28">
+                <path
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  fill="none"
+                  d={[
+                    "M1 20 C",
+                    1 + x * 22,
+                    20 - y * 18,
+                    1 + z * 22,
+                    20 - w * 18,
+                    23,
+                    2,
+                  ].join(" ")}
+                />
+              </svg>
+              {name}
+            </button>
+          );
+        })}
+      </div>
       <label>
         Interpolation
         <select value={mode} onChange={(e) => set({ mode: e.target.value })}>

@@ -1,3 +1,4 @@
+import { ScrubInput } from "./ScrubInput";
 import { bands } from "./bus";
 import { Graph } from "./Controls";
 import { clip, end } from "./model";
@@ -86,31 +87,26 @@ function Channel({
         )}
       </header>
       <div className="strip9">
-        <input
-          aria-label={label + " fader"}
-          type="range"
-          min={-60}
-          max={12}
-          step={0.1}
-          value={mix.db}
-          onChange={(e) => change({ db: e.currentTarget.valueAsNumber })}
-          onDoubleClick={() => change({ db: 0 })}
-        />
         <Levels id={track?.id || ""} />
         <div>
-          <label className="pan9" title={"Pan " + Math.round(mix.pan * 100)}>
-            <i style={{ transform: "rotate(" + mix.pan * 135 + "deg)" }} />
-            <input
-              type="range"
-              aria-label={label + " pan"}
-              min={-1}
-              max={1}
-              step={0.01}
-              value={mix.pan}
-              onChange={(e) => change({ pan: e.currentTarget.valueAsNumber })}
-              onDoubleClick={() => change({ pan: 0 })}
-            />
-          </label>
+          <ScrubInput
+            label={label + " fader"}
+            min={-60}
+            max={12}
+            step={0.1}
+            reset={0}
+            value={mix.db}
+            change={(db) => change({ db })}
+          />
+          <ScrubInput
+            label={label + " pan"}
+            min={-1}
+            max={1}
+            step={0.01}
+            reset={0}
+            value={mix.pan}
+            change={(pan) => change({ pan })}
+          />
           <button
             title="Toggle five-band EQ"
             aria-pressed={mix.eq}
@@ -299,40 +295,34 @@ function Rack({
       {["Frequency (Hz)", "Gain (dB)", "Q"].map((n, j) =>
         (j === 1 && !selected) ||
         (j === 2 && [1, 4].includes(selected)) ? null : (
-          <label key={n}>
-            {n}
-            <input
-              type="range"
-              min={[20, -18, 0.1][j]}
-              max={[20000, 18, 12][j]}
-              step={j ? 0.1 : 1}
-              value={points[selected][j]}
-              onChange={(e) =>
-                update(
-                  selected,
-                  points[selected].map((v, k) =>
-                    k === j ? +e.target.value : v,
-                  ),
-                )
-              }
-            />
-            <output>{+points[selected][j].toFixed(2)}</output>
-          </label>
+          <ScrubInput
+            key={n}
+            label={n}
+            min={[20, -18, 0.1][j]}
+            max={[20000, 18, 12][j]}
+            step={j ? 0.1 : 1}
+            reset={bands[selected][j]}
+            value={points[selected][j]}
+            change={(v) =>
+              update(
+                selected,
+                points[selected].map((x, k) => (k === j ? v : x)),
+              )
+            }
+          />
         ),
       )}
       {(["room", "delay", "bpm"] as const).map((k, i) => (
-        <label key={k}>
-          {["Room send", "Delay · ⅛", "Tempo (BPM)"][i]}
-          <input
-            type="range"
-            min={i === 2 ? 30 : 0}
-            max={i === 2 ? 300 : 1}
-            step={i === 2 ? 1 : 0.01}
-            value={mix[k] ?? (i === 2 ? 120 : 0)}
-            onChange={(e) => change({ [k]: +e.target.value })}
-          />
-          <output>{mix[k] ?? (i === 2 ? 120 : 0)}</output>
-        </label>
+        <ScrubInput
+          key={k}
+          label={["Room send", "Delay · ⅛", "Tempo (BPM)"][i]}
+          min={i === 2 ? 30 : 0}
+          max={i === 2 ? 300 : 1}
+          step={i === 2 ? 1 : 0.01}
+          reset={i === 2 ? 120 : 0}
+          value={mix[k] ?? (i === 2 ? 120 : 0)}
+          change={(v) => change({ [k]: v })}
+        />
       ))}
       <Graph
         gain

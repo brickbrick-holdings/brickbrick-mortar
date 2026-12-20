@@ -1075,6 +1075,10 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or(app.path().app_local_data_dir()?);
             std::fs::create_dir_all(root.join("assets"))?;
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                updates::bust_cache(&w, &root);
+            }
             app.manage(Editor::default());
             app.manage(Studio {
                 root,
@@ -1125,6 +1129,10 @@ fn main() {
             build_proxy,
             lifecycle::set_dirty,
             cancel_example,
+            updates::app_version,
+            updates::app_installation,
+            updates::project_title,
+            updates::open_release,
             updates::check_update,
             updates::install_update,
             updates::apply_update,
@@ -1145,6 +1153,7 @@ fn main() {
             projects::relink_asset,
             projects::portable_project,
             projects::reverse_media,
+            projects::ramp_audio,
             projects::normal_gain,
             cloud::review_cut,
             cloud::cloud_login,

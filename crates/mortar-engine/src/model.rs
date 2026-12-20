@@ -2,6 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct Subject {
+    pub feather: f32,
+    pub choke: f32,
+    pub threshold: f32,
+    pub blur: f32,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Asset {
     pub id: String,
     pub name: String,
@@ -80,6 +88,20 @@ impl ColorCurves {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
+    #[serde(
+        default,
+        rename = "voiceMaster",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub voice_master: Option<serde_json::Value>,
+    #[serde(
+        default,
+        rename = "labelColor",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub label_color: Option<i8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Subject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<VectorShape>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,6 +324,8 @@ pub struct Transition {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Project {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<serde_json::Value>,
     #[serde(
         default,
         rename = "colorSpace",

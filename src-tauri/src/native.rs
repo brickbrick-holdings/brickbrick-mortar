@@ -381,6 +381,7 @@ impl Scene {
                 .unwrap_or_else(|| self.bus.source(c, t.frame, p.fps));
             let surface;
             let interpolated;
+            let mut isolated;
             let half;
             let parallel;
             let mut identity = String::new();
@@ -400,7 +401,50 @@ impl Scene {
                 let quick_frame = r.quick.as_ref().map(|q| q.surface());
                 #[cfg(not(windows))]
                 let quick_frame: Option<FrameSurface<'_>> = None;
-                if r.interpolate {
+                if let Some(mask) = &c.subject {
+                    let reader = self.readers.local(&r.key, &r.path, true, false)?;
+                    let still = p.assets.iter().any(|a| a.id == *id && a.kind == "image");
+                    let cadence = reader.frame_period().unwrap_or(1. / p.fps);
+                    let prev = if still || at < cadence {
+                        None
+                    } else {
+                        Some(reader.at(at - cadence)?.clone())
+                    };
+                    isolated = reader.at(at)?.clone();
+                    let (sw, sh) = isolated.dimensions();
+                    if r.interpolate {
+                        let base = (at / cadence + 1e-7).floor() * cadence;
+                        let phase = ((at - base) / cadence).clamp(0., 1.) as f32;
+                        if phase > 0.0001
+                            && p.assets
+                                .iter()
+                                .any(|a| a.id == *id && base + cadence < a.duration_sec)
+                        {
+                            let next = reader.at(base + cadence)?;
+                            isolated = RgbaImage::from_raw(
+                                sw,
+                                sh,
+                                mortar_render::flow::interpolate(
+                                    &isolated,
+                                    next,
+                                    sw,
+                                    sh,
+                                    phase,
+                                    c.interpolation.as_deref() == Some("flow"),
+                                )?,
+                            )
+                            .ok_or("Invalid subject interpolation")?;
+                        }
+                    }
+                    mortar_render::subject::isolate(
+                        &mut isolated,
+                        prev.as_ref().map(|v| v.as_raw().as_slice()),
+                        sw as usize,
+                        sh as usize,
+                        [mask.threshold, mask.choke, mask.feather, mask.blur],
+                    )?;
+                    FrameSurface::rgba(&isolated)
+                } else if r.interpolate {
                     let reader = self
                         .readers
                         .local(&r.key, &r.path, device.is_none(), high)?;

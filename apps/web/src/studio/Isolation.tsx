@@ -1,3 +1,4 @@
+import { ScrubInput } from "./ScrubInput";
 export function Isolation({
   value = 0,
   change,
@@ -15,15 +16,15 @@ export function Isolation({
         />
         Voice Isolation
       </label>
-      <input
-        aria-label="Voice isolation strength"
-        type="range"
-        min="0"
-        max="100"
-        value={Math.round(value * 100)}
-        onChange={(e) => change(e.target.valueAsNumber / 100)}
+      <ScrubInput
+        label="Voice isolation strength"
+        min={0}
+        max={1}
+        step={0.01}
+        reset={0}
+        value={value}
+        change={change}
       />
-      <small>{Math.round(value * 100)}%</small>
     </div>
   );
 }

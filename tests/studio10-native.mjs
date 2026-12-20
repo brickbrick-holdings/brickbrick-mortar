@@ -359,8 +359,8 @@ export async function check({ root, invoke, page, pid }) {
   await btn("Reset Scale").click();
   await wait(460);
   assert.equal(track(await state()).clips[0].scale, 1);
-  await scrub.click();
-  await page.getByLabel("Scale exact value").fill("1.17");
+  await scrub.locator("b").click();
+  await page.getByLabel("Scale exact value").fill("117");
   await page.keyboard.press("Enter");
   await wait(480);
   assert.equal(track(await state()).clips[0].scale, 1.17);
@@ -380,8 +380,8 @@ export async function check({ root, invoke, page, pid }) {
     await wait(440);
   };
   const exact = async (v) => {
-    await scrub.click();
-    await page.getByLabel("Scale exact value").fill(String(v));
+    await scrub.locator("b").click();
+    await page.getByLabel("Scale exact value").fill(String(100 * v));
     await page.keyboard.press("Enter");
     await wait(400);
   };
