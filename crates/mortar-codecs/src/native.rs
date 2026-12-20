@@ -71,6 +71,19 @@ impl Reader {
             .filter(|r| r.yuv)
             .map(|r| r.frame_clock())
     }
+    pub fn frame_period(&self) -> Option<f64> {
+        #[cfg(windows)]
+        {
+            self.data
+                .as_ref()
+                .map(|r| r.frame_clock().1)
+                .filter(|v| (1. / 241.0..=1.).contains(v))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
     pub fn frame_surface(&mut self, seconds: f64) -> Result<FrameSurface<'_>> {
         if !seconds.is_finite() || seconds < 0. {
             return Err("Invalid seek time".into());

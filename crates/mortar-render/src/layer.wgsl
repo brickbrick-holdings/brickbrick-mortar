@@ -168,10 +168,7 @@ fn rack(input:vec4f,s:vec2f,size:vec2f,k:u32,len:u32)->vec4f{
    let q=(s/size-0.5)*2.;
    rgb*=1.-amt*clamp(dot(q,q)*0.6,0.,1.);
   }else if(kind==3u){
-   var h=u32(s.x)*1664525u+u32(s.y)*1013904223u+u32(params[start+k+82u])*2246822519u;
-   h=(h^(h>>16u))*2246822519u;h=h^(h>>13u);
-   let light=clamp(dot(rgb,vec3f(0.2126,0.7152,0.0722)),0.,1.);
-   rgb+=vec3f((f32(h&65535u)/65535.-0.5)*amt*sqrt(light*(1.-light)));
+   rgb+=vec3f(amt*emulsion(rgb,s,u32(params[start+k+82u]),r));
   }else if(kind==12u){
    let block=max(1u,u32(r+0.5));
    let point=vec2f((vec2u(s)/block)*block+vec2u(block/2u));
@@ -195,7 +192,7 @@ fn rack(input:vec4f,s:vec2f,size:vec2f,k:u32,len:u32)->vec4f{
    let avg=(tex(s+x,size).rgb+tex(s-x,size).rgb+tex(s+y,size).rgb+tex(s-y,size).rgb)*0.25;
    if(kind==8u){rgb+=(rgb-avg)*amt;}
    else if(kind==9u){rgb+=max(vec3f(0.),avg-0.42)*amt;}
-   else {rgb+=vec3f(1.,0.21,0.04)*max(0.,dot(avg-rgb,vec3f(0.3,0.6,0.1)))*amt;}
+   else {rgb+=halation(rgb,s,size,r)*amt;}
   }
   rgb=clamp(rgb,vec3f(0.),vec3f(1.));
  }

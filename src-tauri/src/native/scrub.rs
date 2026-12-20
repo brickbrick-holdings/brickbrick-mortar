@@ -1,12 +1,11 @@
 //! Session-only, source-time seek index for reduced Windows previews.
-//! An anonymous file contains half-resolution NV12 before any edits. Import,
+//! A bounded RAM cache holds half-resolution NV12 before any edits. Import,
 //! playback and shutdown never wait for indexing. Full preview and exports
-//! always bypass this file. Only the current output ring holds composed frames.
+//! always bypass this cache. Only the current output ring holds composed frames.
 use super::*;
 use crate::model::Asset;
 use std::{
     collections::VecDeque,
-    fs::File,
     sync::{
         mpsc::{sync_channel, SyncSender},
         Mutex,
@@ -15,7 +14,7 @@ use std::{
 const LIMIT: usize = 256 << 20;
 struct Entry {
     id: String,
-    file: File,
+    tiles: Vec<Arc<[u8]>>,
     first: f64,
     period: f64,
     width: u32,
@@ -105,18 +104,23 @@ fn build(job: &Job) -> Option<()> {
     if frames < 2 {
         return None;
     }
-    let path = job.path.parent()?.parent()?.parent()?;
-    let file = tempfile::tempfile_in(path).ok()?;
 
     {
         let mut bank = index();
         bank.entries.retain(|e| e.id != job.id);
-        while bank.entries.iter().map(|e| e.frames * e.len).sum::<usize>() + frames * len > LIMIT {
+        while bank
+            .entries
+            .iter()
+            .map(|e| e.tiles.capacity() * e.len)
+            .sum::<usize>()
+            + frames * len
+            > LIMIT
+        {
             bank.entries.pop_front()?;
         }
         bank.entries.push_back(Entry {
             id: job.id.clone(),
-            file,
+            tiles: Vec::with_capacity(frames),
             first,
             period,
             width: w,
@@ -138,20 +142,10 @@ fn build(job: &Job) -> Option<()> {
         if (reader.frame_clock()?.0 - t).abs() > period * 0.2 {
             break;
         }
-        use std::os::windows::fs::FileExt;
+        let tile = Arc::from(output.as_slice());
         let mut bank = index();
         let entry = bank.entries.iter_mut().find(|e| e.id == job.id)?;
-        let mut bytes = &output[..];
-        while !bytes.is_empty() {
-            let written = entry
-                .file
-                .seek_write(bytes, ((n + 1) * len - bytes.len()) as u64)
-                .ok()?;
-            if written == 0 {
-                return None;
-            }
-            bytes = &bytes[written..];
-        }
+        entry.tiles.push(tile);
         entry.frames = n + 1;
     }
     Some(())
@@ -175,7 +169,7 @@ fn half(src: &[u8], dst: &mut [u8], w: usize, h: usize) {
     }
 }
 pub struct Picture {
-    data: Vec<u8>,
+    data: Arc<[u8]>,
     w: u32,
     h: u32,
     matrix: f32,
@@ -191,7 +185,6 @@ impl Picture {
     }
 }
 pub fn read(id: &str, at: f64, w: u32, h: u32) -> Option<Picture> {
-    use std::os::windows::fs::FileExt;
     let mut bank = index();
     let e = bank.entries.iter_mut().find(|e| e.id == id)?;
     if w > e.width || h > e.height || at < e.first - e.period / 2. {
@@ -201,10 +194,7 @@ pub fn read(id: &str, at: f64, w: u32, h: u32) -> Option<Picture> {
     if n >= e.frames {
         return None;
     }
-    let mut data = vec![0; e.len];
-    if e.file.seek_read(&mut data, (e.len * n) as u64).ok()? != e.len {
-        return None;
-    }
+    let data = e.tiles.get(n)?.clone();
     Some(Picture {
         data,
         w: e.width,

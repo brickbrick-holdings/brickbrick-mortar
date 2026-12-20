@@ -71,22 +71,35 @@ export function moveSelection(
     -Math.min(...group.map((h) => h.c.start)),
   );
   const moving = new Set(group.map((h) => h.c.id));
+  const spareAudio: Track[] = [];
   const placements = group.map(({ t, c }) => {
-    const target = t.kind === hit.t.kind ? lanes[lanes.indexOf(t) + shift] : t;
+    let target = t.kind === hit.t.kind ? lanes[lanes.indexOf(t) + shift] : t;
     if (!target || target.locked || t.locked)
       throw Error("The selection needs unlocked destination tracks");
     const start = c.start + delta;
-    if (
-      target.clips.some(
+    const occupied = (lane: Track) =>
+      lane.clips.some(
         (v) =>
           !moving.has(v.id) &&
           v.start < start + c.duration &&
           v.start + v.duration > start,
+      );
+    if (occupied(target)) {
+      if (
+        t.kind !== "audio" ||
+        hit.t.kind !== "visual" ||
+        !c.link ||
+        ids.includes(c.id)
       )
-    )
-      throw Error("Make room for the selection");
+        throw Error("Make room for the selection");
+      if (p.tracks.length + spareAudio.length >= 64)
+        throw Error("Make room for linked sound");
+      target = track("audio");
+      spareAudio.push(target);
+    }
     return { target, c, start };
   });
+  p.tracks.push(...spareAudio);
   for (const t of p.tracks) t.clips = t.clips.filter((c) => !moving.has(c.id));
   for (const { target, c, start } of placements) {
     c.start = start;

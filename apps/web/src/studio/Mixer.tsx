@@ -1,3 +1,4 @@
+import { Isolation } from "./Isolation";
 import { useEffect, useRef } from "react";
 import { flat, readChannel } from "./bus";
 import { edit, useProject, useUI } from "./session";
@@ -58,7 +59,7 @@ function Channel({
       t[k] = !t[k];
     });
   return (
-    <section className="channel9" aria-label={label+" channel"}>
+    <section className="channel9" aria-label={label + " channel"}>
       <header>
         <b>{label}</b>
         <button
@@ -120,6 +121,12 @@ function Channel({
           </button>
         </div>
       </div>
+      {track && (
+        <Isolation
+          value={mix.isolation}
+          change={(isolation) => change({ isolation })}
+        />
+      )}
       <small>{mix.db.toFixed(1)} dB</small>
     </section>
   );

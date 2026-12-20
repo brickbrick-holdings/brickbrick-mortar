@@ -190,6 +190,7 @@ async fn master_audio(
     Ok(json!({"asset":asset,"lufs":lufs}))
 }
 mod cloud;
+mod discord;
 mod fonts;
 mod lifecycle;
 mod looks;
@@ -451,6 +452,35 @@ async fn probe_media(st: State<'_, Studio>, id: String) -> R<Value> {
     .map_err(msg)
 }
 #[tauri::command]
+async fn interchange_file(st: State<'_, Studio>, project: Project, format: String) -> R<bool> {
+    use mortar_engine::interchange::*;
+    let data = match format.as_str() {
+        "fcpxml" => fcpxml(&project, |a| {
+            st.source(&a.id)
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| a.name.clone())
+        })?,
+        "edl" => edl(&project)?,
+        "otio" => serde_json::to_string_pretty(&otio(&project)?).map_err(msg)?,
+        "srt" | "vtt" => captions(&project, format == "vtt")?,
+        _ => return Err("Unknown format".into()),
+    };
+    let Some(path) = rfd::AsyncFileDialog::new()
+        .add_filter(&format, &[&format])
+        .set_file_name(format!("Timeline.{format}"))
+        .save_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    if path.path().extension().and_then(|v| v.to_str()) != Some(format.as_str()) {
+        return Err("Use the selected file extension".into());
+    }
+    atomic(path.path(), data.as_bytes())?;
+    Ok(true)
+}
+#[tauri::command]
 async fn choose_export(name: String, format: String) -> R<Option<PathBuf>> {
     if !["mp4", "webm", "wav", "flac", "aac"].contains(&format.as_str()) {
         return Err("Unknown format".into());
@@ -525,7 +555,11 @@ fn get_settings(st: State<Studio>) -> R<Value> {
 #[tauri::command]
 async fn set_settings(st: State<'_, Studio>, settings: assistant::Settings) -> R<Value> {
     let _g = st.save.lock().await;
-    settings.save(&st)
+    let result = settings.save(&st)?;
+    if !result["discord"].as_bool().unwrap_or(false) {
+        discord::disable()
+    }
+    Ok(result)
 }
 #[tauri::command]
 async fn test_provider(st: State<'_, Studio>) -> R<String> {
@@ -976,6 +1010,14 @@ fn file_backup(path: &Path) -> R<()> {
     }
     Ok(())
 }
+#[tauri::command]
+fn editor_fullscreen(window: tauri::WebviewWindow, enabled: Option<bool>) -> R<()> {
+    let value = match enabled {
+        Some(v) => v,
+        None => !window.is_fullscreen().map_err(msg)?,
+    };
+    window.set_fullscreen(value).map_err(msg)
+}
 fn main() {
     if !matches!(updates::startup(), Ok(false)) {
         return;
@@ -989,6 +1031,7 @@ fn main() {
         .on_window_event(lifecycle::window_event)
         .setup(|app| {
             lifecycle::register(app.handle().clone());
+            discord::init();
             // A disconnected Documents folder must not block editor startup.
             if let Err(e) = projects::documents(app.handle()) {
                 eprintln!("Mortar Projects folder unavailable: {e}");
@@ -1007,6 +1050,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            discord::presence,
+            editor_fullscreen,
             legacy_media,
             native::preview::preview_pool,
             native::preview::preview_frame,
@@ -1056,7 +1101,9 @@ fn main() {
             projects::portable_project,
             projects::reverse_media,
             projects::normal_gain,
+            cloud::review_cut,
             cloud::cloud_login,
+            interchange_file,
             cloud::cloud_logout,
             cloud::cloud_balance,
             get_settings,

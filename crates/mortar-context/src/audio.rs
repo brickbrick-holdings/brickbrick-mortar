@@ -127,6 +127,9 @@ impl Bus {
                         (a.min(b) as i64 - if c.reverse { 192000 } else { margin + 2 }).max(0);
                     let file = source(id)?;
                     let mut pcm = mortar_codecs::pcm(&file, base as f64 / 48000., 5.)?;
+                    let isolation =
+                        1. - (1. - track.mix.isolation) * (1. - c.isolation.unwrap_or(0.));
+                    mortar_codecs::dsp::isolation::isolate(&mut pcm, isolation);
                     pcm.resize(480000, 0.);
                     self.audio.insert(key.clone(), Audio { base, pcm });
                 }

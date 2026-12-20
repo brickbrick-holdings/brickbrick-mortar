@@ -143,7 +143,13 @@ async fn render(
         let st = app.state::<Studio>();
         let mut reply = Some(tx);
         scene.preview = true;
-        for i in if cached { 1 } else { 0 }..=if shuttle == 0 { 0 } else { 2 } {
+        for i in if cached { 1 } else { 0 }..=if shuttle == 0 {
+            0
+        } else if shuttle.abs() == 1 {
+            4
+        } else {
+            2
+        } {
             let f = frame + i * shuttle;
             if !(0..=648000).contains(&f) {
                 break;
@@ -179,7 +185,7 @@ async fn render(
                 if a.revision != revision || a.view != Some(view) {
                     break;
                 }
-                if a.ring.len() >= 8 {
+                if a.ring.len() >= if view.w <= 960 { 32 } else { 12 } {
                     a.ring.pop_front();
                 }
                 a.ring.push_back((f, raw, pixels.clone()));

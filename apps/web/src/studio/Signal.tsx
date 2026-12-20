@@ -6,6 +6,7 @@ let meter:
   | { master: GainNode; left: AnalyserNode; right: AnalyserNode }
   | undefined;
 let guard: AudioWorkletNode | undefined;
+let voiceModule: WebAssembly.Module | undefined;
 let ready: Promise<void> | undefined;
 export function armTransport() {
   guard?.port.postMessage("transport");
@@ -27,6 +28,14 @@ function bus(ctx: AudioContext) {
   const connect = async () => {
     try {
       await ctx.audioWorklet.addModule("./transport-worklet.js");
+      try {
+        await ctx.audioWorklet.addModule("./voice-worklet.js");
+        voiceModule = await WebAssembly.compile(
+          await (await fetch("./voice.wasm")).arrayBuffer(),
+        );
+      } catch {
+        voiceModule = undefined;
+      }
       guard = new AudioWorkletNode(ctx, "mortar-transport", {
         channelCount: 2,
         channelCountMode: "explicit",
@@ -60,6 +69,8 @@ export function channelStrip(
   input.channelCount = 2;
   input.channelCountMode = "explicit";
   node.connect(input);
+  let voice: AudioWorkletNode | undefined,
+    strength = 0;
   const split = ctx.createChannelSplitter(2),
     merge = ctx.createChannelMerger(2);
   input.connect(split);
@@ -74,6 +85,39 @@ export function channelStrip(
   let last = "";
   return {
     set(c: Clip, id: string, mix?: Strip, master?: Strip) {
+      const amount = 1 - (1 - (c.isolation || 0)) * (1 - (mix?.isolation || 0));
+      if (amount !== strength) {
+        strength = amount;
+        if (!amount && voice) {
+          node.disconnect();
+          voice.disconnect();
+          voice = undefined;
+          node.connect(input);
+        } else if (voice) voice.port.postMessage(amount);
+        else if (voiceModule) {
+          voice = new AudioWorkletNode(ctx, "mortar-voice", {
+            channelCount: 2,
+            channelCountMode: "explicit",
+            outputChannelCount: [2],
+            processorOptions: { module: voiceModule, strength: amount },
+          });
+          voice.onprocessorerror = () => {
+            node.disconnect();
+            voice?.disconnect();
+            node.connect(input);
+            useUI.setState({
+              status:
+                "Voice preview unavailable. Export still uses local isolation.",
+            });
+          };
+          node.disconnect();
+          node.connect(voice).connect(input);
+        } else
+          useUI.setState({
+            status:
+              "Voice preview unavailable. Export still uses local isolation.",
+          });
+      }
       const dest = route(ctx, bus(ctx).master, id, mix, master);
       if (target !== dest) {
         gain.disconnect();
@@ -99,6 +143,7 @@ export function channelStrip(
       );
     },
     disconnect() {
+      voice?.disconnect();
       input.disconnect();
       split.disconnect();
       merge.disconnect();

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useProject } from "./session";
 const modes = ["Waveform", "RGB parade", "Histogram", "Vectorscope"];
 const vertex = `#version 300 es
 precision highp float;
@@ -26,6 +27,7 @@ in vec3 tint;
 out vec4 result;
 void main(){ result=vec4(tint,1.);}`;
 export function Scopes() {
+  const pq = useProject((p) => p.project.colorSpace === "pq");
   const [mode, M] = useState(0),
     ref = useRef<HTMLCanvasElement>(null),
     [err, E] = useState("");
@@ -176,9 +178,34 @@ export function Scopes() {
           aria-label={modes[mode] + " scope"}
         />
         <svg viewBox="0 0 800 200" preserveAspectRatio="none">
-          {[4, 50, 100, 150, 196].map((y) => (
-            <path key={y} d={"M0 " + y + "h800"} />
-          ))}
+          {pq &&
+            mode === 0 &&
+            [1, 10, 50, 100, 203].map((n) => {
+              const v = n / 203,
+                y =
+                  200 *
+                  (1 -
+                    (v <= 0.0031308
+                      ? 12.92 * v
+                      : 1.055 * v ** (1 / 2.4) - 0.055));
+              return (
+                <g key={n}>
+                  <path d={"M0 " + y + "h800"} />
+                  <text
+                    x="5"
+                    y={Math.max(14, y - 3)}
+                    fill="currentColor"
+                    fontSize="16"
+                  >
+                    {n} nits
+                  </text>
+                </g>
+              );
+            })}
+          {(!pq || mode !== 0) &&
+            [4, 50, 100, 150, 196].map((y) => (
+              <path key={y} d={"M0 " + y + "h800"} />
+            ))}
         </svg>
       </div>
     </section>

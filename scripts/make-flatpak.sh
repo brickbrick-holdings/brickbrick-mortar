@@ -47,3 +47,9 @@ ostree init --mode=archive-z2 --repo="$verify"
 flatpak build-import-bundle "$verify" "$2"
 ostree --repo="$verify" fsck
 ostree --repo="$verify" cat "app/$app/$arch/stable" "/files/share/metainfo/$app.metainfo.xml" | cmp - "scripts/$app.metainfo.xml"
+
+ostree --repo="$verify" cat "app/$app/$arch/stable" "/files/share/metainfo/$app.metainfo.xml" > "$verify/$app.metainfo.xml"
+appstreamcli validate --no-net "$verify/$app.metainfo.xml"
+for entry in "applications/$app.desktop" "icons/hicolor/scalable/apps/$app.svg" "icons/hicolor/256x256/apps/$app.png" "icons/hicolor/512x512/apps/$app.png"; do
+  ostree --repo="$verify" ls "app/$app/$arch/stable" "/files/share/$entry"
+done

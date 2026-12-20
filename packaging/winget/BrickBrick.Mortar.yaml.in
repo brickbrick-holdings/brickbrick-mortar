@@ -1,0 +1,20 @@
+PackageIdentifier: BrickBrick.Mortar
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: BrickBrick LLC
+PublisherUrl: https://brick-brick.org
+PackageName: Mortar
+PackageUrl: https://mortar.brick-brick.org
+License: MIT
+ShortDescription: Local video editor with timeline, captions and review tools.
+InstallerType: nullsoft
+Scope: user
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v@VERSION@/Mortar-@VERSION@-windows-x64-setup.exe
+    InstallerSha256: @SHA256_X64@
+  - Architecture: arm64
+    InstallerUrl: https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v@VERSION@/Mortar-@VERSION@-windows-arm64-setup.exe
+    InstallerSha256: @SHA256_ARM64@
+ManifestType: singleton
+ManifestVersion: 1.9.0

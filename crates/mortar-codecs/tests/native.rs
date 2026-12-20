@@ -138,3 +138,42 @@ fn portable_grey_ramp() {
         assert!(v.abs_diff((i * 6) as u8) < 12, "frame {i} decoded to {v}");
     }
 }
+
+#[test]
+fn main10_when_available() {
+    let file = std::env::temp_dir().join(format!("mortar-main10-{}.mp4", std::process::id()));
+    let mut writer = match mortar_codecs::Writer::main10(&file, 640, 360, 30.) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("Main 10 hardware unavailable on this host: {e}");
+            return;
+        }
+    };
+    for i in 0..30 {
+        let frame =
+            mortar_codecs::p010(&[i * 6, 80, 150, 255].repeat(640 * 360), 640, 360).unwrap();
+        writer.frame_p010(&frame, &vec![0.; 3200]).unwrap();
+    }
+    writer.finish().unwrap();
+    strict(&file);
+    if std::env::var_os("MORTAR_STRICT_DECODER").is_some() {
+        let probe = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v",
+                "-show_entries",
+                "stream=codec_name,pix_fmt",
+            ])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&probe.stdout);
+        assert!(
+            text.contains("hevc") && text.contains("yuv420p10le"),
+            "{text}"
+        );
+    }
+    std::fs::remove_file(file).unwrap();
+}

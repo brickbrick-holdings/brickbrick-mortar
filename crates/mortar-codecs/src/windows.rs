@@ -487,7 +487,7 @@ unsafe fn tune(sink: &IMFSinkWriter, stream: u32, w: u32, h: u32, fps: f64, gop:
     set(CODECAPI_AVEncMPVGOPSize, gop)?;
     Ok(())
 }
-unsafe fn video(w: u32, h: u32, fps: f64, avc: bool, main10: bool) -> Win<IMFMediaType> {
+unsafe fn video(w: u32, h: u32, fps: f64, avc: bool, main10: bool, color: u8) -> Win<IMFMediaType> {
     let t = media(
         MFMediaType_Video,
         if main10 {
@@ -510,7 +510,15 @@ unsafe fn video(w: u32, h: u32, fps: f64, avc: bool, main10: bool) -> Win<IMFMed
     t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
     t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
     t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
-    if h >= 720 {
+    if color == 2 {
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT2020.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_2084.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT2020_10.0 as u32)?;
+    } else if color == 3 {
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_DCI_P3.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+    } else if h >= 720 || main10 {
         t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
         t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
         t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
@@ -559,13 +567,16 @@ pub struct Writer {
 }
 impl Writer {
     pub fn new(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::open_gop(path, w, h, fps, None, false)
+        Self::open_gop(path, w, h, fps, None, false, 0)
     }
     pub fn main10(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::open_gop(path, w, h, fps, None, true)
+        Self::open_gop(path, w, h, fps, None, true, 4)
     }
     pub fn proxy(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::open_gop(path, w, h, fps, Some(8), false)
+        Self::open_gop(path, w, h, fps, Some(8), false, 0)
+    }
+    pub fn main10_color(path: &Path, w: u32, h: u32, fps: f64, color: u8) -> Result<Self> {
+        Self::open_gop(path, w, h, fps, None, true, color)
     }
     fn open_gop(
         path: &Path,
@@ -574,6 +585,7 @@ impl Writer {
         fps: f64,
         gop: Option<u32>,
         main10: bool,
+        color: u8,
     ) -> Result<Self> {
         if !(2..=8192).contains(&w)
             || !(2..=8192).contains(&h)
@@ -587,7 +599,7 @@ impl Writer {
         let open = |hardware| unsafe {
             let attr = attributes(hardware)?;
             let sink = MFCreateSinkWriterFromURL(PCWSTR(p.as_ptr()), None, &attr)?;
-            let v = sink.AddStream(&video(w, h, fps, true, main10)?)?;
+            let v = sink.AddStream(&video(w, h, fps, true, main10, color)?)?;
             // Video-only proxies must not register an empty audio stream. The
             // sink throttles video waiting for interleaving if audio never arrives.
             let a = if gop.is_none() {
@@ -595,7 +607,7 @@ impl Writer {
             } else {
                 None
             };
-            sink.SetInputMediaType(v, &video(w, h, fps, false, main10)?, None)?;
+            sink.SetInputMediaType(v, &video(w, h, fps, false, main10, color)?, None)?;
             if let Some(a) = a {
                 sink.SetInputMediaType(a, &audio(false)?, None)?;
             }

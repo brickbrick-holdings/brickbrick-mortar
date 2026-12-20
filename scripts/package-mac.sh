@@ -5,6 +5,12 @@ app="src-tauri/target/$TARGET/release/bundle/macos/Mortar.app"
 stem="out/Mortar-$version-macos-universal"
 cp crates/target/release/universal out/mortar-cli-macos
 plutil -extract NSHumanReadableCopyright raw "$app/Contents/Info.plist" | grep -F 'BrickBrick LLC'
+plist="$app/Contents/Info.plist"
+plutil -extract CFBundleName raw "$plist" | grep -Fx Mortar
+plutil -extract CFBundleGetInfoString raw "$plist" | grep -F 'BrickBrick LLC'
+plutil -extract LSApplicationCategoryType raw "$plist" | grep -Fx public.app-category.video
+plutil -lint src-tauri/entitlements.plist
+plutil -extract com.apple.security.device.audio-input raw src-tauri/entitlements.plist | grep -E 'true|1'
 inputs=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
 configured=0
 for input in "${inputs[@]}"; do if [[ -n "${!input:-}" ]]; then configured=$((configured+1)); fi; done
@@ -41,7 +47,18 @@ ditto -c -k --keepParent "$app" "$stem.app.zip"
 stage=$(mktemp -d)
 ditto "$app" "$stage/Mortar.app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname Mortar -srcfolder "$stage" -format UDZO "$stem.dmg"
+icon=$(find "$app/Contents/Resources" -iname '*.icns' -print -quit)
+test -s "$icon"
+cp "$icon" "$stage/.VolumeIcon.icns"
+hdiutil create -volname Mortar -srcfolder "$stage" -format UDRW "$stage.rw.dmg"
+mkdir "$stage.mount"
+hdiutil attach -nobrowse -mountpoint "$stage.mount" "$stage.rw.dmg"
+SetFile -a C "$stage.mount"
+test -s "$stage.mount/.VolumeIcon.icns"
+GetFileInfo -a "$stage.mount" | grep 'C'
+hdiutil detach "$stage.mount"
+hdiutil convert "$stage.rw.dmg" -format UDZO -o "$stem.dmg"
+hdiutil verify "$stem.dmg"
 if [[ "$configured" == 6 ]]; then
   sign "$stem.dmg"
   notarize "$stem.dmg" "$stem.dmg"

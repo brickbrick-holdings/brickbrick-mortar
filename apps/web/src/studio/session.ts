@@ -86,6 +86,7 @@ export const useUI = create(() => ({
   proxyRevision: 0,
   previewFactor: 1,
   renderPct: -1,
+  renderFormat: "",
   frame: 0,
   playing: false,
   shuttle: 1,

@@ -99,6 +99,9 @@ pub fn set_dirty(dirty: bool) {
     DIRTY.store(dirty, Ordering::SeqCst);
 }
 pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if matches!(event, tauri::WindowEvent::Destroyed) {
+        crate::discord::disable()
+    }
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         let app = window.app_handle().clone();
         let exporting = app

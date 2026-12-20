@@ -80,6 +80,10 @@ impl ColorCurves {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modulators: Vec<Modulator>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,6 +211,7 @@ pub struct Mix {
     pub pan: f32,
     pub eq: bool,
     pub compressor: bool,
+    pub isolation: f32,
     pub mute: bool,
 }
 impl Default for Mix {
@@ -216,16 +221,24 @@ impl Default for Mix {
             pan: 0.,
             eq: false,
             compressor: false,
+            isolation: 0.,
             mute: false,
         }
     }
 }
 impl Mix {
     fn valid(&self) -> bool {
-        (-80.0..=12.).contains(&self.db) && (-1.0..=1.).contains(&self.pan)
+        (0.0..=1.).contains(&self.isolation)
+            && (-80.0..=12.).contains(&self.db)
+            && (-1.0..=1.).contains(&self.pan)
     }
     pub fn neutral(&self) -> bool {
-        self.db == 0. && self.pan == 0. && !self.eq && !self.compressor && !self.mute
+        self.isolation == 0.
+            && self.db == 0.
+            && self.pan == 0.
+            && !self.eq
+            && !self.compressor
+            && !self.mute
     }
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -249,6 +262,12 @@ pub struct Transition {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Project {
+    #[serde(
+        default,
+        rename = "colorSpace",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub color_space: Option<String>,
     #[serde(default, skip_serializing_if = "Mix::neutral")]
     pub master: Mix,
     pub version: u32,
@@ -310,6 +329,12 @@ impl Project {
         self.validate_depth(0)
     }
     fn validate_depth(&self, depth: usize) -> Result<(), String> {
+        if !matches!(
+            self.color_space.as_deref(),
+            None | Some("srgb" | "pq" | "p3")
+        ) {
+            return Err("Unsupported color space".into());
+        }
         if !self.master.valid() || self.tracks.iter().any(|t| !t.mix.valid()) {
             return Err("Invalid mixer controls".into());
         }
@@ -361,6 +386,11 @@ impl Project {
             let mut end = 0;
             for c in ordered {
                 if !check(&c.id)
+                    || !matches!(
+                        c.interpolation.as_deref(),
+                        None | Some("nearest" | "blend" | "flow")
+                    )
+                    || c.isolation.is_some_and(|x| !(0.0..=1.).contains(&x))
                     || c.start < end
                     || !(1..=648000).contains(&c.duration)
                     || c.start > 648000 - c.duration

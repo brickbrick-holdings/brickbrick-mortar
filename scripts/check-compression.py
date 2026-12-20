@@ -61,7 +61,7 @@ def compare(label, source, height, count, reference, encoders, sound=None):
         data = dest.read_bytes()
         require(data.index(b"moov") < data.index(b"mdat"), dest.name + " fast start")
         if label == "camera":
-            require(size <= min(15000000, 1.15 * baseline), "camera size")
+            require(size <= min(6600000, baseline), "camera size")
             require(ssim >= .965, "camera structural similarity")
         elif dest.name.startswith("portable"):
             bound, ratio = (250000, 3) if height == 1080 else (350000, 3.5)

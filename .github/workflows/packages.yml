@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 65
     env:
       TARGET: ${{ matrix.target }}
+      MORTAR_DISCORD_APP_ID: ${{ vars.MORTAR_DISCORD_APP_ID }}
       FLAVOR: ${{ matrix.name }}
       BUNDLES: ${{ matrix.bundles }}
       APPIMAGE_EXTRACT_AND_RUN: '1'
@@ -46,7 +47,7 @@ jobs:
       - if: steps.filter.outputs.build && runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y appstream libarchive-tools ostree libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libfuse2t64 rpm libssl-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav flatpak ffmpeg
+          sudo apt-get install -y appstream libarchive-tools ostree libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libfuse2t64 rpm libssl-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-libav flatpak ffmpeg
       - if: steps.filter.outputs.build
         uses: actions/cache@v4
         with:
@@ -65,6 +66,7 @@ jobs:
           if [[ "$FLAVOR" == macos ]]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
+          rustup target add wasm32-unknown-unknown
           pnpm --filter @mortar/web build
           cargo build --locked --release --manifest-path crates/Cargo.toml -p mortar-cli
           if [[ "$FLAVOR" == macos ]]; then command -v ffmpeg || brew install ffmpeg; fi
@@ -86,6 +88,9 @@ jobs:
             if [[ "$FLAVOR" == macos ]]; then BUNDLES=app; fi
             npx -y @tauri-apps/cli@2 build --target "$TARGET" --bundles "$BUNDLES" --config '{"bundle":{"active":true}}' -- --locked
           fi
+      - name: Check platform codec paths
+        if: steps.filter.outputs.build && runner.os != 'Windows'
+        run: bash scripts/codec-parity.sh
       - name: Package Linux and verify publisher
         if: steps.filter.outputs.build && runner.os == 'Linux'
         run: bash scripts/package-linux.sh
@@ -204,6 +209,11 @@ jobs:
         run: |
           $exe=Get-Item installer/*-setup.exe
           if ($exe.VersionInfo.CompanyName -ne 'BrickBrick LLC') {throw "Unexpected installer publisher"}
+          if ($exe.VersionInfo.LegalCopyright -ne 'Copyright 2026 BrickBrick LLC') {throw 'Unexpected copyright'}
+          & $exe.FullName /S /currentuser | Out-Null
+          if ($LASTEXITCODE) {throw 'Installer smoke failed'}
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Mortar*' | Where-Object {$_.Publisher -eq 'BrickBrick LLC'}
+          if (!$entry -or $entry.URLInfoAbout -ne 'https://mortar.brick-brick.org' -or !(Test-Path -LiteralPath $entry.DisplayIcon.Trim('"'))) {throw 'Missing uninstall metadata'}
           Copy-Item $exe.FullName out/
       - uses: actions/upload-artifact@v4
         if: steps.filter.outputs.build

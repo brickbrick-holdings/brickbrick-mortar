@@ -14,6 +14,9 @@ use windows_sys::Win32::{
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    #[serde(default = "discord_default")]
+    pub discord: bool,
+    pub discord_name: bool,
     pub provider: String,
     pub managed: bool,
     #[serde(default = "dynamic_budget")]
@@ -26,6 +29,9 @@ pub struct Settings {
     pub speech_byok: bool,
     pub vision_model: String,
     pub keys: BTreeMap<String, String>,
+}
+fn discord_default() -> bool {
+    true
 }
 fn dynamic_budget() -> i32 {
     -1
@@ -105,6 +111,8 @@ impl Settings {
         let path = dir.join("providers.bin");
         if !path.exists() {
             return Ok(Self {
+                discord: true,
+                discord_name: false,
                 provider: "builtin".into(),
                 managed: false,
                 thinking_budget: -1,
@@ -120,7 +128,7 @@ impl Settings {
         serde_json::from_slice(&protect(&std::fs::read(path).map_err(msg)?, false)?).map_err(msg)
     }
     pub fn public(&self) -> Value {
-        json!({"managed":self.managed,"thinkingBudget":self.thinking_budget,"provider":self.provider,"model":self.model,"localUrl":self.local_url,"speech":if self.speech_byok&&!self.managed{self.speech.as_str()}else{"local"},"speechModel":self.speech_model,"speechByok":self.speech_byok,"visionModel":self.vision_model,"configured":self.keys.keys().collect::<Vec<_>>()})
+        json!({"discord":self.discord,"discordName":self.discord_name,"managed":self.managed,"thinkingBudget":self.thinking_budget,"provider":self.provider,"model":self.model,"localUrl":self.local_url,"speech":if self.speech_byok&&!self.managed{self.speech.as_str()}else{"local"},"speechModel":self.speech_model,"speechByok":self.speech_byok,"visionModel":self.vision_model,"configured":self.keys.keys().collect::<Vec<_>>()})
     }
     pub fn save(mut self, st: &Studio) -> R<Value> {
         if !(-1..=32768).contains(&self.thinking_budget)

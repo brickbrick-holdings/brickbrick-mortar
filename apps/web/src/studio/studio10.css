@@ -327,3 +327,56 @@ button[data-recording="true"]::after {
   cursor: pointer;
   margin: 6px 0;
 }
+
+.presence12 {
+  padding: 8px 12px;
+  border-block: 1px solid var(--line);
+}
+.presence12 label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.presence12 summary {
+  cursor: pointer;
+}
+.studio3 {
+  user-select: none;
+}
+.studio3 input,
+.studio3 textarea,
+.studio3 [contenteditable="true"] {
+  user-select: text;
+}
+
+.review12 {
+  padding: 16px;
+  max-height: 80vh;
+  overflow: auto;
+}
+.review12 input[readonly] {
+  width: 75%;
+}
+.review12 label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  overflow-wrap: anywhere;
+  padding: 6px 0;
+}
+
+.isolation12 {
+  font-size: 11px;
+  max-width: 100%;
+  padding-block: 4px;
+}
+.isolation12 input[type="range"] {
+  width: 70%;
+  vertical-align: middle;
+}
+.isolation12 label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}

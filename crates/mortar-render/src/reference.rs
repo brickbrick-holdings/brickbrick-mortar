@@ -339,15 +339,30 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
                         }
                     }
                     3 => {
-                        let mut h = (x as u32)
-                            .wrapping_mul(1664525)
-                            .wrapping_add((y as u32).wrapping_mul(1013904223))
-                            .wrapping_add((extra[82] as u32).wrapping_mul(2246822519));
-                        h = (h ^ (h >> 16)).wrapping_mul(2246822519);
-                        h ^= h >> 13;
+                        let noise = |px: u32, py: u32, f: u32| {
+                            let mut h = px
+                                .wrapping_mul(1664525)
+                                .wrapping_add(py.wrapping_mul(1013904223))
+                                .wrapping_add(f.wrapping_mul(2246822519));
+                            h = (h ^ (h >> 16)).wrapping_mul(2246822519);
+                            h ^= h >> 13;
+                            (h & 65535) as f32 / 65535. - 0.5
+                        };
                         let l = (fg[0] * 0.2126 + fg[1] * 0.7152 + fg[2] * 0.0722).clamp(0., 1.);
-                        for c in &mut fg[..3] {
-                            *c += ((h & 65535) as f32 / 65535. - 0.5) * amt * (l * (1. - l)).sqrt()
+                        let (a, b, k, frame) = (
+                            x as u32,
+                            y as u32,
+                            r.round_ties_even().clamp(2., 5.) as u32,
+                            extra[82] as u32,
+                        );
+                        let grain = mix(
+                            noise(a, b, frame),
+                            noise(a / k, b / k, frame.wrapping_add(311)),
+                            0.52 * (1. - l),
+                        ) * amt
+                            * (l * (1. - l)).sqrt();
+                        for channel in &mut fg[..3] {
+                            *channel += grain
                         }
                     }
                     12 => {
@@ -400,16 +415,33 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
                         let d = sample(x, y - r);
                         let avg: [f32; 3] =
                             std::array::from_fn(|i| (a[i] + b[i] + c[i] + d[i]) * 0.25);
-                        let halo = ((avg[0] - fg[0]) * 0.3
-                            + (avg[1] - fg[1]) * 0.6
-                            + (avg[2] - fg[2]) * 0.1)
-                            .max(0.);
+                        let scatter = |d: f32| {
+                            [(x + d, y), (x - d, y), (x, y + d), (x, y - d)]
+                                .iter()
+                                .map(|&(u, v)| {
+                                    let c = sample(u, v);
+                                    (c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1 - 0.62).max(0.) / 0.38
+                                })
+                                .sum::<f32>()
+                                * 0.25
+                        };
+                        let halo = if kind == 10 {
+                            let dark = 1. - (fg[0] * 0.3 + fg[1] * 0.6 + fg[2] * 0.1).clamp(0., 1.);
+                            let near = scatter(r * 0.45);
+                            let far = scatter(r * 1.6);
+                            std::array::from_fn::<_, 3, _>(|i| {
+                                dark * (near * [0.68, 0.19, 0.045][i]
+                                    + far * [0.32, 0.04, 0.008][i])
+                            })
+                        } else {
+                            [0.; 3]
+                        };
                         for i in 0..3 {
                             fg[i] += amt
                                 * match kind {
                                     8 => fg[i] - avg[i],
                                     9 => (avg[i] - 0.42).max(0.),
-                                    _ => halo * [1., 0.21, 0.04][i],
+                                    _ => halo[i],
                                 }
                         }
                     }

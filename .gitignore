@@ -17,3 +17,5 @@ crates/target/
 
 .qa/
 benchmark-*/
+
+apps/web/public/voice.wasm

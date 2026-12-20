@@ -20,7 +20,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("import") | Some("export") => {
             use mortar_engine::interchange::*;
             use std::io::Read;
-            let format = a.get(2).ok_or("Choose srt, vtt or otio")?.as_str();
+            let format = a
+                .get(2)
+                .ok_or("Choose srt, vtt, otio, fcpxml or edl")?
+                .as_str();
             let mut input = String::new();
             io::stdin().read_to_string(&mut input)?;
             if a[1] == "import" {
@@ -39,6 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let p = serde_json::from_str(&input)?;
                 match format {
                     "srt" | "vtt" => print!("{}", captions(&p, format == "vtt")?),
+                    "fcpxml" => print!("{}", fcpxml(&p, |a| a.name.clone())?),
+                    "edl" => print!("{}", edl(&p)?),
                     "otio" => println!("{}", otio(&p)?),
                     _ => return Err("Unknown interchange format".into()),
                 }

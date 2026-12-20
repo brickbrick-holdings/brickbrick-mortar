@@ -1,3 +1,4 @@
+import { Isolation } from "./Isolation";
 import { CreativeControls } from "./CreativeControls";
 import { MatchReference } from "./MatchReference";
 import { MatteControls } from "./MatteControls";
@@ -199,6 +200,10 @@ export function Inspector() {
                   ))}
                 </select>
               </label>
+              <Isolation
+                value={target.isolation}
+                change={(v) => field("isolation", v)}
+              />
               {range("Gain (dB)", "gainDb", -24, 24, 0.1)}
               {range("Pan", "pan", -1, 1, 0.01)}
               <label>
@@ -309,6 +314,17 @@ export function Inspector() {
                 write={field}
               />
               <label>
+                Interpolation
+                <select
+                  value={c.interpolation || "nearest"}
+                  onChange={(e) => field("interpolation", e.target.value)}
+                >
+                  <option value="nearest">Nearest</option>
+                  <option value="blend">Frame Blend</option>
+                  <option value="flow">Optical Flow</option>
+                </select>
+              </label>
+              <label>
                 Speed multiplier
                 <input
                   aria-label="Speed multiplier"
@@ -342,6 +358,63 @@ export function Inspector() {
               {c.assetId && (
                 <MatchReference key={c.id} c={c} p={p} at={relative} />
               )}
+              <label>
+                Project color space
+                <select
+                  value={p.colorSpace || "srgb"}
+                  onChange={(e) =>
+                    edit((doc) => {
+                      doc.colorSpace = e.target.value as typeof p.colorSpace;
+                    })
+                  }
+                >
+                  <option value="srgb">Standard SDR</option>
+                  <option value="pq">Rec.2020 / PQ</option>
+                  <option value="p3">Display P3</option>
+                </select>
+              </label>
+              <label>
+                Film stock
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const [grain, size, halo, spread] = e.target.value
+                      .split(",")
+                      .map(Number);
+                    const unit = (
+                      kind: number,
+                      amount: number,
+                      radius: number,
+                    ) => ({
+                      kind,
+                      amount,
+                      radius,
+                      enabled: true,
+                      color: [1, 0.35, 0.12],
+                      smooth: 0.5,
+                      spill: 0,
+                      choke: 0,
+                    });
+                    field("effects", [
+                      ...(c.effects || []).filter(
+                        (x) => x.kind !== 3 && x.kind !== 10,
+                      ),
+                      ...(grain
+                        ? [unit(10, halo, spread), unit(3, grain, size)]
+                        : []),
+                    ]);
+                  }}
+                >
+                  <option value="" disabled>
+                    Apply to effects
+                  </option>
+                  <option value="0.30,4,0.30,8">16mm</option>
+                  <option value="0.17,2,0.18,5">35mm</option>
+                  <option value="0.12,2,0.25,6">Kodak 2383</option>
+                  <option value="0.14,3,0.12,4">Fuji Eterna</option>
+                  <option value="0">Clear grain and halation</option>
+                </select>
+              </label>
               <label>
                 Film look
                 <select

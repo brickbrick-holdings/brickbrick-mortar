@@ -1,3 +1,4 @@
+import { fitCuts, fitRequest } from "./fitCuts";
 import { wordsFor } from "./Transcript";
 import { cleanup, transcript, kinetic, ripple } from "./speechEdit";
 import {
@@ -38,6 +39,8 @@ const rhythmOp = z.object({
   duckDb: z.number().min(-48).max(0).optional(),
 });
 type Settings = {
+  discord: boolean;
+  discordName: boolean;
   provider: string;
   managed: boolean;
   thinkingBudget: number;
@@ -51,7 +54,7 @@ type Settings = {
 };
 const providerModels: Record<string, string> = {
   builtin: "",
-  gemini: "gemini-2.5-flash",
+  gemini: "gemini-3.1-flash-lite",
   openai: "gpt-4o-mini",
   deepseek: "deepseek-flash",
   anthropic: "claude-sonnet-4-5",
@@ -96,6 +99,7 @@ export function Keys({ close }: { close: () => void }) {
       await ipc("legacy_media", { enabled: legacy });
       ui({ legacy });
       S(data);
+      window.dispatchEvent(new Event("presence-settings"));
       K({});
       N("Saved");
       if (test) {
@@ -119,6 +123,28 @@ export function Keys({ close }: { close: () => void }) {
         </button>
       </header>
       <UpdateCheck />
+      {s && (
+        <details className="presence12">
+          <summary>General</summary>
+          <label>
+            <input
+              type="checkbox"
+              checked={s.discord}
+              onChange={(e) => S({ ...s, discord: e.target.checked })}
+            />
+            Discord Rich Presence
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              disabled={!s.discord}
+              checked={s.discordName}
+              onChange={(e) => S({ ...s, discordName: e.target.checked })}
+            />
+            Show project name in Discord
+          </label>
+        </details>
+      )}
       <label
         style={{ display: "flex", gap: 8, padding: 10, alignItems: "center" }}
       >
@@ -726,7 +752,15 @@ export function Assistant({ settings }: { settings: () => void }) {
               : /b.?roll/i.test(raw) && /from (the |my )?bin/i.test(raw)
                 ? "illustrate"
                 : "";
-      if (skill && !vision) {
+      if (!vision && fitRequest(raw)) {
+        const draft = produce(base, (d) => {
+          const last = fitCuts(d);
+          summary =
+            "Fit the four rightmost MP4 shots to the first audio cut at " +
+            time(last, d.fps);
+        });
+        ops = [{ op: "director", project: draft, label: summary }];
+      } else if (skill && !vision) {
         if (!found) throw Error("Select a timeline clip first");
         const c = found.c;
         let draft: Project;

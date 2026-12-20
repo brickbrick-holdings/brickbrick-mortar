@@ -34,7 +34,12 @@ test -s "$scratch/deb/usr/share/metainfo/$app.metainfo.xml"
 chmod +x "$stem.AppImage"
 image=$(realpath "$stem.AppImage")
 (cd "$scratch" && "$image" --appimage-extract >/dev/null)
-for dir in "$scratch/deb" "$scratch/squashfs-root"; do
+mkdir "$scratch/rpm-check"
+bsdtar -xf "$stem.rpm" -C "$scratch/rpm-check"
+for dir in "$scratch/deb" "$scratch/squashfs-root" "$scratch/rpm-check"; do
+  appstreamcli validate --no-net "$dir/usr/share/metainfo/$app.metainfo.xml"
+  test -s "$dir/usr/share/icons/hicolor/scalable/apps/$app.svg"
+  grep -E '^Exec=.*[Mm]ortar' "$dir"/usr/share/applications/*.desktop
   test -s "$dir/usr/share/metainfo/$app.metainfo.xml"
   for dim in 256x256 512x512; do test -s "$dir/usr/share/icons/hicolor/$dim/apps/$app.png"; done
 done

@@ -128,14 +128,22 @@ function heightDB(db: number) {
 // Cache the actual samples in memory. Repeated cuts do not need a second
 // decoder or an image element, even when displayed on different tracks.
 const waveImages = new WeakMap<Asset, Map<string, HTMLCanvasElement>>();
-function raster(a: Asset, c: Clip, fps: number) {
-  const key = [c.sourceIn, c.duration, c.speed, c.reverse, fps].join("/");
+function raster(a: Asset, c: Clip, fps: number, pixels: number) {
+  const w = Math.min(8192, Math.max(128, 2 ** Math.ceil(Math.log2(pixels))));
+  const key = [
+    c.sourceIn,
+    c.duration,
+    c.speed,
+    c.reverse,
+    fps,
+    w,
+    document.documentElement.dataset.theme,
+  ].join("/");
   const atlas = waveImages.get(a) ?? new Map<string, HTMLCanvasElement>();
   const prior = atlas.get(key);
   if (prior) return prior;
   const el = document.createElement("canvas"),
-    h = 128,
-    w = 512;
+    h = 96;
   el.width = w;
   el.height = h;
   const ctx = el.getContext("2d", { willReadFrequently: true })!,
@@ -170,7 +178,7 @@ function raster(a: Asset, c: Clip, fps: number) {
       ctx.fillRect(c.reverse ? w - 1 - i : i, h / 2 - d, 1, d * 2);
     }
   }
-  if (atlas.size >= 16) atlas.delete(atlas.keys().next().value!);
+  if (atlas.size >= 6) atlas.delete(atlas.keys().next().value!);
   atlas.set(key, el);
   waveImages.set(a, atlas);
   return el;
@@ -257,7 +265,13 @@ const LaneRaster = memo(
           ctx.fillStyle = base;
           ctx.fillRect(left, 0, right - left, height);
           if (sound) {
-            ctx.drawImage(raster(asset, c, fps), left, 0, right - left, height);
+            ctx.drawImage(
+              raster(asset, c, fps, (right - left) * ratio),
+              left,
+              0,
+              right - left,
+              height,
+            );
           } else if (thumb) {
             let cached = stills.get(asset);
             if (cached?.url !== thumb) {
@@ -394,6 +408,7 @@ type PointerMode =
   | "join";
 type Drag = {
   mode: PointerMode;
+  unsnapped?: number;
   precision?: string;
   edge?: "in" | "out";
   delta?: number;
@@ -900,7 +915,15 @@ export function Timeline() {
             ? left
             : right,
         );
-      val.dest = hit?.id || d.owner;
+      val.unsnapped = d.base + raw;
+      const target = p.tracks.find((t) => t.id === hit?.id);
+      const source = p.tracks.find((t) => t.id === d.owner);
+      val.dest =
+        hit?.id === "new" && source?.kind === "visual"
+          ? "new"
+          : target && source?.kind === target.kind
+            ? target.id
+            : d.owner;
       val.label = time(val.start, p.fps);
     } else if (d.mode === "in" || d.mode === "out") {
       const at = boundTrim(p, c.id, d.mode, snap(d.base + delta, c.id));
@@ -951,10 +974,16 @@ export function Timeline() {
     return val;
   }
   function finish(e: React.PointerEvent) {
-    const d = drag.current,
+    const d = drag.current;
+    let v: ReturnType<typeof update>;
+    try {
       v = update(e);
-    drag.current = null;
-    G(null);
+    } finally {
+      drag.current = null;
+      G(null);
+      if (e.currentTarget.hasPointerCapture(e.pointerId))
+        e.currentTarget.releasePointerCapture(e.pointerId);
+    }
     if (!d || !v || Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 2)
       return;
     if (d.precision && d.edge) {
@@ -983,7 +1012,12 @@ export function Timeline() {
             p.tracks.push(t);
             dest = t.id;
           }
-          moveSelection(p, selectedIds(), c.id, dest, v.start);
+          try {
+            moveSelection(p, selectedIds(), c.id, dest, v.start);
+          } catch (e) {
+            if (v.unsnapped == null || v.unsnapped === v.start) throw e;
+            moveSelection(p, selectedIds(), c.id, dest, v.unsnapped);
+          }
           break;
         }
         case "in":
@@ -1353,6 +1387,10 @@ export function Timeline() {
                   }}
                   onPointerMove={update}
                   onPointerUp={finish}
+                  onLostPointerCapture={() => {
+                    drag.current = null;
+                    G(null);
+                  }}
                   onPointerCancel={() => {
                     drag.current = null;
                     G(null);

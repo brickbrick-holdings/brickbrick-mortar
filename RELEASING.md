@@ -26,3 +26,11 @@ The workflow signs the Windows payload before packaging, then timestamps and ver
 The Linux job validates AppStream, sets the package maintainer and vendor, and checks the installed icon and metadata paths. Keep measurements under .qa/ or in CI artifacts. Describe user-visible changes in CHANGELOG.md.
 
 [Windows reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) · [Azure action](https://github.com/Azure/artifact-signing-action) · [Apple notarization](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+## Desktop integrations
+
+Install the Rust wasm32-unknown-unknown target for local voice processing. Set MORTAR_DISCORD_APP_ID to the public application number, and upload the mortar-mark artwork in Discord. The IPC worker remains off without an ID.
+
+Local Windows signing requires SignTool on PATH, AZURE_SIGNING_DLIB pointing at Azure.CodeSigning.Dlib.dll, and the same six Azure environment variables as CI. Run scripts/sign-release.ps1 after packaging. It signs the executable before computing the updater signature. Sign the payload before creating an installer. The updater signature alone does not establish Windows publisher trust.
+
+For distribution, substitute the tagged version and final signed SHA-256 digests in packaging/winget and packaging/homebrew. Validate the resulting YAML with winget validate and the cask with brew audit before submitting.

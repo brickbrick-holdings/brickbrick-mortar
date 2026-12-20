@@ -1,3 +1,4 @@
+import { Share } from "./Share";
 import { Transcript } from "./Transcript";
 import "./creative.css";
 import { rangeProject } from "./range";
@@ -368,7 +369,13 @@ function Export({ close, p }: { close: () => void; p: Project }) {
           "render-progress",
           (e) => ui({ renderPct: e.payload }),
         );
-        ui({ renderPct: 0 });
+        ui({
+          renderPct: 0,
+          renderFormat:
+            (size === 2160 ? "4K" : (size || dimensions(out)[1]) + "p") +
+            " " +
+            (format === "hevc" ? "HEVC" : format.toUpperCase()),
+        });
         close();
         void ipc("export_project", {
           project: renderProject(out),
@@ -593,6 +600,25 @@ function Export({ close, p }: { close: () => void; p: Project }) {
           Normalize audio to -16 LUFS (limit -1 dBTP)
         </label>
       </fieldset>
+      <details>
+        <summary>Timeline and subtitle files</summary>
+        {["fcpxml", "edl", "otio", "srt", "vtt"].map((format) => (
+          <button
+            type="button"
+            key={format}
+            disabled={busy}
+            onClick={() =>
+              void ipc<boolean>("interchange_file", { project: p, format })
+                .then((done) => {
+                  if (done) close();
+                })
+                .catch((e) => E(String(e)))
+            }
+          >
+            {format.toUpperCase()}
+          </button>
+        ))}
+      </details>
       {progress >= 0 && (
         <label>
           Render {Math.round(progress * 100)}%
@@ -618,6 +644,44 @@ export default function Studio() {
     [selection, Selection] = useState<Project | null>(null),
     [theme, H] = useState(document.documentElement.dataset.theme || "dark"),
     started = useRef(false);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "F11") {
+        e.preventDefault();
+        void ipc("editor_fullscreen", { enabled: null }).catch(error);
+      }
+    };
+    const screen = () =>
+      void ipc("editor_fullscreen", {
+        enabled: !!document.fullscreenElement,
+      }).catch(error);
+    window.addEventListener("keydown", key);
+    document.addEventListener("fullscreenchange", screen);
+    return () => {
+      window.removeEventListener("keydown", key);
+      document.removeEventListener("fullscreenchange", screen);
+    };
+  }, []);
+  const activity =
+    s.renderPct >= 0
+      ? "Exporting " +
+        s.renderFormat +
+        " · " +
+        Math.round(s.renderPct * 100) +
+        "%"
+      : s.workspace === "Color"
+        ? "Color Grading · Scopes"
+        : s.workspace === "Audio"
+          ? "Audio Mixing"
+          : s.workspace + " · " + dimensions(p)[1] + "p " + p.fps + "fps";
+  useEffect(() => {
+    if (!s.loaded) return;
+    const send = () =>
+      void ipc("presence", { name: p.name, state: activity }).catch(() => {});
+    send();
+    window.addEventListener("presence-settings", send);
+    return () => window.removeEventListener("presence-settings", send);
+  }, [p.name, activity, s.loaded]);
   useEffect(() => {
     const mode = p.proxyMode;
     if (s.legacy || !s.loaded || !mode || mode === "auto" || mode === "off")
@@ -982,6 +1046,13 @@ export default function Studio() {
         >
           {theme === "dark" ? <Moon /> : <Sun />}
         </button>
+        <button
+          onClick={() => M("share")}
+          title="Share for Review"
+          aria-label="Share for Review"
+        >
+          Review
+        </button>
         <button aria-label="Settings" onClick={() => M("keys")}>
           <Settings2 />
         </button>
@@ -1030,6 +1101,7 @@ export default function Studio() {
       )}
       {modal === "keys" && <Keys close={() => M("")} />}
       {modal === "sequence" && <Projects close={() => M("")} />}
+      {modal === "share" && <Share close={() => M("")} />}
       {modal === "export" && <Export p={selection || p} close={() => M("")} />}
     </main>
   );

@@ -87,6 +87,8 @@ export type EffectUnit = {
   choke: number;
 };
 export type Clip = {
+  interpolation?: "nearest" | "blend" | "flow";
+  isolation?: number;
   modulators?: (import("./creative").Binding & { audio: string })[];
   pen?: {
     points: number[][];
@@ -153,6 +155,7 @@ export type Clip = {
   compound?: { tracks: Track[]; transitions: Join[]; markers?: Marker[] };
 };
 export type Strip = {
+  isolation?: number;
   db: number;
   pan: number;
   eq: boolean;
@@ -198,6 +201,7 @@ export type Join = {
   duration: number;
 };
 export type Project = {
+  colorSpace?: "srgb" | "pq" | "p3";
   master?: Strip;
   editDna?: Record<string, string | number>;
   transcripts?: Record<string, { word: string; start: number; end: number }[]>;

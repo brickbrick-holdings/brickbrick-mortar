@@ -70,6 +70,8 @@ pub mod gpu {
         blur: ComputePipeline,
         normal: ComputePipeline,
         nv12: ComputePipeline,
+        p010: ComputePipeline,
+        flow: ComputePipeline,
         pub adapter: String,
     }
     impl Compositor {
@@ -99,7 +101,14 @@ pub mod gpu {
             let module = device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("Mortar preview"),
                 source: ShaderSource::Wgsl(
-                    concat!(include_str!("layer.wgsl"), "\n", include_str!("blur.wgsl")).into(),
+                    concat!(
+                        include_str!("layer.wgsl"),
+                        "\n",
+                        include_str!("blur.wgsl"),
+                        "\n",
+                        include_str!("film.wgsl")
+                    )
+                    .into(),
                 ),
             });
             let blur = device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -134,7 +143,29 @@ pub mod gpu {
                 entry_point: "pack_nv12",
                 compilation_options: Default::default(),
             });
+            let flow = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("Optical flow"),
+                layout: None,
+                module: &device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some("Flow"),
+                    source: ShaderSource::Wgsl(include_str!("flow.wgsl").into()),
+                }),
+                entry_point: "warp",
+                compilation_options: Default::default(),
+            });
+            let p010 = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("P010 from linear composite"),
+                layout: None,
+                module: &device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some("P010"),
+                    source: ShaderSource::Wgsl(include_str!("p010_out.wgsl").into()),
+                }),
+                entry_point: "pack10",
+                compilation_options: Default::default(),
+            });
             Ok(Self {
+                flow,
+                p010,
                 nv12,
                 blur,
                 normal,
@@ -229,7 +260,7 @@ pub mod gpu {
             inputs: &[(&SurfaceHandle, &[f32])],
             consume: impl FnOnce(&[u8]) -> T,
         ) -> Result<T, String> {
-            self.read_frame(bg, inputs, false, consume)
+            self.read_frame(bg, inputs, 0, consume)
         }
 
         /// Emit packed, limited-range NV12 from the last batch on the device.
@@ -239,14 +270,102 @@ pub mod gpu {
             bg: Option<&[u8]>,
             inputs: &[(&SurfaceHandle, &[f32])],
         ) -> Result<Vec<u8>, String> {
-            self.read_frame(bg, inputs, true, <[u8]>::to_vec)
+            self.read_frame(bg, inputs, 1, <[u8]>::to_vec)
         }
 
+        pub fn interpolate(
+            &self,
+            a: &[u8],
+            b: &[u8],
+            w: u32,
+            h: u32,
+            t: f32,
+            flow: bool,
+        ) -> Result<Vec<u8>, String> {
+            if w == 0
+                || h == 0
+                || w.max(h) > 8192
+                || a.len() != w as usize * h as usize * 4
+                || a.len() != b.len()
+                || !(0.0..=1.).contains(&t)
+                || a.len() > self.device.limits().max_storage_buffer_binding_size as usize
+            {
+                return Err("Invalid interpolation input".into());
+            }
+            let d = &self.device;
+            let data = |contents: &[u8]| {
+                d.create_buffer_init(&util::BufferInitDescriptor {
+                    label: None,
+                    contents,
+                    usage: BufferUsages::STORAGE,
+                })
+            };
+            let new = |usage| {
+                d.create_buffer(&BufferDescriptor {
+                    label: None,
+                    size: a.len() as u64,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            let buffers = [
+                data(a),
+                data(b),
+                new(BufferUsages::STORAGE | BufferUsages::COPY_SRC),
+                data(bytemuck::cast_slice(&[
+                    w,
+                    h,
+                    (t * 65536.).round() as u32,
+                    flow as u32,
+                ])),
+            ];
+            let cpu = new(BufferUsages::COPY_DST | BufferUsages::MAP_READ);
+            let entries = std::array::from_fn::<_, 4, _>(|i| BindGroupEntry {
+                binding: i as u32,
+                resource: buffers[i].as_entire_binding(),
+            });
+            let bind = d.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &self.flow.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            let mut cmd = d.create_command_encoder(&Default::default());
+            {
+                let mut pass = cmd.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&self.flow);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            }
+            cmd.copy_buffer_to_buffer(&buffers[2], 0, &cpu, 0, a.len() as u64);
+            self.queue.submit([cmd.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            cpu.slice(..).map_async(MapMode::Read, move |v| {
+                let _ = tx.send(v);
+            });
+            d.poll(Maintain::Wait);
+            rx.recv()
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            let out = cpu.slice(..).get_mapped_range().to_vec();
+            cpu.unmap();
+            Ok(out)
+        }
+        pub fn layers_p010(
+            &self,
+            bg: Option<&[u8]>,
+            inputs: &[(&SurfaceHandle, &[f32])],
+            color: u8,
+        ) -> Result<Vec<u8>, String> {
+            if !matches!(color, 2..=4) {
+                return Err("Unknown color profile".into());
+            }
+            self.read_frame(bg, inputs, color, <[u8]>::to_vec)
+        }
         fn read_frame<T>(
             &self,
             bg: Option<&[u8]>,
             inputs: &[(&SurfaceHandle, &[f32])],
-            nv12: bool,
+            packing: u8,
             consume: impl FnOnce(&[u8]) -> T,
         ) -> Result<T, String> {
             if inputs.is_empty() || inputs.len() > 64 {
@@ -272,6 +391,10 @@ pub mod gpu {
                 {
                     return Err("Inconsistent input dimensions".into());
                 }
+            }
+            let nv12 = packing == 1;
+            if packing >= 2 && (first[0] as u32 % 2 != 0 || first[1] as u32 % 2 != 0) {
+                return Err("P010 requires even dimensions".into());
             }
             if nv12 && (first[0] as u32 % 4 != 0 || first[1] as u32 % 2 != 0) {
                 return Err("NV12 packing requires 4 by 2 pixel blocks".into());
@@ -366,7 +489,11 @@ pub mod gpu {
                     }
                     meta.extend_from_slice(p);
                 }
-                let fast = meta[2] != 0.;
+                if packing >= 2 {
+                    meta[2] = packing as f32;
+                    meta[3] = 0.;
+                }
+                let fast = packing < 2 && meta[2] != 0.;
                 let pipeline = if fast { &self.normal } else { &self.layer };
                 let size = meta.len() as u64 * 4;
                 if pool.groups.get(i).is_none_or(|g| {
@@ -465,7 +592,33 @@ pub mod gpu {
                 pass.dispatch_workgroups((bytes as u32 / 4).div_ceil(1024), 1, 1)
             }
             let last = pool.groups.len() % 2;
-            let (source, size) = if nv12 {
+            let (source, size) = if packing >= 2 {
+                let bind = d.create_bind_group(&BindGroupDescriptor {
+                    label: Some("P010 output"),
+                    layout: &self.p010.get_bind_group_layout(0),
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::TextureView(
+                                &pool.linear.as_ref().unwrap()[last],
+                            ),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: pool.surfaces[last].as_entire_binding(),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: pool.groups[0].params.as_entire_binding(),
+                        },
+                    ],
+                });
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&self.p010);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(dimensions.0.div_ceil(16), dimensions.1.div_ceil(16), 1);
+                (last, bytes * 3 / 4)
+            } else if nv12 {
                 // The other ping-pong surface is free after the last composite.
                 let buffers = [
                     &pool.surfaces[last],
@@ -570,6 +723,50 @@ pub mod gpu {
                 cpu.unmap();
             }
             Ok(result)
+        }
+    }
+    #[test]
+    fn motion_translation_parity() {
+        let gpu = pollster::block_on(Compositor::new()).unwrap();
+        let image = |shift: i32| {
+            (0..32 * 16)
+                .flat_map(|i| {
+                    let x = (i % 32 - shift).max(0);
+                    let v = (x * 7 + i / 32) as u8;
+                    [v, v, v, 255]
+                })
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (image(0), image(4));
+        for t in [0.25, 0.5, 0.75] {
+            for flow in [false, true] {
+                let x = crate::flow::interpolate(&a, &b, 32, 16, t, flow).unwrap();
+                let y = gpu.interpolate(&a, &b, 32, 16, t, flow).unwrap();
+                assert!(x.iter().zip(&y).all(|(u, v)| u.abs_diff(*v) <= 1));
+                assert_eq!(x[16 * 4], ((16. - 4. * t) * 7.) as u8)
+            }
+        }
+    }
+    #[test]
+    fn p010_linear_pq_and_p3() {
+        let gpu = pollster::block_on(Compositor::new()).unwrap();
+        let img = gpu.upload_surface(&[255, 255, 255, 255].repeat(8)).unwrap();
+        let p = [
+            4., 2., 4., 2., 0.5, 0.5, 1., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.5,
+            0.5, 1., 1., 0., 0., 1., 1.,
+        ];
+        for (mode, expected) in [(2, 573i32), (3, 940), (4, 940)] {
+            let out = gpu.layers_p010(None, &[(&img, &p)], mode).unwrap();
+            assert_eq!(out.len(), 24);
+            for (i, b) in out.chunks_exact(2).enumerate() {
+                let x = u16::from_le_bytes([b[0], b[1]]);
+                assert_eq!(x & 63, 0);
+                assert!(
+                    ((x >> 6) as i32 - if i < 8 { expected } else { 512 }).abs() < 3,
+                    "{mode} {i} {}",
+                    x >> 6
+                )
+            }
         }
     }
     #[test]
@@ -821,3 +1018,5 @@ fn linear() {
     );
     assert_eq!(bezier([0., 0., 1., 1.], 0.5), (0.5, 1.5))
 }
+
+pub mod flow;

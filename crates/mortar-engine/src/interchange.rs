@@ -416,3 +416,226 @@ mod tests {
         assert!(read_captions("00:01.000 --> 00:00.000\ninvalid", 30.).is_err());
     }
 }
+
+fn xml(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+fn media_url(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let encoded = path
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"/:._-~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect::<String>();
+    format!("file:///{}", encoded.trim_start_matches('/'))
+}
+fn cadence(fps: f64) -> (i64, i64) {
+    for n in [24, 30, 48, 60, 120] {
+        if (fps - n as f64 * 1000. / 1001.).abs() < 0.001 {
+            return (1001, n * 1000);
+        }
+    }
+    if fps.fract() == 0. {
+        (1, fps as i64)
+    } else {
+        (1000, (fps * 1000.).round() as i64)
+    }
+}
+pub fn fcpxml(p: &Project, path: impl Fn(&Asset) -> String) -> R<String> {
+    use std::fmt::Write;
+    p.validate()?;
+    let (num, den) = cadence(p.fps);
+    let tc = |f: i64| format!("{}/{den}s", num * f);
+    let (w, h) = match p.aspect.as_str() {
+        "custom" => (p.width, p.height),
+        "9:16" => (1080, 1920),
+        "4:3" => (1440, 1080),
+        "1:1" => (1080, 1080),
+        _ => (1920, 1080),
+    };
+    let mut out=format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.11\"><resources><format id=\"r0\" frameDuration=\"{}\" width=\"{w}\" height=\"{h}\"/>\n",tc(1));
+    for (i, a) in p.assets.iter().enumerate() {
+        writeln!(out,r#"<asset id="a{i}" name="{}" start="0s" duration="{}" hasVideo="{}" hasAudio="{}"><media-rep kind="original-media" src="{}"/></asset>"#,xml(&a.name),tc((a.duration_sec*p.fps).ceil() as i64),(a.kind!="audio")as u8,a.has_audio as u8,media_url(&path(a))).unwrap()
+    }
+    let dur = tc(p.end().max(1));
+    writeln!(out,r#"</resources><library><event name="Mortar"><project name="{}"><sequence format="r0" duration="{dur}" tcStart="0s" tcFormat="NDF"><spine><gap name="Timeline" offset="0s" start="0s" duration="{dur}">"#,xml(&p.name)).unwrap();
+    let (mut video, mut audio) = (0, 0);
+    for t in &p.tracks {
+        let lane = if t.kind == "audio" {
+            audio -= 1;
+            audio
+        } else {
+            video += 1;
+            video
+        };
+        for c in &t.clips {
+            let Some(i) = p
+                .assets
+                .iter()
+                .position(|a| Some(&a.id) == c.asset_id.as_ref())
+            else {
+                continue;
+            };
+            let start = (c.source_in * p.fps).round() as i64;
+            let channel = if lane < 0 {
+                "audio"
+            } else if p.assets[i].kind == "video" {
+                "video"
+            } else {
+                "all"
+            };
+            writeln!(out,r#"<asset-clip ref="a{i}" lane="{lane}" name="{}" offset="{}" start="{}" duration="{}" enabled="{}" srcEnable="{channel}">"#,xml(&c.name),tc(c.start),tc(start),tc(c.duration),(!c.disabled&&!t.muted) as u8).unwrap();
+            if c.speed != 1. || c.reverse {
+                let last = start + (c.duration as f64 * c.speed).round() as i64;
+                let (a, b) = if c.reverse {
+                    (last, start)
+                } else {
+                    (start, last)
+                };
+                writeln!(out,r#"<timeMap><timept time="{}" value="{}" interp="linear"/><timept time="{}" value="{}" interp="linear"/></timeMap>"#,tc(start),tc(a),tc(start+c.duration),tc(b)).unwrap();
+            }
+            out.push_str("</asset-clip>\n");
+        }
+    }
+    for m in &p.markers {
+        writeln!(
+            out,
+            r#"<marker start="{}" value="{}"/>"#,
+            tc(m.frame),
+            xml(&m.label)
+        )
+        .unwrap()
+    }
+    out.push_str("</gap></spine></sequence></project></event></library></fcpxml>\n");
+    Ok(out)
+}
+fn cmx_time(f: i64, rate: i64) -> String {
+    let s = f / rate;
+    format!(
+        "{:02}:{:02}:{:02}:{:02}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60,
+        f % rate
+    )
+}
+pub fn edl(p: &Project) -> R<String> {
+    use std::fmt::Write;
+    p.validate()?;
+    let rate = p.fps.round() as i64;
+    if rate > 99 {
+        return Err("CMX uses two frame digits".into());
+    }
+    let clean = |s: &str| s.replace(['\n', '\r'], " ");
+    let mut out = format!("TITLE: {}\nFCM: NON-DROP FRAME\n\n", clean(&p.name));
+    let mut events = vec![];
+    for (lane, t) in p.tracks.iter().enumerate().filter(|(_, t)| !t.muted) {
+        for c in t
+            .clips
+            .iter()
+            .filter(|c| !c.disabled && c.asset_id.is_some())
+        {
+            events.push((c.start, lane, t, c))
+        }
+    }
+    if events.len() > 999 {
+        return Err("CMX supports up to 999 edits per list".into());
+    }
+    events.sort_by_key(|e| (e.0, e.1));
+    for (i, (_, lane, t, c)) in events.into_iter().enumerate() {
+        let reel = p
+            .assets
+            .iter()
+            .position(|a| Some(&a.id) == c.asset_id.as_ref())
+            .ok_or("Missing source")?;
+        let name = clean(&p.assets[reel].name);
+        let src = (c.source_in * p.fps).round() as i64;
+        let tc = |n| cmx_time(n, rate);
+        writeln!(
+            out,
+            "{:03}  R{:07} {}     C        {} {} {} {}",
+            i + 1,
+            reel,
+            if t.kind == "audio" { "A" } else { "V" },
+            tc(src),
+            tc(src + (c.duration as f64 * c.speed).round() as i64),
+            tc(c.start),
+            tc(c.start + c.duration)
+        )
+        .unwrap();
+        if c.speed != 1. || c.reverse {
+            writeln!(
+                out,
+                "M2   R{reel:07}   {:.3}   {}",
+                c.speed * p.fps * if c.reverse { -1. } else { 1. },
+                tc(src)
+            )
+            .unwrap()
+        }
+        writeln!(out, "* FROM CLIP NAME: {name}\n* TRACK: {}\n", lane + 1).unwrap()
+    }
+    Ok(out)
+}
+#[test]
+fn exchange_times_roundtrip() {
+    let mut p = base(30000. / 1001.).unwrap();
+    let mut t = lane(0, "visual");
+    let mut c = item(1, 33, 103, "A & B").unwrap();
+    c.asset_id = Some("src".into());
+    c.source_in = 1.001;
+    p.assets.push(Asset {
+        id: "src".into(),
+        name: "A & B.mov".into(),
+        kind: "video".into(),
+        duration_sec: 10.,
+        width: 1920,
+        height: 1080,
+        has_audio: false,
+        peaks: vec![],
+        rms: vec![],
+    });
+    t.clips.push(c);
+    p.tracks.push(t);
+    let p = finish(p).unwrap();
+    let xml = fcpxml(&p, |a| a.name.clone()).unwrap();
+    let node = xml.split("<asset-clip ").nth(1).unwrap();
+    for (attr, frames) in [("offset", 33), ("start", 30), ("duration", 103)] {
+        let value = node
+            .split(&format!("{attr}=\""))
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        assert_eq!(value / 1001, frames)
+    }
+    assert!(xml.contains("A%20%26%20B.mov") && xml.contains("A &amp; B"));
+    let edl = edl(&p).unwrap();
+    let times: Vec<_> = edl
+        .lines()
+        .nth(3)
+        .unwrap()
+        .split_whitespace()
+        .skip(4)
+        .map(|s| {
+            s.split(':')
+                .enumerate()
+                .map(|(i, n)| [108000, 1800, 30, 1][i] * n.parse::<i64>().unwrap())
+                .sum::<i64>()
+        })
+        .collect();
+    assert_eq!(times, [30, 133, 33, 136])
+}

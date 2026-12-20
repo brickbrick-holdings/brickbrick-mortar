@@ -1,6 +1,14 @@
 # What’s new in Mortar
 
-## In development
+## 0.12.0 in development
+
+- Share a private cut for seven days and bring timecoded comments back as timeline markers.
+- Smooth slow shots with Frame Blend or Optical Flow. Choose a film stock and adjust grain and halation separately.
+- Reduce hum and background noise with local Voice Isolation on a clip or audio track.
+- Export timeline cuts as FCPXML or CMX 3600 EDL. Choose Rec.2020 PQ or Display P3 for Main 10 output.
+- Press F11 for fullscreen. Share your editing status with Discord when configured. Project names stay private by default.
+
+## Earlier changes in development
 
 - Click a transcript word to hear the cut at that point. Select a phrase and press Delete to ripple linked audio and video together.
 - Turn speech into word-timed titles, or map a kick, snare, hi-hat, sub-bass or the energy of a recording to editable visual keyframes.

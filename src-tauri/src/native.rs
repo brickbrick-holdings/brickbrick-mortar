@@ -244,6 +244,7 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
 enum Output {
     Rgba,
     Nv12,
+    P010(u8),
 }
 #[derive(Default)]
 struct Scene {
@@ -279,7 +280,7 @@ impl Scene {
     ) -> R<Vec<u8>> {
         let device = if self.cpu_only { None } else { gpu().ok() };
         let result = self.composite(st, p, frame, w, h, captions, device, format);
-        if result.is_err() && device.is_some() {
+        if result.is_err() && device.is_some() && !matches!(format, Output::P010(_)) {
             self.resident.clear();
             self.cpu_only = true;
             let retry = self.composite(st, p, frame, w, h, captions, None, format);
@@ -345,6 +346,7 @@ impl Scene {
                 }
                 let at = self.bus.source(c, t.frame, p.fps);
                 let surface;
+                let interpolated;
                 #[cfg(windows)]
                 let quick;
 
@@ -376,7 +378,37 @@ impl Scene {
                     };
                     #[cfg(not(windows))]
                     let quick_frame: Option<FrameSurface<'_>> = None;
-                    if let Some(sample) = quick_frame {
+                    if matches!(c.interpolation.as_deref(), Some("blend" | "flow"))
+                        && (c.speed < 1. || c.curves.contains_key("speed"))
+                        && p.assets.iter().any(|a| a.id == *id && a.kind == "video")
+                    {
+                        let key = format!("interpolate:{id}");
+                        if !self.readers.contains_key(&key) {
+                            self.readers
+                                .insert(key.clone(), mortar_codecs::Reader::open(&st.source(id)?)?);
+                        }
+                        let reader = self.readers.get_mut(&key).unwrap();
+                        let cadence = reader.frame_period().unwrap_or(1. / p.fps);
+                        let base = (at / cadence + 1e-7).floor() * cadence;
+                        let phase = ((at - base) / cadence).clamp(0., 1.) as f32;
+                        let end = p.assets.iter().find(|a| a.id == *id).unwrap().duration_sec;
+                        let a = reader.at(base)?.clone();
+                        let (sw, sh) = a.dimensions();
+                        let flow = c.interpolation.as_deref() == Some("flow");
+                        interpolated = if phase < 0.0001 || base + cadence >= end - 0.0001 {
+                            a
+                        } else {
+                            let b = reader.at(base + cadence)?;
+                            let pixels = match device {
+                                Some(g) => g.interpolate(&a, b, sw, sh, phase, flow)?,
+                                None => {
+                                    mortar_render::flow::interpolate(&a, b, sw, sh, phase, flow)?
+                                }
+                            };
+                            RgbaImage::from_raw(sw, sh, pixels).ok_or("Flow output invalid")?
+                        };
+                        FrameSurface::rgba(&interpolated)
+                    } else if let Some(sample) = quick_frame {
                         identity = format!("scrub:{id}:{}", at.to_bits());
                         sample
                     } else {
@@ -551,6 +583,31 @@ impl Scene {
         }
         // Keep intermediate batches, adjustments and nested sequences in RGBA.
         // The final MP4 pass only needs 1.5 bytes per pixel on the CPU.
+        if let Output::P010(color) = format {
+            if pending.is_empty() {
+                let pixels = if canvas.is_empty() { black() } else { canvas };
+                let input = device
+                    .ok_or("Main 10 needs GPU compositing")?
+                    .upload_surface(&pixels)?;
+                pending.push((
+                    input,
+                    vec![
+                        w as f32, h as f32, w as f32, h as f32, 0.5, 0.5, 1., 0., 1., 0., 0., 0.,
+                        0., 0., 0., 0., 0., 0., 0., 0., 0.5, 0.5, 1., 1., 0., 0., 1., 1.,
+                    ],
+                ));
+                canvas = vec![];
+            }
+            let layers = pending
+                .iter()
+                .map(|(h, p)| (h, p.as_slice()))
+                .collect::<Vec<_>>();
+            return device.ok_or("Main 10 needs GPU compositing")?.layers_p010(
+                (!canvas.is_empty()).then_some(canvas.as_slice()),
+                &layers,
+                color,
+            );
+        }
         if format == Output::Nv12 && w % 4 == 0 && h % 2 == 0 && !pending.is_empty() {
             let layers = pending
                 .iter()
@@ -648,7 +705,7 @@ pub fn export(
     if n == 0 {
         return Err("Add a clip before exporting".into());
     }
-    if ![0, 240, 1080, 2160].contains(&height) {
+    if ![0, 240, 360, 1080, 2160].contains(&height) {
         return Err("Invalid output height".into());
     }
     let (w, h) = dimensions(&p, height)?;
@@ -726,11 +783,18 @@ pub fn export(
         return Ok(());
     }
     if hevc {
+        let color = match p.color_space.as_deref() {
+            Some("pq") => 2,
+            Some("p3") => 3,
+            _ => 4,
+        };
+        #[cfg(windows)]
+        let mut writer = mortar_codecs::Writer::main10_color(&file, w, h, p.fps, color)?;
+        #[cfg(not(windows))]
         let mut writer = mortar_codecs::Writer::main10(&file, w, h, p.fps)?;
         for f in 0..n {
             canceled()?;
-            let rgba = scene.image(st, &p, f, w, h, captions)?;
-            let yuv = mortar_codecs::p010(&rgba, w as usize, h as usize)?;
+            let yuv = scene.render(st, &p, f, w, h, captions, Output::P010(color))?;
             let mut pcm = scene.bus.mix(|id| st.source(id), &p, f)?;
             for v in &mut pcm {
                 *v *= gain;

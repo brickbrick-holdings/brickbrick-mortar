@@ -240,3 +240,120 @@ mod origin_tests {
         }
     }
 }
+
+// During migration, share only through the isolated Hosting target. The same
+// desktop access tokens are verified there. Review capabilities never enter projects.
+const REVIEW_HOST: &str = "https://brickbrick-mortar.web.app";
+fn review_path(root: &Path, id: &str) -> R<std::path::PathBuf> {
+    if !mortar_engine::model::valid_id(id) {
+        return Err("Save a project before sharing".into());
+    }
+    Ok(root.join(format!("review-{id}.bin")))
+}
+async fn review_response(req: reqwest::RequestBuilder) -> R<Value> {
+    let response = req.send().await.map_err(|_| "Review service unavailable")?;
+    let ok = response.status().is_success();
+    let data: Value = response
+        .json()
+        .await
+        .map_err(|_| "Unexpected review response")?;
+    if !ok {
+        return Err(data["error"]
+            .as_str()
+            .unwrap_or("Review unavailable")
+            .into());
+    }
+    Ok(data)
+}
+#[tauri::command]
+pub async fn review_cut(
+    st: State<'_, Studio>,
+    app: tauri::AppHandle,
+    project: crate::model::Project,
+    action: String,
+    comment: Option<String>,
+    resolved: Option<bool>,
+) -> R<Value> {
+    use tauri::Manager;
+    let id = project
+        .project_id
+        .as_deref()
+        .ok_or("Missing project identifier")?;
+    let file = review_path(&st.root, id)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(55))
+        .build()
+        .map_err(msg)?;
+    let _ = access(&st.root).await?;
+    let token = if action == "share" {
+        let _lock = st
+            .render
+            .try_lock()
+            .map_err(|_| "An export is already running")?;
+        let frames = project.end();
+        let fps = project.fps;
+        if frames <= 0 || frames as f64 / fps > 3600. {
+            return Err("Select a cut up to an hour".into());
+        }
+        let dir = tempfile::tempdir().map_err(msg)?;
+        let path = dir.path().join("review.mp4");
+        let output = path.clone();
+        crate::native::STOP.store(false, std::sync::atomic::Ordering::Release);
+        tokio::task::spawn_blocking(move || {
+            let studio = app.state::<Studio>();
+            crate::native::export(
+                &studio,
+                &app,
+                std::sync::Arc::new(project),
+                output,
+                360,
+                true,
+                false,
+                true,
+                false,
+                mortar_codecs::software::Quality::Custom { crf: 28, kbps: 720 },
+            )
+        })
+        .await
+        .map_err(msg)??;
+        if std::fs::metadata(&path).map_err(msg)?.len() > 24 * 1024 * 1024 {
+            return Err("Review exceeds 24 MB. Share a shorter sequence.".into());
+        }
+        let result = review_response(
+            client
+                .post(format!("{REVIEW_HOST}/api/v1/reviews"))
+                .bearer_auth(access(&st.root).await?)
+                .header("x-fps", fps.to_string())
+                .header("x-frames", frames.to_string())
+                .header("Content-Type", "video/mp4")
+                .body(tokio::fs::read(path).await.map_err(msg)?),
+        )
+        .await?;
+        let token = result["token"]
+            .as_str()
+            .ok_or("Missing review link")?
+            .to_owned();
+        atomic(&file, &protect(token.as_bytes(), true)?)?;
+        token
+    } else {
+        let data = std::fs::read(file).map_err(|_| "Share a review first")?;
+        String::from_utf8(protect(&data, false)?).map_err(msg)?
+    };
+    let url = format!("{REVIEW_HOST}/api/v1/review");
+    let request = if action == "resolve" {
+        client
+            .post(format!("{url}/resolve"))
+            .json(&json!({"id":comment,"resolved":resolved}))
+    } else {
+        client.get(format!("{url}/sync"))
+    };
+    let mut data = review_response(
+        request
+            .bearer_auth(access(&st.root).await?)
+            .header("X-Mortar-Review", &token),
+    )
+    .await?;
+    data["url"] = json!(format!("{REVIEW_HOST}/review/{token}"));
+    Ok(data)
+}

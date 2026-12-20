@@ -331,7 +331,7 @@ async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
             }
             let (mut peaks, mut rms) = (vec![], vec![]);
             if info.audio {
-                let bin = (info.seconds * 48000. / 16384.).ceil().max(480.) as usize;
+                let bin = (info.seconds * 48000. / 65536.).ceil().max(96.) as usize;
                 let (mut n, mut peak, mut sum) = (0, 0f32, 0f64);
                 mortar_codecs::decode_pcm(&file, 0., info.seconds, |_, samples| {
                     for pair in samples.chunks_exact(2) {

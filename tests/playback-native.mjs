@@ -216,13 +216,13 @@ export async function playback({ page, root, invoke }) {
     if (!cold) {
       assert.equal(report.commits, 0);
       assert.ok(
-        report.fps >= (report.width === 1920 ? 28 : 30),
+        report.fps >= (report.width === 1920 ? 29.5 : 30),
         "Playback gate failed at " + report.width,
       );
     }
     if (report.width < 1920)
       assert.ok(
-        report.seeks.every((s) => s.ms <= 25),
+        report.seeks.every((s) => s.ms <= 15),
         "Seek gate failed at " + report.width,
       );
   }
