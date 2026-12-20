@@ -46,7 +46,7 @@ jobs:
       - if: steps.filter.outputs.build && runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libfuse2t64 rpm libssl-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav flatpak ffmpeg
+          sudo apt-get install -y appstream cpio libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libfuse2t64 rpm libssl-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav flatpak ffmpeg
       - if: steps.filter.outputs.build
         uses: actions/cache@v4
         with:
@@ -76,33 +76,135 @@ jobs:
             cargo build --locked --release --manifest-path crates/Cargo.toml -p mortar-cli --target x86_64-apple-darwin
             lipo -create crates/target/release/mortar-cli crates/target/x86_64-apple-darwin/release/mortar-cli -output crates/target/release/universal
           fi
-          npx -y @tauri-apps/cli@2 build --target "$TARGET" --bundles "$BUNDLES" --config '{"bundle":{"active":true}}' -- --locked
-          version=$(node -p "require('./package.json').version")
-          [[ "$version" == "$(node -p "require('./src-tauri/tauri.conf.json').version")" ]]
           mkdir out
-          base="src-tauri/target/$TARGET/release"
           if [[ "$FLAVOR" == windows* ]]; then
-            cp "$base/mortar.exe" "out/Mortar-${version}-$FLAVOR.exe"
-            cp "$base"/bundle/nsis/*${version}*.exe "out/Mortar-${version}-$FLAVOR-setup.exe"
-            cp crates/target/release/mortar-cli.exe "out/mortar-cli-$FLAVOR.exe"
+            npx -y @tauri-apps/cli@2 build --target "$TARGET" --no-bundle -- --locked
+            mkdir payload installer
+            cp "src-tauri/target/$TARGET/release/mortar.exe" payload/
+            cp crates/target/release/mortar-cli.exe payload/
           else
-            cp crates/target/release/mortar-cli "out/mortar-cli-$FLAVOR"
-            if [[ "$FLAVOR" == macos ]]; then
-              cp "$base"/bundle/dmg/*${version}*.dmg out/Mortar-${version}-macos-universal.dmg
-              cp crates/target/release/universal out/mortar-cli-macos
-              if [[ -d "$base/bundle/macos/Mortar.app" ]]; then
-                ditto -c -k --keepParent "$base/bundle/macos/Mortar.app" out/Mortar-${version}-macos-universal.app.zip
-              else
-                mkdir mount
-                hdiutil attach -readonly -mountpoint "$PWD/mount" out/Mortar-${version}-macos-universal.dmg
-                ditto -c -k --keepParent mount/Mortar.app out/Mortar-${version}-macos-universal.app.zip
-                hdiutil detach "$PWD/mount"
-              fi
-            else
-              for ext in deb rpm AppImage; do cp "$base"/bundle/*/*${version}*."$ext" "out/Mortar-${version}-$FLAVOR.$ext"; done
-              bash scripts/make-flatpak.sh "$base/mortar" "out/Mortar-${version}-$FLAVOR.flatpak"
-            fi
+            if [[ "$FLAVOR" == macos ]]; then BUNDLES=app; fi
+            npx -y @tauri-apps/cli@2 build --target "$TARGET" --bundles "$BUNDLES" --config '{"bundle":{"active":true}}' -- --locked
           fi
+      - name: Package Linux and verify publisher
+        if: steps.filter.outputs.build && runner.os == 'Linux'
+        run: bash scripts/package-linux.sh
+      - name: Sign and notarize Mac
+        if: steps.filter.outputs.build && runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/package-mac.sh
+      - name: Verify PE resources and select Windows signer
+        if: steps.filter.outputs.build && runner.os == 'Windows'
+        id: win
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          foreach ($name in 'mortar.exe','mortar-cli.exe') {
+            $v=(Get-Item "payload/$name").VersionInfo
+            foreach ($field in 'ProductName','FileDescription','CompanyName','LegalCopyright') {
+              if ($v.$field -notlike '*BrickBrick LLC*') { throw "Missing $field on $name" }
+            }
+          }
+          $azure=@($env:AZURE_TENANT_ID,$env:AZURE_CLIENT_ID,$env:AZURE_CLIENT_SECRET,$env:AZURE_SIGNING_ENDPOINT,$env:AZURE_SIGNING_ACCOUNT,$env:AZURE_SIGNING_PROFILE).Where({$_}).Count
+          $pfx=@($env:WINDOWS_CERT_PFX_B64,$env:WINDOWS_CERT_PASSWORD).Where({$_}).Count
+          if ($azure -eq 6) { 'provider=azure' >> $env:GITHUB_OUTPUT }
+          elseif ($pfx -eq 2) { 'provider=pfx' >> $env:GITHUB_OUTPUT }
+          elseif ($pfx + $azure) { throw 'Incomplete Windows signing configuration' }
+          else { Write-Host '::notice::No Windows signing credentials. Publishing unsigned CI artifacts.' }
+      - name: Sign payload with Azure
+        if: steps.win.outputs.provider == 'azure'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}/payload
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.digicert.com
+          timestamp-digest: SHA256
+      - name: Sign payload with PFX
+        if: steps.win.outputs.provider == 'pfx'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./scripts/sign-windows.ps1 -Folder payload
+      - name: Verify payload signatures
+        if: steps.win.outputs.provider == 'pfx' || steps.win.outputs.provider == 'azure'
+        shell: pwsh
+        run: |
+          foreach($exe in Get-ChildItem payload -Filter *.exe) {
+            $sig=Get-AuthenticodeSignature $exe.FullName
+            if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notmatch 'BrickBrick LLC'){ throw 'Invalid publisher, trust or timestamp' }
+          }
+      - name: Bundle the verified editor
+        if: steps.filter.outputs.build && runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -eu
+          version=$(node -p "require('./package.json').version")
+          base="src-tauri/target/$TARGET/release"
+          cp payload/mortar.exe "$base/mortar.exe"
+          npx -y @tauri-apps/cli@2 bundle --target "$TARGET" --bundles nsis --config '{"bundle":{"active":true}}'
+          cp payload/mortar.exe "out/Mortar-$version-$FLAVOR.exe"
+          cp payload/mortar-cli.exe "out/mortar-cli-$FLAVOR.exe"
+          cp "$base"/bundle/nsis/*"$version"*.exe "installer/Mortar-$version-$FLAVOR-setup.exe"
+      - name: Sign installer with Azure
+        if: steps.win.outputs.provider == 'azure'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}/installer
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.digicert.com
+          timestamp-digest: SHA256
+      - name: Sign installer with PFX
+        if: steps.win.outputs.provider == 'pfx'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./scripts/sign-windows.ps1 -Folder installer
+      - name: Verify installer signatures
+        if: steps.win.outputs.provider == 'pfx' || steps.win.outputs.provider == 'azure'
+        shell: pwsh
+        run: |
+          foreach($exe in Get-ChildItem installer -Filter *.exe) {
+            $sig=Get-AuthenticodeSignature $exe.FullName
+            if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notmatch 'BrickBrick LLC'){ throw 'Invalid publisher, trust or timestamp' }
+          }
+      - name: Include Windows installer
+        if: steps.filter.outputs.build && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe=Get-Item installer/*-setup.exe
+          if ($exe.VersionInfo.CompanyName -ne 'BrickBrick LLC') {throw "Unexpected installer publisher"}
+          Copy-Item $exe.FullName out/
       - uses: actions/upload-artifact@v4
         if: steps.filter.outputs.build
         with:

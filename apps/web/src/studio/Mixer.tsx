@@ -58,7 +58,7 @@ function Channel({
       t[k] = !t[k];
     });
   return (
-    <section className="channel9">
+    <section className="channel9" aria-label={label+" channel"}>
       <header>
         <b>{label}</b>
         <button

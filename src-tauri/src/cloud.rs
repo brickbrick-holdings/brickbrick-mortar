@@ -17,6 +17,36 @@ use tokio::{
     sync::Mutex,
 };
 const ORIGIN: &str = "https://mortar.brick-brick.org";
+#[cfg(any(test, debug_assertions, feature = "qa-cloud"))]
+fn qa_origin(raw: &str) -> R<String> {
+    if raw == ORIGIN {
+        return Ok(raw.into());
+    }
+    if let Some(port) = raw
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|s| s.parse::<u16>().ok())
+    {
+        if port > 0 && raw == format!("http://127.0.0.1:{port}") {
+            return Ok(raw.into());
+        }
+    }
+    Err("Choose the production origin or an explicit IPv4 loopback port".into())
+}
+fn origin() -> R<String> {
+    #[cfg(any(debug_assertions, feature = "qa-cloud"))]
+    if let Ok(value) = std::env::var("MORTAR_CLOUD_ORIGIN") {
+        return qa_origin(&value);
+    }
+    Ok(ORIGIN.into())
+}
+fn session_file(root: &Path) -> R<std::path::PathBuf> {
+    let host = origin()?;
+    Ok(root.join(if host == ORIGIN {
+        "cloud-session.bin".to_string()
+    } else {
+        format!("cloud-session-qa-{}.bin", host.rsplit(':').next().unwrap())
+    }))
+}
 static LOCK: Mutex<()> = Mutex::const_new(());
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,7 +75,7 @@ async fn request(path: &str, body: Option<Value>, token: Option<&str>) -> R<Valu
         .timeout(Duration::from_secs(150))
         .build()
         .map_err(msg)?;
-    let url = format!("{ORIGIN}/api/v1/{path}");
+    let url = format!("{}/api/v1/{path}", origin()?);
     let mut req = if let Some(b) = body {
         client.post(url).json(&b)
     } else {
@@ -80,13 +110,13 @@ fn store(root: &Path, value: Value) -> R<Tokens> {
     let mut t: Tokens = serde_json::from_value(value).map_err(msg)?;
     t.expires = now() + 570;
     atomic(
-        &root.join("cloud-session.bin"),
+        &session_file(root)?,
         &protect(&serde_json::to_vec(&t).map_err(msg)?, true)?,
     )?;
     Ok(t)
 }
 fn load(root: &Path) -> R<Tokens> {
-    let b = std::fs::read(root.join("cloud-session.bin"))
+    let b = std::fs::read(session_file(root)?)
         .map_err(|_| "Sign in to Mortar Cloud first".to_string())?;
     serde_json::from_slice(&protect(&b, false)?).map_err(msg)
 }
@@ -119,7 +149,7 @@ pub async fn cloud_balance(st: State<'_, Studio>) -> R<Value> {
 #[tauri::command]
 pub async fn cloud_logout(st: State<'_, Studio>) -> R<()> {
     let _g = LOCK.lock().await;
-    if st.root.join("cloud-session.bin").exists() {
+    if session_file(&st.root)?.exists() {
         let t = load(&st.root)?;
         request(
             "session/logout",
@@ -127,7 +157,7 @@ pub async fn cloud_logout(st: State<'_, Studio>) -> R<()> {
             None,
         )
         .await?;
-        std::fs::remove_file(st.root.join("cloud-session.bin")).map_err(msg)?
+        std::fs::remove_file(session_file(&st.root)?).map_err(msg)?
     }
     Ok(())
 }
@@ -170,7 +200,8 @@ pub async fn cloud_login(st: State<'_, Studio>) -> R<Value> {
     let state = secret();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     browse(&format!(
-        "{ORIGIN}/auth/desktop?port={port}&state={state}&challenge={challenge}"
+        "{}/auth/desktop?port={port}&state={state}&challenge={challenge}",
+        origin()?
     ))?;
     let code=tokio::time::timeout(Duration::from_secs(180),async{loop{let(mut stream,_)=listener.accept().await.map_err(msg)?;let mut buf=[0u8;4096];let mut n=0;while n<buf.len(){match tokio::time::timeout(Duration::from_secs(2),stream.read(&mut buf[n..])).await{Ok(Ok(k)) if k>0=>{n+=k;if buf[..n].windows(4).any(|s|s==b"\r\n\r\n"){break}},_=>break}}let raw=String::from_utf8_lossy(&buf[..n]);let target=raw.lines().next().and_then(|line|line.strip_prefix("GET ")).and_then(|line|line.split(' ').next()).unwrap_or("");let url=reqwest::Url::parse(&format!("http://127.0.0.1{target}"));if let Ok(u)=url{let args=u.query_pairs().collect::<std::collections::HashMap<_,_>>();if u.path()=="/callback"&&args.get("state").is_some_and(|v|v==state.as_str()){if let Some(c)=args.get("code").filter(|s|s.len()==43){let _=stream.write_all(b"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Return to Mortar</title><style>body{background:#edeae3;color:#1b1a18;font:16px/1.5 system-ui;display:grid;place-items:center;min-height:90vh}main{background:#fbfaf7;border:1px solid #e1dcd0;border-radius:10px;padding:32px;max-width:350px}strong{color:#ab3924}</style><main><strong>Mortar by BrickBrick</strong><h1>Return to Mortar</h1><p>Your sign-in details have reached the editor. Open Settings to see your monthly balance.</p><p>You can close this tab.</p></main></html>").await;return Ok::<String,String>(c.to_string())}}}let _=stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid callback").await;}}).await.map_err(|_|"Google sign-in timed out")??;
     {
@@ -186,4 +217,26 @@ pub async fn cloud_login(st: State<'_, Studio>) -> R<Value> {
         )?;
     }
     cloud_balance(st).await
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    #[test]
+    fn qa_is_restricted_to_exact_origins() {
+        for valid in [ORIGIN, "http://127.0.0.1:8020"] {
+            assert_eq!(qa_origin(valid).unwrap(), valid);
+        }
+        for invalid in [
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:8000/login",
+            "http://127.0.0.1:80@host",
+            "https://mortar.brick-brick.org.test",
+            "http://localhost:8080",
+            "http://127.1:8080",
+        ] {
+            assert!(qa_origin(invalid).is_err());
+        }
+    }
 }

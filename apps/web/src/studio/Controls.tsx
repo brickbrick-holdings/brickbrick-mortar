@@ -83,12 +83,12 @@ export function Graph({
             ))}
           </select>
         )}
-        <button aria-pressed={!velocity} onClick={() => V(false)}>
+        <span className="graph-mode"><button aria-pressed={!velocity} onClick={() => V(false)}>
           Value
         </button>
         <button aria-pressed={velocity} onClick={() => V(true)}>
           Velocity
-        </button>
+        </button></span>
       </div>
       <svg
         viewBox="0 0 280 116"

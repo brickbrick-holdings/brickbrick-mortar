@@ -93,6 +93,14 @@ export async function check({ page, invoke, root }) {
         ),
         [0, 0, 0],
       );
+      const underlines = await page.evaluate(() =>
+        Array.from(document.querySelectorAll(".modes9 button,.dock9 nav button,.scopes9 button,.chips3 button,.project-tabs button,.toolset button"))
+          .filter((el) => {
+            const s=getComputedStyle(el);
+            return s.textDecorationLine.includes("underline") || /0px -[1-3]px 0px/.test(s.boxShadow);
+          }).map(el=>el.textContent)
+      );
+      assert.deepEqual(underlines,[]);
       assert.equal(info.width, width);
       assert.deepEqual(info.overflow, [0, 0, 0]);
       await page.mouse.wheel(0, 500);

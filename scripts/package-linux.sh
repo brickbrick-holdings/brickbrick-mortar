@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+app=org.brickbrick.mortar
+appstreamcli validate --no-net "scripts/$app.metainfo.xml"
+version=$(node -p "require('./package.json').version")
+base="src-tauri/target/$TARGET/release"
+stem="out/Mortar-$version-$FLAVOR"
+cp crates/target/release/mortar-cli "out/mortar-cli-$FLAVOR"
+for ext in deb rpm AppImage; do cp "$base"/bundle/*/*"$version"*."$ext" "$stem.$ext"; done
+bash scripts/make-flatpak.sh "$base/mortar" "$stem.flatpak"
+scratch=$(mktemp -d)
+dpkg-deb -R "$stem.deb" "$scratch/deb"
+sed -i 's/^Maintainer:.*/Maintainer: BrickBrick LLC/' "$scratch/deb/DEBIAN/control"
+dpkg-deb --root-owner-group -b "$scratch/deb" "$stem.deb"
+dpkg-deb -f "$stem.deb" Maintainer | grep -Fx 'BrickBrick LLC'
+# The Linux RPM bundler has no vendor option. Preserve its payload and requirements.
+if [[ $(rpm -qp --queryformat '%{VENDOR}' "$stem.rpm") != "BrickBrick LLC" ]]; then
+  mkdir -p "$scratch/payload"
+  rpm2cpio "$stem.rpm" | (cd "$scratch/payload" && cpio -idm --quiet)
+  {
+    printf 'Name: mortar\nVersion: %s\nRelease: 1\nSummary: Mortar video editor\nLicense: MIT\nVendor: BrickBrick LLC\nPackager: BrickBrick LLC\nAutoReqProv: no\n' "$version"
+    rpm -qp --requires "$stem.rpm" | grep -v '^rpmlib(' | sed 's/^/Requires: /'
+    printf '%%description\nMortar local video editor\n%%install\ncp -a "%s/payload/." "%%{buildroot}/"\n%%files\n' "$scratch"
+    (cd "$scratch/payload" && find . \( -type f -o -type l \) -printf '"/%P"\n')
+  } > "$scratch/mortar.spec"
+  rpmbuild --define "_topdir $scratch/rpm" --define '__os_install_post %{nil}' -bb "$scratch/mortar.spec"
+  cp "$scratch"/rpm/RPMS/*/*.rpm "$stem.rpm"
+fi
+rpm -qp --queryformat '%{VENDOR}\n' "$stem.rpm" | grep -Fx 'BrickBrick LLC'
+rpm -qpl "$stem.rpm" | grep "$app.metainfo.xml"
+test -s "$scratch/deb/usr/share/metainfo/$app.metainfo.xml"
+chmod +x "$stem.AppImage"
+image=$(realpath "$stem.AppImage")
+(cd "$scratch" && "$image" --appimage-extract >/dev/null)
+for dir in "$scratch/deb" "$scratch/squashfs-root"; do
+  test -s "$dir/usr/share/metainfo/$app.metainfo.xml"
+  for dim in 256x256 512x512; do test -s "$dir/usr/share/icons/hicolor/$dim/apps/$app.png"; done
+done

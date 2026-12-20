@@ -1712,7 +1712,7 @@ export function Timeline() {
             <option value="accent">Accent</option>
           </select>
         )}
-        <div className="toolset">
+        <div className="toolset" role="group" aria-label="Timeline tools">
           <button
             aria-label="Selection tool"
             title="Selection (V)"

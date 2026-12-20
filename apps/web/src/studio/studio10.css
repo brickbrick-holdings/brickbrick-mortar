@@ -130,8 +130,8 @@
   inset: 0;
   display: grid;
   place-items: center;
-  background: var(--accent);
-  color: white;
+  background: var(--ink);
+  color: var(--bg);
   z-index: 4;
 }
 
@@ -159,7 +159,7 @@
   color: var(--muted);
 }
 .scrub10.scrub10 .reset10[data-edited="true"] {
-  color: var(--accent);
+  color: var(--ink);
 }
 .scrub10.scrub10 input,
 .scrub10.scrub10 button.drag10 {
@@ -209,8 +209,8 @@
   position: absolute;
   top: 1px;
   padding: 0 3px;
-  color: white;
-  background: var(--accent);
+  color: var(--bg);
+  background: var(--ink);
   pointer-events: none;
 }
 .nle-lane[data-tool="razor"],

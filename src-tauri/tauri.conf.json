@@ -1,6 +1,6 @@
 {
   "productName": "Mortar",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "identifier": "org.brickbrick.mortar",
   "build": {
     "frontendDist": "../apps/web/dist",
@@ -31,12 +31,57 @@
     "active": false,
     "shortDescription": "Local-first video editor",
     "publisher": "BrickBrick LLC",
-    "windows": {"nsis":{"installerHooks":"installer.nsh"}},
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer.nsh"
+      }
+    },
     "category": "Video",
     "linux": {
-      "deb": { "depends": ["libgstreamer-plugins-base1.0-0","gstreamer1.0-plugins-good"] },
-      "rpm": { "depends": ["gstreamer1-plugins-base","gstreamer1-plugins-good"] }
+      "deb": {
+        "depends": [
+          "libgstreamer-plugins-base1.0-0",
+          "gstreamer1.0-plugins-good"
+        ],
+        "files": {
+          "/usr/share/metainfo/org.brickbrick.mortar.metainfo.xml": "../scripts/org.brickbrick.mortar.metainfo.xml",
+          "/usr/share/icons/hicolor/scalable/apps/org.brickbrick.mortar.svg": "icons/mark.svg",
+          "/usr/share/icons/hicolor/256x256/apps/org.brickbrick.mortar.png": "icons/256x256.png",
+          "/usr/share/icons/hicolor/512x512/apps/org.brickbrick.mortar.png": "icons/512x512.png"
+        }
+      },
+      "rpm": {
+        "depends": [
+          "gstreamer1-plugins-base",
+          "gstreamer1-plugins-good"
+        ],
+        "files": {
+          "/usr/share/metainfo/org.brickbrick.mortar.metainfo.xml": "../scripts/org.brickbrick.mortar.metainfo.xml",
+          "/usr/share/icons/hicolor/scalable/apps/org.brickbrick.mortar.svg": "icons/mark.svg",
+          "/usr/share/icons/hicolor/256x256/apps/org.brickbrick.mortar.png": "icons/256x256.png",
+          "/usr/share/icons/hicolor/512x512/apps/org.brickbrick.mortar.png": "icons/512x512.png"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/metainfo/org.brickbrick.mortar.metainfo.xml": "../scripts/org.brickbrick.mortar.metainfo.xml",
+          "/usr/share/icons/hicolor/scalable/apps/org.brickbrick.mortar.svg": "icons/mark.svg",
+          "/usr/share/icons/hicolor/256x256/apps/org.brickbrick.mortar.png": "icons/256x256.png",
+          "/usr/share/icons/hicolor/512x512/apps/org.brickbrick.mortar.png": "icons/512x512.png"
+        }
+      }
     },
-    "icon": ["icons/icon.ico", "icons/32x32.png"]
+    "icon": [
+      "icons/icon.ico",
+      "icons/32x32.png"
+    ],
+    "copyright": "Copyright 2026 BrickBrick LLC",
+    "license": "MIT",
+    "homepage": "https://mortar.brick-brick.org/",
+    "macOS": {
+      "entitlements": "entitlements.plist",
+      "hardenedRuntime": true,
+      "infoPlist": "Info.plist"
+    }
   }
 }

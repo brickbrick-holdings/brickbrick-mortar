@@ -80,7 +80,7 @@ export function Projects({ close }: { close: () => void }) {
         </button>
       </header>
       <fieldset disabled={busy}>
-        <nav className="project-tabs">
+        <nav className="project-tabs" aria-label="Project views">
           {[
             "Switch project",
             "New project",

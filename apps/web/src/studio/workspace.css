@@ -6,13 +6,13 @@
   font-variant-numeric: tabular-nums;
 }
 .studio3 :is(button, select, input, textarea) {
-  border-radius: 4px;
+  border-radius: 6px;
 }
 .studio3 button:not(.primary):active {
   background: var(--well);
 }
 .studio3 input[type="range"] {
-  accent-color: var(--sel);
+  accent-color: var(--ink);
   padding: 0;
   cursor: pointer;
 }
@@ -71,13 +71,6 @@
   font-weight: 600;
   color: var(--muted);
 }
-.modes9 button[aria-pressed="true"],
-.dock9 nav button[aria-pressed="true"],
-.scopes9 button[aria-pressed="true"] {
-  color: var(--ink);
-  background: var(--hover);
-  box-shadow: inset 0 -2px var(--accent);
-}
 .center9,
 .monitors9,
 .dock9,
@@ -134,7 +127,7 @@
 .split9:hover,
 .split9:active,
 .timeline-splitter:active {
-  background-color: var(--accent);
+  background-color: var(--line-strong);
 }
 .library-body,
 .properties9,
@@ -151,11 +144,27 @@
 }
 .properties9 fieldset {
   min-inline-size: 0;
-  margin: 6px 0;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  border-radius: 0;
 }
+.properties9 :is(details, .match10) {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding: 8px 0;
+}
+.properties9 :is(summary,legend) {
+  color: var(--muted);
+  cursor: pointer;
+  padding-block: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.properties9 summary:focus-visible {outline: 2px solid var(--ink)}
 .tc9,
 .levels9,
 .channel9 small {
@@ -362,7 +371,7 @@
   white-space: nowrap;
 }
 .nest9 b {
-  color: var(--sel);
+  color: var(--ink);
   max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -503,3 +512,60 @@
   will-change: transform;
   z-index: -1;
 }
+
+/* Use one inset track for each mutually exclusive choice. */
+:is(.studio3, .projects4) :is(.modes9, .dock9 > nav, .scopes9 > nav, .chips3, .project-tabs,.graph-mode) {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.studio3 :is(.dock9 > nav, .scopes9 > nav) { margin: 8px 8px 4px; }
+:is(.studio3, .projects4) :is(.modes9, .dock9 > nav, .scopes9 > nav, .chips3, .project-tabs,.graph-mode) > button {
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 4px 7px;
+  min-height: 24px;
+  flex: 1 0 auto;
+  font-size: 11px;
+  white-space: nowrap;
+  transition: background-color var(--ease), border-color var(--ease), color var(--ease);
+}
+:is(.studio3, .projects4) :is(.modes9, .dock9 > nav, .scopes9 > nav, .chips3, .project-tabs,.graph-mode) > button[aria-pressed=true] {
+  color: var(--ink);
+  background: var(--panel-elevated);
+  border-color: var(--line-strong);
+  font-weight: 560;
+  box-shadow: var(--rise);
+}
+.studio3 .toolset > button[aria-label$=" tool"][aria-pressed=true] {
+  color: var(--bg);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.studio3 .toolset > button[aria-pressed=true] svg { stroke-width: 2; }
+.studio3 :is(.docks9,.toolset,.monitor-head,.channel9,.track-head) button[aria-pressed=true] {
+  border-color: var(--line-strong);
+  color: var(--ink);
+  background: var(--hover);
+}
+.studio3 :is(.channel9, .track-head) button[aria-pressed=true]:is([aria-label^="Mute"], [aria-label^="Solo"]) {position:relative}
+.studio3 :is(.channel9, .track-head) button[aria-pressed=true]:is([aria-label^="Mute"], [aria-label^="Solo"])::after {
+  position:absolute; top:2px; right:2px; content:""; width:4px; height:4px; border-radius:50%;background:currentColor;
+}
+.studio3 .export11.primary, .studio3 .export11.primary:hover:not(:disabled) { background:var(--accent); color:#fff; }
+.studio3 .scrub10 button[aria-label$=" keyframe"][aria-pressed=true] {color:var(--ink);border-color:transparent}
+.studio3 :is(dialog,.context8,.popover) {border-radius:6px;}
+.studio3 .properties9 > h2 {font-size:13px; padding-block:4px 8px;text-overflow:ellipsis; overflow:hidden;white-space:nowrap;}
+.studio3 .properties9 .inspector-tabs button, .studio3 .library3 .chips3 button {padding-inline:4px;}
+.studio3 .screen {padding:4px 8px 0;}
+.studio3 .screen .monitor-head {gap:4px;padding:0 0 4px;}
+.studio3 .screen .viewport {border-radius:6px;box-shadow:0 0 0 1px var(--line);}
+@media(prefers-reduced-motion:reduce) { :root { --ease: 0s; } }

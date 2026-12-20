@@ -920,7 +920,7 @@ export default function Studio() {
           <Settings2 />
         </button>
         <button
-          className="primary"
+          className="primary export11"
           onClick={() => {
             if (useUI.getState().renderPct >= 0) return;
             Selection(null);

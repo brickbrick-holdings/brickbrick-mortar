@@ -1,6 +1,6 @@
 [package]
 name="mortar-cli"
-version="0.10.0"
+version="0.11.0"
 edition="2021"
 [dependencies]
 mortar-codecs={path="../mortar-codecs"}
@@ -10,3 +10,6 @@ mortar-context={path="../mortar-context"}
 getrandom="0.4"
 httparse="1"
 tempfile="3"
+
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres="0.3.7"

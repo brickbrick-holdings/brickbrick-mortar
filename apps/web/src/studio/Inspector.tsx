@@ -171,7 +171,7 @@ export function Inspector() {
           </button>
         ))}
       </div>
-      <fieldset disabled={t.locked}>
+      <details key={active} open className="section11"><summary>{active} controls</summary><fieldset disabled={t.locked}>
         {active === "Audio" ? (
           <>
             <label>
@@ -604,7 +604,7 @@ export function Inspector() {
             Unlink audio and video
           </button>
         )}
-      </fieldset>
+      </fieldset></details>
     </>
   );
 }

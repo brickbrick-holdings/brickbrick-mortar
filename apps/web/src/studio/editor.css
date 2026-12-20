@@ -39,7 +39,8 @@ button[aria-pressed="true"] {
   background: var(--hover);
 }
 button[aria-pressed="true"] {
-  color: var(--sel);
+  color: var(--ink);
+  border-color: var(--line-strong);
 }
 button:disabled {
   opacity: 0.38;
@@ -70,7 +71,7 @@ textarea {
 input[type="range"],
 input[type="checkbox"],
 progress {
-  accent-color: var(--accent);
+  accent-color: var(--ink);
 }
 input[type="range"] {
   padding: 0;
@@ -92,8 +93,8 @@ small,
 }
 .primary,
 .primary:hover:not(:disabled) {
-  background: var(--accent);
-  color: white;
+  background: var(--ink);
+  color: var(--bg);
 }
 .outline {
   border-color: var(--line);
@@ -703,7 +704,7 @@ fieldset {
   color: var(--muted);
 }
 [role="alert"] {
-  color: var(--sel);
+  color: var(--ink);
 }
 @media (max-width: 970px) {
   .upper3 {
@@ -822,10 +823,7 @@ fieldset {
   max-height: 10rem;
   overflow: auto;
 }
-.project-tabs [aria-pressed="true"] {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
+
 
 .beat-tick {
   position: absolute;

@@ -8,3 +8,21 @@ Mortar is a portable Windows x64 executable. Version 0.6.0 is the first build th
 4. Test Settings > Check for updates on a previous updater-enabled version. Keep a project open, choose Update & Restart, and verify the edit and provider settings after relaunch. For a repeatable Windows test, run `node tests/update-windows.mjs <previous-updater-enabled.exe> <published.exe>` after publication. The test uses an isolated copy of the older executable and a fresh project library. The executable needs a writable installation folder. A failed download leaves the installed executable in place.
 
 The signed UTF-8 payload contains four lines followed by a final LF: `mortar-windows-x64`, canonical semantic version, decimal byte count, lowercase SHA-256. The JSON signature is standard base64. The client constructs the versioned asset URL under this repository. Projects, provider credentials and application data are separate from the executable.
+
+## Publisher credentials
+
+Configure Actions repository secrets in Settings > Secrets and variables > Actions. Set one complete Windows group and one complete Apple group. Azure takes priority when both Windows groups are complete.
+
+| Target | Secrets | Values |
+| --- | --- | --- |
+| Azure Artifact Signing | AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET | Tenant and application IDs and credential for a certificate profile signer |
+| Azure profile | AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE | Regional HTTPS endpoint, account name and public trust certificate profile |
+| Windows PFX | WINDOWS_CERT_PFX_B64, WINDOWS_CERT_PASSWORD | Base64 PFX with private key, plus its password |
+| Apple identity | APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY | Base64 Developer ID Application P12, password and full certificate identity |
+| Apple notarization | APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID | Account email, app-specific password and developer team ID |
+
+The workflow signs the Windows payload before packaging, then timestamps and verifies the installer. Mac builds sign the CLI and application, notarize the app archive, staple the app, then create, sign, notarize and staple the disk image. Empty signing groups produce notices and unsigned artifacts. Partial configuration fails the corresponding job. Verify the final files on clean installations. Signing identifies the publisher. SmartScreen reputation and device policies can still affect warnings.
+
+The Linux job validates AppStream, sets the package maintainer and vendor, and checks the installed icon and metadata paths. Keep measurements under .qa/ or in CI artifacts. Describe user-visible changes in CHANGELOG.md.
+
+[Windows reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) · [Azure action](https://github.com/Azure/artifact-signing-action) · [Apple notarization](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)

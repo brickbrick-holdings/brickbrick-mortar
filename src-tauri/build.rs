@@ -22,5 +22,8 @@ fn main() {
     )
     .unwrap();
     println!("cargo:rerun-if-changed=fonts");
+    // Tauri generates PE resources from the merged platform config.
+    println!("cargo:rerun-if-changed=tauri.windows.conf.json");
+    println!("cargo:rerun-if-changed=tauri.conf.json");
     tauri_build::build()
 }

@@ -18,6 +18,13 @@ Terminal=false
 EOF
 cp "$build/files/share/applications/$app.desktop" "$build/export/share/applications/"
 cp "$build/files/share/icons/hicolor/32x32/apps/$app.png" "$build/export/share/icons/hicolor/32x32/apps/"
+for dest in files export; do
+  for dim in 256x256 512x512; do
+    install -Dm644 "src-tauri/icons/$dim.png" "$build/$dest/share/icons/hicolor/$dim/apps/$app.png"
+  done
+  install -Dm644 src-tauri/icons/mark.svg "$build/$dest/share/icons/hicolor/scalable/apps/$app.svg"
+done
+install -Dm644 "scripts/$app.metainfo.xml" "$build/files/share/metainfo/$app.metainfo.xml"
 cat > "$build/metadata" <<EOF
 [Application]
 name=$app

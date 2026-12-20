@@ -356,7 +356,7 @@ export function Deck({
       </section>
       {right && <Splitter side="r" />}
       <section hidden={!right} className={"dock9" + (both ? " stacked9" : "")}>
-        <nav>
+        <nav aria-label="Editing panels">
           {(win >= 1600
             ? ["Inspector", "Assistant", "Both"]
             : ["Inspector", "Assistant"]

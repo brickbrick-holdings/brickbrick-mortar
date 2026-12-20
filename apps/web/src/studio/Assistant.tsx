@@ -54,6 +54,7 @@ export function Keys({ close }: { close: () => void }) {
     [notice, N] = useState(""),
     [saving, Saving] = useState(false);
   const [balance, B] = useState<{
+      tier?: string;
       remainingMicrocents: number;
       limitCents: number;
     }>(),
@@ -171,16 +172,25 @@ export function Keys({ close }: { close: () => void }) {
               </button>
               {balance && (
                 <p>
-                  {(balance.remainingMicrocents / 1e8).toLocaleString("en-US", {
-                    style: "currency",
-                    currency: "USD",
-                  })}{" "}
-                  /{" "}
-                  {(balance.limitCents / 100).toLocaleString("en-US", {
-                    style: "currency",
-                    currency: "USD",
-                  })}{" "}
-                  remaining this month{" "}
+                  {balance.tier === "unlimited" ? (
+                    <strong>Unlimited Sandbox</strong>
+                  ) : (
+                    <>
+                      {(balance.remainingMicrocents / 1e8).toLocaleString(
+                        "en-US",
+                        {
+                          style: "currency",
+                          currency: "USD",
+                        },
+                      )}{" "}
+                      /{" "}
+                      {(balance.limitCents / 100).toLocaleString("en-US", {
+                        style: "currency",
+                        currency: "USD",
+                      })}{" "}
+                      remaining this month{" "}
+                    </>
+                  )}{" "}
                   <button
                     type="button"
                     onClick={() =>

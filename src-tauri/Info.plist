@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>NSHumanReadableCopyright</key><string>Copyright 2026 BrickBrick LLC</string>
+<key>CFBundleGetInfoString</key><string>Mortar by BrickBrick LLC</string>
+<key>NSMicrophoneUsageDescription</key><string>Mortar uses your microphone for dictation when you press Record.</string>
+</dict></plist>
