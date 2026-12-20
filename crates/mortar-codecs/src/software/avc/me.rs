@@ -2,34 +2,139 @@
 use super::Mb;
 pub type Vector = [i32; 2];
 pub const INTRA: Vector = [i32::MAX; 2];
-pub fn predict(m: &[Vector], w: usize) -> (Vector, Vector) {
+// Vector for each 8x8 quadrant. Split partitions share two entries.
+pub type Field = [Vector; 4];
+pub fn predict(m: &[Field], w: usize) -> (Vector, Vector) {
     let i = m.len();
-    let left = i % w != 0;
-    let a = if left { m[i - 1] } else { INTRA };
-    let b = if i >= w { m[i - w] } else { INTRA };
-    let c = if i < w {
-        INTRA
-    } else if i % w + 1 < w {
-        m[i - w + 1]
-    } else if left {
-        m[i - w - 1]
-    } else {
-        INTRA
-    };
-    let [x, y, z] = [a, b, c].map(|v| if v == INTRA { [0; 2] } else { v });
-    let pmv = if [a, b, c].iter().filter(|&&v| v != INTRA).count() == 1 {
-        [a, b, c].into_iter().find(|&v| v != INTRA).unwrap()
-    } else {
-        std::array::from_fn(|j| x[j].min(y[j]).max(z[j].min(x[j].max(y[j]))))
-    };
+    let a = if i % w > 0 { m[i - 1][1] } else { INTRA };
+    let b = if i >= w { m[i - w][2] } else { INTRA };
+    let pmv = partition_predictor(m, w, 0, 0, INTRA);
     (
         pmv,
-        if !left || i < w || a == [0; 2] || b == [0; 2] {
+        if i % w == 0 || i < w || a == [0; 2] || b == [0; 2] {
             [0; 2]
         } else {
             pmv
         },
     )
+}
+fn partition_predictor(m: &[Field], w: usize, kind: usize, part: usize, first: Vector) -> Vector {
+    let i = m.len();
+    let left = if i % w != 0 { m[i - 1] } else { [INTRA; 4] };
+    let top = if i >= w { m[i - w] } else { [INTRA; 4] };
+    let corner = if i > w && i % w != 0 {
+        m[i - w - 1][3]
+    } else {
+        INTRA
+    };
+    let right = if i >= w && i % w + 1 < w {
+        Some(m[i - w + 1][2])
+    } else {
+        None
+    };
+    let (a, b, c, preferred) = match (kind, part) {
+        (1, 0) => (left[1], top[2], right.unwrap_or(corner), top[2]),
+        (1, 1) => (left[3], first, left[1], left[3]),
+        (2, 0) => (left[1], top[2], top[3], left[1]),
+        (2, 1) => (
+            first,
+            top[3],
+            right.unwrap_or(top[2]),
+            right.unwrap_or(top[2]),
+        ),
+        _ => (left[1], top[2], right.unwrap_or(corner), INTRA),
+    };
+    if preferred != INTRA {
+        return preferred;
+    }
+    let [x, y, z] = [a, b, c].map(|v| if v == INTRA { [0; 2] } else { v });
+    if [a, b, c].iter().filter(|&&v| v != INTRA).count() == 1 {
+        [a, b, c].into_iter().find(|&v| v != INTRA).unwrap()
+    } else {
+        std::array::from_fn(|j| x[j].min(y[j]).max(z[j].min(x[j].max(y[j]))))
+    }
+}
+
+// Reuse whole-block search and test spatial and temporal candidates against
+// both cuts. Charge for both deltas before deciding to spend extra bits.
+pub fn split(
+    src: &Mb,
+    planes: &[Plane; 3],
+    k: usize,
+    w: usize,
+    m: &[Field],
+    q: usize,
+    mv: Vector,
+    pmv: Vector,
+    prior: Vector,
+    still: &Mb,
+    full: &Mb,
+) -> Option<(usize, Field, [Vector; 2], Mb)> {
+    let candidates = [mv, [0; 2], pmv, prior];
+    let mut blocks = [*full, *still, [0; 384], [0; 384]];
+    let mut scores = [[i32::MAX; 4]; 4];
+    let quadrant = |i: usize| {
+        if i < 256 {
+            ((i / 8) & 1) + 2 * (i / 128)
+        } else {
+            ((i / 4) & 1) + 2 * ((i / 32) & 1)
+        }
+    };
+    for (j, &v) in candidates.iter().enumerate() {
+        if v == INTRA || candidates[..j].contains(&v) {
+            continue;
+        }
+        if j >= 2 {
+            blocks[j] = copy(planes, k % w * 16, k / w * 16, v)
+        }
+        scores[j] = [0; 4];
+        for (idx, (&a, &b)) in src.iter().zip(&blocks[j]).enumerate() {
+            scores[j][quadrant(idx)] += a.abs_diff(b) as i32;
+        }
+    }
+    let lambda = 1i32 << (q.saturating_sub(10) / 6);
+    let cost = |v: Vector, p: Vector| -> i32 {
+        lambda
+            * (0..2)
+                .map(|j| 1 + 2 * (1 + 2 * v[j].abs_diff(p[j])).ilog2() as i32)
+                .sum::<i32>()
+    };
+    let mut best = scores[0].iter().sum::<i32>() + cost(mv, pmv);
+    let mut output = None;
+    for kind in [1, 2] {
+        let group = |z: usize| if kind == 1 { z / 2 } else { z % 2 };
+        let mut selected = [0; 2];
+        let mut deltas = [[0; 2]; 2];
+        let mut total = lambda * 8;
+        for part in 0..2 {
+            let p = partition_predictor(m, w, kind, part, candidates[selected[0]]);
+            let mut value = i32::MAX;
+            for (j, &v) in candidates.iter().enumerate() {
+                if scores[j][0] == i32::MAX {
+                    continue;
+                }
+                let sad = if kind == 1 {
+                    scores[j][2 * part] + scores[j][2 * part + 1]
+                } else {
+                    scores[j][part] + scores[j][part + 2]
+                };
+                let price = sad + cost(v, p);
+                if price < value {
+                    selected[part] = j;
+                    value = price;
+                    deltas[part] = [v[0] - p[0], v[1] - p[1]];
+                }
+            }
+            total += value;
+        }
+        if total < best && selected[0] != selected[1] {
+            best = total;
+            let field = std::array::from_fn(|z| candidates[selected[group(z)]]);
+            let merged = std::array::from_fn(|z| blocks[selected[group(quadrant(z))]][z]);
+            output = Some((kind, field, deltas, merged));
+        }
+    }
+    output
 }
 pub fn sad(a: &Mb, b: &Mb) -> i32 {
     a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as i32).sum()

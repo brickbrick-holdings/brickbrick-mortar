@@ -1,7 +1,9 @@
 //! Mortar AVC encoder. Independent row slices share a reconstructed picture.
 use super::Bits;
+mod bframe;
 mod cavlc;
 mod deblock;
+mod intra4;
 mod me;
 mod predict;
 mod rc;
@@ -70,14 +72,17 @@ pub struct Stream {
     level: usize,
     pub(crate) keyint: usize,
     age: usize,
+    reordered: usize,
+    prior: [me::Plane; 3],
+    paired: bool,
     id: usize,
     planes: [me::Plane; 3],
     input: Vec<Mb>,
     recon: Vec<Mb>,
     counts: Vec<Counts>,
-    vectors: Vec<me::Vector>,
+    vectors: Vec<me::Field>,
     previous_input: Vec<Mb>,
-    motion: Vec<me::Vector>,
+    motion: Vec<me::Field>,
     avg: f64,
     pressure: f64,
     pub quality: Quality,
@@ -160,7 +165,7 @@ impl Stream {
         first: usize,
         src: &[Mb],
         dst: &mut [Mb],
-        vectors: &mut [me::Vector],
+        vectors: &mut [me::Field],
         cnt: &mut [Counts],
         q: usize,
     ) -> Vec<u8> {
@@ -173,7 +178,7 @@ impl Stream {
         if idr {
             b.ue(self.id & 1)
         }
-        b.push(self.age * 2, 10);
+        b.push((self.age + self.reordered) * 2, 10);
         b.push(0, if idr { 2 } else { 3 });
         b.se(q as i32 - 26);
         b.ue(0);
@@ -181,11 +186,17 @@ impl Stream {
         b.se(0);
         let w = self.w.div_ceil(16);
         let mut skip = 0;
+        let mut modes = if idr {
+            vec![[2; 16]; src.len()]
+        } else {
+            Vec::new()
+        };
         for (i, m) in src.iter().enumerate() {
             let k = i + first;
             let mut pmv = [0; 2];
             let mut sk = [0; 2];
             let mut intra = idr;
+            let mut split = None;
             let (mut recon, luma, chroma) = if idr {
                 predict::intra(m, &dst[..i], w)
             } else {
@@ -195,22 +206,45 @@ impl Stream {
                 let still = me::copy(&self.planes, k % w * 16, k / w * 16, [0; 2]);
                 if sk == [0; 2] && (same || me::sad(m, &still) < limit) {
                     dst[i] = still;
-                    vectors[i] = [0; 2];
+                    vectors[i] = [[0; 2]; 4];
                     skip += 1;
                     continue;
                 }
                 let (mv, block) = if same {
                     ([0; 2], still)
                 } else {
-                    me::search(m, &self.planes, k, w, pmv, self.motion[k], q)
+                    me::search(m, &self.planes, k, w, pmv, self.motion[k][0], q)
                 };
-                vectors[i] = mv;
+                vectors[i] = [mv; 4];
                 let cost = me::sad(m, &block);
                 if mv == sk && cost < limit {
                     dst[i] = block;
                     skip += 1;
                     continue;
                 }
+                let (block, cost) = if cost > 1550 && !same {
+                    if let Some((kind, field, deltas, merged)) = me::split(
+                        m,
+                        &self.planes,
+                        k,
+                        w,
+                        &vectors[..i],
+                        q,
+                        mv,
+                        pmv,
+                        self.motion[k][0],
+                        &still,
+                        &block,
+                    ) {
+                        vectors[i] = field;
+                        split = Some((kind, deltas));
+                        (merged, me::sad(m, &merged))
+                    } else {
+                        (block, cost)
+                    }
+                } else {
+                    (block, cost)
+                };
                 if cost > 384 * 9 {
                     let candidate = predict::intra(m, &dst[..i], w);
                     if me::sad(m, &candidate.0) < cost {
@@ -224,12 +258,29 @@ impl Stream {
                 }
             };
             if intra {
-                vectors[i] = me::INTRA
+                vectors[i] = [me::INTRA; 4]
             }
-            let v = transform::residual(m, &mut recon, q, intra);
+            let fine = if idr {
+                intra4::choose(m, &dst[..i], &modes[..i], w, q, &recon)
+            } else {
+                None
+            };
+            let mut v = transform::residual(m, &mut recon, q, intra);
+            if let Some(choice) = fine {
+                b.ue(0);
+                choice.emit(&mut b, &mut modes[i], &mut recon, &mut v);
+                b.ue(chroma);
+                b.ue(intra4::CBP.iter().position(|&cbp| cbp == v.cbp).unwrap());
+                if v.cbp != 0 {
+                    b.se(0);
+                    write_coeff(&mut b, &v, cnt, i, w, false);
+                }
+                dst[i] = recon;
+                continue;
+            }
             dst[i] = recon;
             if !idr {
-                if !intra && vectors[i] == sk && v.cbp == 0 {
+                if !intra && split.is_none() && vectors[i][0] == sk && v.cbp == 0 {
                     skip += 1;
                     continue;
                 }
@@ -243,9 +294,17 @@ impl Stream {
                     + 12 * usize::from(v.cbp & 15 != 0));
                 b.ue(chroma)
             } else {
-                b.ue(0);
-                b.se(vectors[i][0] - pmv[0]);
-                b.se(vectors[i][1] - pmv[1]);
+                if let Some((kind, deltas)) = split {
+                    b.ue(kind);
+                    for [x, y] in deltas {
+                        b.se(x);
+                        b.se(y);
+                    }
+                } else {
+                    b.ue(0);
+                    b.se(vectors[i][0][0] - pmv[0]);
+                    b.se(vectors[i][0][1] - pmv[1]);
+                }
                 b.ue(P_CBP.iter().position(|c| *c == v.cbp).unwrap())
             }
             if intra || v.cbp != 0 {
@@ -258,10 +317,9 @@ impl Stream {
         }
         b.rbsp(if idr { 0x65 } else { 0x41 })
     }
-    pub fn encode(&mut self, nv: &[u8]) -> (Vec<u8>, bool) {
+    fn unpack(&self, nv: &[u8], mut src: Vec<Mb>) -> Vec<Mb> {
         let (w, h) = (self.w, self.h);
         let (cols, rows) = (w.div_ceil(16), h.div_ceil(16));
-        let mut src = std::mem::take(&mut self.input);
         src.resize(cols * rows, [0; 384]);
         for (i, m) in src.iter_mut().enumerate() {
             let (x, y) = (i % cols * 16, i / cols * 16);
@@ -282,16 +340,24 @@ impl Stream {
                 }
             }
         }
+        src
+    }
+    fn interval(&self) -> usize {
+        if self.keyint > 0 {
+            self.keyint
+        } else {
+            (self.fps * 4.).round().min(250.) as usize
+        }
+    }
+    pub fn encode(&mut self, nv: &[u8]) -> (Vec<u8>, bool) {
+        let (w, h) = (self.w, self.h);
+        let (cols, rows) = (w.div_ceil(16), h.div_ceil(16));
+        let input = std::mem::take(&mut self.input);
+        let src = self.unpack(nv, input);
         let (mut qp, cut) = rc::analyze(&src, &self.previous_input, &mut self.avg, self.quality);
-        if cut
-            || self.age
-                >= if self.keyint > 0 {
-                    self.keyint
-                } else {
-                    (self.fps * 4.).round().min(250.) as usize
-                }
-        {
+        if cut || self.age + self.reordered >= self.interval() {
             self.age = 0;
+            self.reordered = 0;
             self.id += 1
         }
         let idr = self.age == 0;
@@ -309,7 +375,7 @@ impl Stream {
         let mut recon = std::mem::take(&mut self.recon);
         recon.resize(src.len(), [0; 384]);
         let mut vectors = std::mem::take(&mut self.vectors);
-        vectors.resize(src.len(), [0; 2]);
+        vectors.resize(src.len(), [[0; 2]; 4]);
         let mut counts = std::mem::take(&mut self.counts);
         counts.resize(src.len(), [0; 24]);
         counts.fill([0; 24]);
@@ -353,6 +419,9 @@ impl Stream {
             self.pressure = (self.pressure + 1.55 * ratio.max(0.55).log2()).clamp(0., 18.);
         } else if cut {
             self.pressure = 0.;
+        }
+        if self.paired {
+            std::mem::swap(&mut self.planes, &mut self.prior);
         }
         std::thread::scope(|scope| {
             for (ch, p) in self.planes.iter_mut().enumerate() {

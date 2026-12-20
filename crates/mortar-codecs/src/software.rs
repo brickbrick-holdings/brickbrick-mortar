@@ -51,6 +51,7 @@ pub struct Writer {
     out: BufWriter<File>,
     video: avc::Stream,
     yuv: Vec<u8>,
+    delayed: Vec<u8>,
     audio: aac::Stream,
     #[cfg(all(target_os = "macos", feature = "system-media"))]
     platform_audio: Option<platform_aac::Stream>,
@@ -83,6 +84,7 @@ impl Writer {
             out,
             video,
             yuv: vec![],
+            delayed: vec![],
             audio: aac::Stream::new(),
             #[cfg(all(target_os = "macos", feature = "system-media"))]
             platform_audio: None,
@@ -168,14 +170,40 @@ impl Writer {
         if yuv.len() != self.video.w * self.video.h * 3 / 2 || pcm.len() % 2 != 0 {
             return Err("Invalid NV12 frame or incomplete stereo pair".into());
         }
-        let (bytes, key) = self.video.encode(yuv);
-        self.mux
-            .video(&mut self.out, &bytes, key)
-            .map_err(|e| e.to_string())?;
+        if !self.delayed.is_empty() {
+            let mut frame = std::mem::take(&mut self.delayed);
+            if let Some((anchor, b)) = self.video.pair(&frame, yuv) {
+                self.mux
+                    .video(&mut self.out, &anchor, false, 1)
+                    .map_err(|e| e.to_string())?;
+                self.mux
+                    .video(&mut self.out, &b, false, -1)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                self.write_anchor(&frame)?;
+                self.write_anchor(yuv)?;
+            }
+            frame.clear();
+            self.delayed = frame;
+        } else if self.video.can_delay() {
+            self.delayed.extend_from_slice(yuv);
+        } else {
+            self.write_anchor(yuv)?;
+        }
         self.buf.extend_from_slice(pcm);
         self.flush_pcm().map_err(|e| e.to_string())
     }
+    fn write_anchor(&mut self, yuv: &[u8]) -> Result<(), String> {
+        let (bytes, key) = self.video.encode(yuv);
+        self.mux
+            .video(&mut self.out, &bytes, key, 0)
+            .map_err(|e| e.to_string())
+    }
     pub fn finish(mut self) -> Result<(), String> {
+        if !self.delayed.is_empty() {
+            let tail = std::mem::take(&mut self.delayed);
+            self.write_anchor(&tail)?;
+        }
         self.buf
             .resize(self.buf.len().div_ceil(2048) * 2048 + 2048, 0.);
         self.flush_pcm().map_err(|e| e.to_string())?;

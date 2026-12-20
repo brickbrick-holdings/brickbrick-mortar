@@ -270,9 +270,15 @@ impl Index {
         }
         o.write_all(bytes)
     }
-    pub fn video(&mut self, o: &mut impl Write, nal: &[u8], sync: bool) -> Result<()> {
+    pub fn video(
+        &mut self,
+        o: &mut impl Write,
+        nal: &[u8],
+        sync: bool,
+        offset_frames: i32,
+    ) -> Result<()> {
         let size = nal.len();
-        self.v.cts.push(0);
+        self.v.cts.push(offset_frames * self.step as i32);
         self.v.push(self.pos, size);
         self.pos += size as u64;
         if sync {

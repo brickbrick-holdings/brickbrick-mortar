@@ -181,3 +181,18 @@ pub fn residual(src: &Mb, pred: &mut Mb, q: usize, intra: bool) -> Coeff {
     }
     out
 }
+
+// Reconstruct immediately. Adjacent intra predictors read these samples
+// before the macroblock is filtered.
+pub(super) fn intra_block(delta: Block, q: usize) -> (Block, Block) {
+    let mut v = forward(delta);
+    let mut levels = [0; 16];
+    let shift = 15 + q / 6;
+    for (j, &k) in SCAN.iter().enumerate() {
+        let cat = (k & 1) + ((k >> 2) & 1);
+        let l = v[k].signum() * ((v[k].abs() * MF[q % 6][cat] + (1 << shift) / 3) >> shift);
+        levels[j] = l;
+        v[k] = (l * V[q % 6][cat]) << (q / 6);
+    }
+    (levels, inverse(v).map(|x| (x + 32) >> 6))
+}

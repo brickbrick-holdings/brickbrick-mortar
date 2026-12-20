@@ -182,6 +182,31 @@ pub fn pcm(path: &Path, start: f64, seconds: f64) -> Result<Vec<f32>> {
     })?;
     Ok(out)
 }
+// New muxers omit the codec-specific compatible brand so the same
+// container can carry AVC or HEVC. Respect the atom boundary either way.
+fn has_mortar_brand(head: &[u8]) -> bool {
+    if head.len() < 20 || &head[4..8] != b"ftyp" {
+        return false;
+    }
+    let end = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
+    head.get(16..end)
+        .is_some_and(|brands| brands.chunks_exact(4).any(|brand| brand == b"mtr9"))
+}
+
+#[test]
+fn priming_marker_is_a_compatible_brand() {
+    for ftyp in [
+        &b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2mp41mtr9"[..],
+        &b"\0\0\0\x24ftypisom\0\0\x02\0isomiso2avc1mp41mtr9"[..],
+    ] {
+        assert!(has_mortar_brand(ftyp));
+        assert!(!has_mortar_brand(&ftyp[..ftyp.len() - 1]));
+    }
+    assert!(!has_mortar_brand(
+        b"\0\0\0\x1cftypisom\0\0\x02\0isomiso2mp41mtr9"
+    ));
+}
+
 pub fn decode_pcm(
     path: &Path,
     start: f64,
@@ -197,9 +222,7 @@ pub fn decode_pcm(
     // list starts at 1024. Apply the shift once for this writer only.
     let mut head = [0; 36];
     let own = std::fs::File::open(path).is_ok_and(|mut f| {
-        std::io::Read::read_exact(&mut f, &mut head).is_ok()
-            && &head[4..8] == b"ftyp"
-            && &head[32..36] == b"mtr9"
+        std::io::Read::read_exact(&mut f, &mut head).is_ok() && has_mortar_brand(&head)
     });
     let start = if own { start + 1024. / 48000. } else { start };
     if start > 0. {

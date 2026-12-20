@@ -1,6 +1,6 @@
 //! ITU-T H.264 section 8.7, 8-bit progressive frame pictures with one L0 reference.
 use super::{
-    me::{Plane, Vector, INTRA},
+    me::{Field, Plane, INTRA},
     transform, Counts,
 };
 const A: [i32; 52] = [
@@ -85,7 +85,7 @@ fn filter(data: &mut [u8], k: usize, d: usize, q: usize, bs: usize, chroma: bool
         }
     }
 }
-pub fn apply(p: &mut Plane, cols: usize, v: &[Vector], cnt: &[Counts], q: usize, chroma: bool) {
+pub fn apply(p: &mut Plane, cols: usize, v: &[Field], cnt: &[Counts], q: usize, chroma: bool) {
     let q = if chroma { transform::chroma(q) } else { q };
     if A[q] == 0 {
         return;
@@ -95,7 +95,7 @@ pub fn apply(p: &mut Plane, cols: usize, v: &[Vector], cnt: &[Counts], q: usize,
     for i in 0..v.len() {
         let (x, y) = (i % cols, i / cols);
         let start = p.index(x * n, y * n);
-        let intra = v[i] == INTRA;
+        let intra = v[i][0] == INTRA;
         let residual = cnt[i][..16].iter().any(|&c| c > 0);
         for vertical in [true, false] {
             let (d, along, inc, block, outer) = if vertical {
@@ -107,29 +107,37 @@ pub fn apply(p: &mut Plane, cols: usize, v: &[Vector], cnt: &[Counts], q: usize,
                 if edge == 0 && !outer {
                     continue;
                 }
-                if edge > 0 && !intra && !residual {
+                if edge > 0 && !intra && !residual && v[i][0] == v[i][3] {
                     break;
                 }
                 let j = if edge == 0 { i - block } else { i };
-                let base = if intra || v[j] == INTRA {
+                let base = if intra || v[j][0] == INTRA {
                     if edge == 0 {
                         4
                     } else {
                         3
                     }
-                } else if v[i][0].abs_diff(v[j][0]) >= 4 || v[i][1].abs_diff(v[j][1]) >= 4 {
-                    1
                 } else {
                     0
                 };
-                if base == 0 && !residual && cnt[j][..16].iter().all(|&z| z == 0) {
+                if base == 0
+                    && !residual
+                    && v[i] == v[j]
+                    && v[i][0] == v[i][3]
+                    && cnt[j][..16].iter().all(|&z| z == 0)
+                {
                     continue;
                 }
                 for part in 0..4 {
                     let r = edge * inc + part * (if vertical { 4 } else { 1 });
                     let l = if edge == 0 { r + 3 * inc } else { r - inc };
+                    let quadrant = |z: usize| z / 8 * 2 + (z % 4) / 2;
+                    let a = v[i][quadrant(r)];
+                    let b = v[j][quadrant(l)];
                     let bs = if base < 2 && (cnt[i][r] != 0 || cnt[j][l] != 0) {
                         2
+                    } else if base == 0 && (a[0].abs_diff(b[0]) >= 4 || a[1].abs_diff(b[1]) >= 4) {
+                        1
                     } else {
                         base
                     };
