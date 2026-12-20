@@ -19,7 +19,7 @@ use tokio::{
 const ORIGIN: &str = "https://mortar.brick-brick.org";
 #[cfg(any(test, debug_assertions, feature = "qa-cloud"))]
 fn qa_origin(raw: &str) -> R<String> {
-    if raw == ORIGIN || raw == REVIEW_HOST {
+    if raw == ORIGIN || raw == FIREBASE_QA {
         return Ok(raw.into());
     }
     if let Some(port) = raw
@@ -43,7 +43,7 @@ fn session_file(root: &Path) -> R<std::path::PathBuf> {
     let host = origin()?;
     Ok(root.join(if host == ORIGIN {
         "cloud-session.bin".to_string()
-    } else if host == REVIEW_HOST {
+    } else if host == FIREBASE_QA {
         "cloud-session-firebase-qa.bin".to_string()
     } else {
         format!("cloud-session-qa-{}.bin", host.rsplit(':').next().unwrap())
@@ -226,7 +226,7 @@ mod origin_tests {
     use super::*;
     #[test]
     fn qa_is_restricted_to_exact_origins() {
-        for valid in [ORIGIN, REVIEW_HOST, "http://127.0.0.1:8020"] {
+        for valid in [ORIGIN, FIREBASE_QA, "http://127.0.0.1:8020"] {
             assert_eq!(qa_origin(valid).unwrap(), valid);
         }
         for invalid in [
@@ -244,9 +244,8 @@ mod origin_tests {
     }
 }
 
-// During migration, share only through the isolated Hosting target. The same
-// desktop access tokens are verified there. Review capabilities never enter projects.
-const REVIEW_HOST: &str = "https://brickbrick-mortar.web.app";
+// Isolate pilot credentials from production and keep review capabilities out of projects.
+const FIREBASE_QA: &str = "https://brickbrick-mortar.web.app";
 fn review_path(root: &Path, id: &str) -> R<std::path::PathBuf> {
     if !mortar_engine::model::valid_id(id) {
         return Err("Save a project before sharing".into());
@@ -289,6 +288,7 @@ pub async fn review_cut(
         .build()
         .map_err(msg)?;
     let _ = access(&st.root).await?;
+    let host = origin()?;
     let token = if action == "share" {
         let _lock = st
             .render
@@ -325,7 +325,7 @@ pub async fn review_cut(
         }
         let result = review_response(
             client
-                .post(format!("{REVIEW_HOST}/api/v1/reviews"))
+                .post(format!("{host}/api/v1/reviews"))
                 .bearer_auth(access(&st.root).await?)
                 .header("x-fps", fps.to_string())
                 .header("x-frames", frames.to_string())
@@ -343,7 +343,7 @@ pub async fn review_cut(
         let data = std::fs::read(file).map_err(|_| "Share a review first")?;
         String::from_utf8(protect(&data, false)?).map_err(msg)?
     };
-    let url = format!("{REVIEW_HOST}/api/v1/review");
+    let url = format!("{host}/api/v1/review");
     let request = if action == "resolve" {
         client
             .post(format!("{url}/resolve"))
@@ -357,22 +357,6 @@ pub async fn review_cut(
             .header("X-Mortar-Review", &token),
     )
     .await?;
-    // Prefer branded links once the review player is actually deployed there.
-    // The readiness probe never carries a session or review capability.
-    let branded = client
-        .head(format!("{ORIGIN}/review.js"))
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await
-        .is_ok_and(|res| {
-            res.status().is_success()
-                && res
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v.contains("javascript"))
-        });
-    let host = if branded { ORIGIN } else { REVIEW_HOST };
     data["url"] = json!(format!("{host}/review/{token}"));
     Ok(data)
 }

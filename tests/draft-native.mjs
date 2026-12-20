@@ -258,13 +258,55 @@ export async function check({ invoke, root, page, live = false }) {
       });
     } else {
       if (
-        process.env.MORTAR_CLOUD_ORIGIN !== "https://brickbrick-mortar.web.app"
+        ![
+          "https://brickbrick-mortar.web.app",
+          "https://mortar.brick-brick.org",
+        ].includes(process.env.MORTAR_CLOUD_ORIGIN)
       )
-        throw Error("Choose the Firebase pilot");
+        throw Error("Explicitly select a Mortar deployment");
       console.log("Awaiting desktop sign-in");
       const balance = await invoke("cloud_login");
       assert.equal(balance.tier, "unlimited");
+      assert.equal((await invoke("cloud_balance")).tier, "unlimited");
       console.log("Unlimited balance verified");
+      if (
+        process.env.MORTAR_CLOUD_ORIGIN === "https://mortar.brick-brick.org"
+      ) {
+        const review = (action, extra = {}) =>
+          invoke("review_cut", {
+            project: p,
+            action,
+            comment: null,
+            resolved: null,
+            ...extra,
+          });
+        const link = await review("share");
+        const url = new URL(link.url);
+        assert.equal(url.origin, process.env.MORTAR_CLOUD_ORIGIN);
+        const token = url.pathname.split("/").pop();
+        const post = await fetch(url.origin + "/api/v1/review/comment", {
+          method: "POST",
+          headers: {
+            "X-Mortar-Review": token,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            name: "Editor",
+            frame: 12,
+            text: "Check the cut.",
+          }),
+        });
+        assert.equal(post.status, 200);
+        const reply = await review("sync");
+        const target = reply.comments.find((c) => c.frame === 12);
+        assert.ok(target);
+        const updated = await review("resolve", {
+          comment: target.id,
+          resolved: true,
+        });
+        assert(updated.comments.some((c) => c.id === target.id && c.resolved));
+        console.log("PASS production desktop share, comment, sync and resolve");
+      }
       Object.assign(settings, {
         managed: true,
         provider: "deepseek",
