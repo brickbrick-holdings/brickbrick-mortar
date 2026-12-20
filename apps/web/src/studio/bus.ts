@@ -77,7 +77,13 @@ function channel(ctx: AudioContext, destination: AudioNode) {
   let rack: AudioWorkletNode | undefined;
   const apply = (s = flat, frame = 0) => {
     const params = rackParams(s, frame);
-    if (module) {
+    // A flat strip is exactly unity in the Rust kernel. Keep it on the
+    // direct path until a control or automation needs DSP. Once connected,
+    // keep the same rack alive across edits to preserve delay and EQ state.
+    if (
+      module &&
+      (rack || s.curves?.gain?.length || params.slice(0, 9).some(Boolean))
+    ) {
       const k = params.join(":");
       if (k === key) return;
       if (!rack) {

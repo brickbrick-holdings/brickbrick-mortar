@@ -165,6 +165,13 @@ export function presenter(
     notify();
     arm();
   }
+  // Zoom and pan compete for the GPU even if the playhead never moves.
+  // Reset the idle deadline on every wheel tick, including inertial scroll.
+  function navigate(event: WheelEvent) {
+    if (event.target instanceof Element && event.target.closest(".nle-scroll"))
+      arm();
+  }
+  window.addEventListener("wheel", navigate, { capture: true, passive: true });
   window.addEventListener("mortar-cache-size", resizeCache);
   const unsubscribe = useUI.subscribe((n, b) => {
     if (n.playing !== b.playing) {
@@ -214,6 +221,7 @@ export function presenter(
       alive = false;
       cancel();
       void off.then((stop) => stop());
+      window.removeEventListener("wheel", navigate, true);
       window.removeEventListener("mortar-cache-size", resizeCache);
       if (coverage?.project === current) coverage = undefined;
       unsubscribe();

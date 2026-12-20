@@ -731,7 +731,9 @@ export function Timeline() {
       node.dispatchEvent(new Event("zoomend"));
     };
     const cursor = node.querySelector<HTMLElement>(".playhead3");
+    const ruler = node.querySelector<HTMLElement>(".ticks");
     function unscale() {
+      ruler?.style.removeProperty("transform");
       for (const tile of tiles) tile.style.removeProperty("transform");
       finishGesture();
       cursor?.style.removeProperty("--gesture-scale");
@@ -804,6 +806,7 @@ export function Timeline() {
         if (
           (target * width) / exact < offset - 190 ||
           ((target + view) * width) / exact > offset + view + 315 ||
+          target + view > width * spans + gutter ||
           exact > width * 1.4 ||
           exact < width * 0.7
         ) {
@@ -824,16 +827,15 @@ export function Timeline() {
             timer: window.setTimeout(settle, 240),
           };
           const scale = exact / width;
+          // Ruler and media share one scale. Hold the rows at their committed
+          // width so each tick skips laying out every track and sticky header.
+          if (ruler) ruler.style.transform = `scaleX(${scale})`;
           // Transform only the bounded raster. The lane stays in layout so
           // hit-testing and drops continue to use timeline coordinates.
-          const transform =
-            "translateX(" +
-            (scale - 1) * tileLeft +
-            "px) scaleX(" +
-            scale +
-            ")";
+          const transform = `translate3d(${(scale - 1) * tileLeft}px,0,0) scaleX(${scale})`;
           for (const tile of tiles) tile.style.transform = transform;
-          node.setAttribute("data-zooming", "");
+          if (!node.hasAttribute("data-zooming"))
+            node.setAttribute("data-zooming", "");
           cursor?.style.setProperty("--gesture-scale", String(scale));
           node.style.width = exact + gutter + "px";
           el.scrollLeft = target;
@@ -2095,13 +2097,7 @@ export function Timeline() {
           className="nle-content"
           style={{ width: width + gutter }}
         >
-          <div
-            className="nle-strip"
-            style={{
-              width:
-                "calc(" + 100 * spans + "% - " + gutter * (spans - 1) + "px)",
-            }}
-          >
+          <div className="nle-strip" style={{ width: width * spans + gutter }}>
             <div className="nle-rows">
               <div className="nle-row ruler3">
                 <div className="track-head">

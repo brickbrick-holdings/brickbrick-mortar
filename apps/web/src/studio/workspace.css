@@ -474,6 +474,9 @@
   left: 152px;
   pointer-events: none;
 }
+.nle-content .ticks {
+  will-change: transform;
+}
 .nle-content :is(.ticks, .nle-lane) {
   transform-origin: 0 0;
   contain: layout style;
@@ -483,7 +486,7 @@
 .track-window {
   position: absolute;
   inset-block: 0;
-  contain: layout style paint;
+  contain: strict;
   transform-origin: 0 0;
   will-change: transform;
   pointer-events: none;
@@ -498,13 +501,14 @@
   border-radius: 0;
 }
 
+/* The tile owns the compositing layer. A second changing surface per
+   canvas forces an extra raster pass while scaling every visible lane. */
 .track-window .lane-paint {
   position: absolute;
   left: 0;
   top: 4px;
   pointer-events: none;
   transform-origin: 0 0;
-  will-change: transform;
   z-index: -1;
 }
 

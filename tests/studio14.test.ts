@@ -15,6 +15,27 @@ import {
   draftClips,
 } from "../apps/web/src/studio/editor14";
 import { graphic, shapes, titles } from "../apps/web/src/studio/graphics";
+import { flat, rackParams } from "../apps/web/src/studio/bus";
+
+test("Only a neutral strip can take the direct audio path", () => {
+  const active = (s: Parameters<typeof rackParams>[0]) =>
+    rackParams(s, 0).slice(0, 9).some(Boolean);
+  assert.equal(active(flat), false);
+  for (const control of [
+    { db: -3 },
+    { pan: 0.2 },
+    { mute: true },
+    { eq: true },
+    { compressor: true },
+    { dynamics: true },
+    { limiter: true },
+    { room: 0.2 },
+    { delay: 0.4 },
+    { curves: { gain: [{ frame: 0, value: -8, mode: "linear" }] } },
+  ])
+    assert.ok(active({ ...flat, ...control }));
+});
+
 test("Ten editable titles and six vector primitives", () => {
   for (const vector of [false, true]) {
     const p = blank();
