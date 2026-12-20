@@ -1,7 +1,7 @@
+import { qaRoot, disposeRoot } from "../tests/qa-root.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import {
-  mkdtemp,
   writeFile,
   mkdir,
   link,
@@ -13,11 +13,11 @@ import { existsSync } from "node:fs";
 import { resolve, join } from "node:path";
 import net from "node:net";
 import http from "node:http";
-import { tmpdir } from "node:os";
+
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 import pkg from "../package.json" with { type: "json" };
-const root = await mkdtemp(join(tmpdir(), "mortar-qa-"));
+const root = await qaRoot("mortar-qa-");
 const exe = resolve(
   process.env.MORTAR_QA_EXE ||
     "release/v" + pkg.version + "/Mortar-" + pkg.version + "-windows-x64.exe",
@@ -113,7 +113,11 @@ try {
   });
   await page.locator(".bar3").waitFor({ timeout: 600000 });
   console.log("Ready (ms)", Date.now() - start);
-  if (native && process.argv.includes("--waveform")) {
+  if (native && process.argv.includes("--stack")) {
+    await import("../tests/studio13-native.mjs").then((m) =>
+      m.check({ root, invoke, page }),
+    );
+  } else if (native && process.argv.includes("--waveform")) {
     await import("../tests/waveform-native.mjs").then((m) =>
       m.check({ root, invoke, page }),
     );
@@ -479,5 +483,6 @@ try {
   } finally {
     await browser?.close().catch(() => {});
     if (child.exitCode === null) child.kill();
+    await disposeRoot(root);
   }
 }

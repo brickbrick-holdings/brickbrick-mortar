@@ -2,6 +2,80 @@
 //! [left peak, right peak, left RMS, right RMS] u16 bins.
 use crate::media::{atomic, msg, Studio, R};
 use std::{
+    collections::VecDeque,
+    fs::File,
+    io::BufReader,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
+};
+
+struct Index {
+    frames: u64,
+    input: IndexData,
+}
+enum IndexData {
+    Memory(Arc<[u8]>),
+    Stream(Mutex<BufReader<File>>),
+}
+type Cached = (PathBuf, SystemTime, u64, Arc<Index>);
+fn open(path: &Path) -> R<Arc<Index>> {
+    static FILES: OnceLock<Mutex<VecDeque<Cached>>> = OnceLock::new();
+    let files = FILES.get_or_init(Default::default);
+    let info = path.metadata().map_err(msg)?;
+    let changed = info.modified().map_err(msg)?;
+    let len = info.len();
+    {
+        let mut bank = files.lock().map_err(msg)?;
+        if let Some(i) = bank
+            .iter()
+            .position(|e| e.0 == path && e.1 == changed && e.2 == len)
+        {
+            let item = bank.remove(i).unwrap();
+            let result = item.3.clone();
+            bank.push_back(item);
+            return Ok(result);
+        }
+    }
+    let mut file = File::open(path).map_err(msg)?;
+    let mut header = [0u8; 16];
+    let input = if len <= 8 << 20 {
+        let mut data = vec![0u8; len as usize];
+        file.read_exact(&mut data).map_err(msg)?;
+        header.copy_from_slice(data.get(..16).ok_or("Incomplete waveform index")?);
+        IndexData::Memory(data.into())
+    } else {
+        let mut file = BufReader::with_capacity(65536, file);
+        file.read_exact(&mut header).map_err(msg)?;
+        IndexData::Stream(Mutex::new(file))
+    };
+    let frames = u64::from_le_bytes(header[8..].try_into().unwrap());
+    if &header[..8] != MAGIC
+        || frames > 48000 * 86400
+        || len != 16 + STRIDES.iter().map(|s| frames.div_ceil(*s) * 8).sum::<u64>()
+    {
+        return Err("Invalid waveform index".into());
+    }
+    let v = Arc::new(Index { frames, input });
+    let mut bank = files.lock().map_err(msg)?;
+    bank.retain(|e| e.0 != path);
+    bank.push_back((path.to_owned(), changed, len, v.clone()));
+    while bank.len() > 32
+        || bank
+            .iter()
+            .map(|e| match &e.3.input {
+                IndexData::Memory(m) => m.len(),
+                _ => 65536,
+            })
+            .sum::<usize>()
+            > 32 << 20
+    {
+        bank.pop_front();
+    }
+    Ok(v)
+}
+
+use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
@@ -84,17 +158,8 @@ fn slice(path: &Path, start: f64, end: f64, columns: usize, stereo: bool) -> R<V
     {
         return Err("Invalid waveform range".into());
     }
-    let mut file = std::fs::File::open(path).map_err(msg)?;
-    let mut header = [0u8; 16];
-    file.read_exact(&mut header).map_err(msg)?;
-    let frames = u64::from_le_bytes(header[8..].try_into().unwrap());
-    if &header[..8] != MAGIC
-        || frames > 48000 * 86400
-        || file.metadata().map_err(msg)?.len()
-            != 16 + STRIDES.iter().map(|s| frames.div_ceil(*s) * 8).sum::<u64>()
-    {
-        return Err("Invalid waveform index".into());
-    }
+    let index = open(path)?;
+    let frames = index.frames;
     let from = start * 48000.;
     let scale = (end - start) * 48000. / columns as f64;
     let mut offset = 16;
@@ -109,9 +174,19 @@ fn slice(path: &Path, start: f64, end: f64, columns: usize, stereo: bool) -> R<V
     let count = frames.div_ceil(step);
     let a = ((from as u64) / step).min(count);
     let b = ((end * 48000.).ceil() as u64).div_ceil(step).min(count);
-    let mut input = vec![0u8; (b - a) as usize * 8];
-    file.seek(SeekFrom::Start(offset + a * 8)).map_err(msg)?;
-    file.read_exact(&mut input).map_err(msg)?;
+    let at = offset + a * 8;
+    let size = ((b - a) * 8) as usize;
+    let mut buffer;
+    let input = match &index.input {
+        IndexData::Memory(data) => &data[at as usize..at as usize + size],
+        IndexData::Stream(lock) => {
+            let mut file = lock.lock().map_err(msg)?;
+            file.seek(SeekFrom::Start(at)).map_err(msg)?;
+            buffer = vec![0u8; size];
+            file.read_exact(&mut buffer).map_err(msg)?;
+            &buffer[..]
+        }
+    };
     let mut out = Vec::with_capacity(columns * if stereo { 8 } else { 4 });
     // Assign each bin to the physical column containing its leading sample.
     // At sub-bin zoom a column reads the bin under its center instead.
@@ -178,10 +253,10 @@ pub async fn waveform_detail(
         // The viewport can map a short asset once, then answer zoom requests
         // from its packed bins without a browser network round trip per clip.
         // Long recordings always use bounded range reads.
-        if map_index == Some(true)
-            && std::fs::metadata(&path).map_err(msg)?.len() <= 8 * 1024 * 1024
-        {
-            return std::fs::read(&path).map_err(msg);
+        if map_index == Some(true) {
+            if let IndexData::Memory(data) = &open(&path)?.input {
+                return Ok(data.to_vec());
+            }
         }
         slice(&path, start_sec, end_sec, columns, stereo)
     })
@@ -189,9 +264,67 @@ pub async fn waveform_detail(
     .map_err(msg)??;
     Ok(tauri::ipc::Response::new(data))
 }
+// Deliver short, newly indexed audio with the import result. The WebView
+// can answer its first viewport read without a second network-style fetch.
+// Long assets and missing legacy indexes use the bounded lazy reader.
+#[cfg(windows)]
+pub async fn offer(window: &tauri::WebviewWindow, st: &Studio, id: &str) -> R<()> {
+    if window.label() != "main" {
+        return Ok(());
+    }
+    let path = st.dir(id)?.join("wave.bin");
+    let packed = tokio::task::spawn_blocking(move || -> R<Option<Arc<[u8]>>> {
+        if path.metadata().map_err(msg)?.len() > 2 << 20 {
+            return Ok(None);
+        }
+        Ok(match &open(&path)?.input {
+            IndexData::Memory(bytes) => Some(bytes.clone()),
+            _ => None,
+        })
+    })
+    .await
+    .map_err(msg)??;
+    if let Some(bytes) = packed {
+        crate::native::preview::shared::send_binary(
+            window,
+            serde_json::json!({"mortarWave":id}),
+            vec![bytes],
+        )
+        .await?;
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cold_pack_and_ranges() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wave.bin");
+        let mut bank = Pyramid::default();
+        bank.push(&vec![0.25; 3 * 48000 * 2]);
+        bank.save(&path).unwrap();
+        let start = std::time::Instant::now();
+        let index = open(&path).unwrap();
+        let IndexData::Memory(bytes) = &index.input else {
+            panic!("expected packed data")
+        };
+        let data = bytes.to_vec();
+        let cold = start.elapsed();
+        assert_eq!(&data[..8], MAGIC);
+        let mut worst = std::time::Duration::ZERO;
+        for cols in [17, 120, 1440].into_iter().cycle().take(31) {
+            let start = std::time::Instant::now();
+            let data = slice(&path, 0., 3., cols, true).unwrap();
+            worst = worst.max(start.elapsed());
+            assert_eq!(data.len(), cols * 8)
+        }
+        println!("Cold index read + pack {cold:?}, worst cached range {worst:?}");
+        if !cfg!(debug_assertions) && std::env::var_os("MORTAR_TIMING_GATES").is_some() {
+            assert!(cold <= std::time::Duration::from_millis(2));
+            assert!(worst < std::time::Duration::from_micros(800));
+        }
+    }
     #[test]
     fn stereo_levels_and_partial_tail() {
         let dir = tempfile::tempdir().unwrap();

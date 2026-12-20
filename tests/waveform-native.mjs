@@ -34,7 +34,7 @@ export async function check({ page, invoke, root }) {
   assert(a.hasAudio && a.peaks.length && a.rms.length);
   const sidecar = join(root, "assets", a.id, "wave.bin");
   const bytes = await readFile(sidecar);
-  await rename(sidecar, sidecar + ".test");
+
   const params = {
     id: a.id,
     startSec: 0,
@@ -42,15 +42,14 @@ export async function check({ page, invoke, root }) {
     columns: 1440,
     stereo: true,
   };
-  await invoke("waveform_detail", params);
-  assert.deepEqual(await readFile(sidecar), bytes);
+
   const { waveReader } = await tsImport(
     "../apps/web/src/studio/WaveIndex.ts",
     import.meta.url,
   );
   const mapped = await page.evaluate(async (args) => {
     const t = performance.now();
-    const data = await window.__TAURI__.core.invoke("waveform_detail", {
+    const data = await window.mortarWaveformDetail({
       ...args,
       mapIndex: true,
     });
@@ -59,7 +58,13 @@ export async function check({ page, invoke, root }) {
       bytes: Array.from(new Uint8Array(data)),
     };
   }, params);
+  console.log("First viewport waveform_detail after import (ms)", mapped.ms);
+  if (process.platform === "win32")
+    assert(mapped.ms <= 2, "First imported viewport exceeded 2 ms");
   assert.deepEqual(Buffer.from(mapped.bytes), bytes);
+  await rename(sidecar, sidecar + ".test");
+  await invoke("waveform_detail", params);
+  assert.deepEqual(await readFile(sidecar), bytes);
   const index = Uint8Array.from(mapped.bytes).buffer;
   const detail = waveReader(async () => index);
   const ms = [];

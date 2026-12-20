@@ -1,10 +1,11 @@
+import { qaRoot, disposeRoot } from "../tests/qa-root.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdtemp, readdir } from "node:fs/promises";
+import { copyFile, readdir } from "node:fs/promises";
 import { spawn, execFileSync } from "node:child_process";
 import { resolve, join } from "node:path";
-import { tmpdir } from "node:os";
+
 import net from "node:net";
 import { chromium, expect } from "@playwright/test";
 
@@ -13,7 +14,7 @@ if (!previous || !expected)
   throw Error(
     "Supply an older updater-enabled EXE and the expected stable release EXE",
   );
-const root = await mkdtemp(join(tmpdir(), "mortar-update-")),
+const root = await qaRoot("mortar-update-"),
   exe = join(root, "Mortar.exe");
 await copyFile(resolve(previous), exe);
 // Since 0.8, a fresh native profile starts with an empty sequence.
@@ -115,4 +116,5 @@ try {
     env: { ...process.env, MORTAR_QA_UPDATE_EXE: exe },
     windowsHide: true,
   });
+  await disposeRoot(root);
 }

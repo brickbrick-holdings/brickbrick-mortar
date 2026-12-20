@@ -1,10 +1,8 @@
 import type { Asset, Clip } from "./model";
-import { ipc } from "./session";
 
 import { waveReader } from "./WaveIndex";
-const waveformDetail = waveReader((args) =>
-  ipc<ArrayBuffer>("waveform_detail", args),
-);
+import { fetchWave } from "./WaveBridge";
+const waveformDetail = waveReader(fetchWave);
 // Cache source ranges rather than stretched pictures. Identical cuts share one read.
 const ranges = new Map<string, Promise<Uint16Array>>();
 export function range(

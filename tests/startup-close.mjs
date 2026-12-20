@@ -1,13 +1,7 @@
+import { qaRoot, disposeRoot } from "../tests/qa-root.mjs";
 import assert from "node:assert/strict";
-import {
-  mkdtemp,
-  mkdir,
-  writeFile,
-  readFile,
-  link,
-  access,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile, readFile, link, access } from "node:fs/promises";
+
 import { join, resolve } from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import net from "node:net";
@@ -38,7 +32,7 @@ for (const mode of manual
       "export-quit",
     ]) {
   if (process.argv.includes("--guarded") && !mode.endsWith("-quit")) continue;
-  const root = await mkdtemp(join(tmpdir(), "mortar-close-"));
+  const root = await qaRoot("mortar-close-");
   await writeFile(join(root, "legacy.enabled"), "1");
   const pidFile = join(root, "probe.pid");
   let proxy;
@@ -264,5 +258,6 @@ for (const mode of manual
     if (child.exitCode === null) child.kill();
     for (const s of sockets) s.destroy();
     proxy?.close();
+    await disposeRoot(root);
   }
 }

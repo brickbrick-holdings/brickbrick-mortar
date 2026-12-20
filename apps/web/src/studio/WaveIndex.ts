@@ -74,27 +74,28 @@ export function waveReader(fetch: Fetch) {
     const input = new Uint16Array(data, offset, 4 * count);
     const out = new Uint16Array(columns * (stereo ? 4 : 2));
     let j = 0;
+    const first = startSec * 48000;
+    const narrow = scale < step;
     for (let x = 0; x < columns; x++) {
-      const lo = startSec * 48000 + x * scale;
-      let l = 0,
-        r = 0,
-        a = 0,
-        b = 0;
-      if (lo < frames) {
-        const start =
-          scale < step
-            ? Math.floor((lo + scale * 0.5) / step)
-            : Math.ceil(lo / step);
-        const stop = Math.min(
-          count,
-          scale < step ? start + 1 : Math.ceil((lo + scale) / step),
-        );
-        for (let i = start * 4; i < stop * 4; i += 4) {
-          l = Math.max(l, input[i]);
-          r = Math.max(r, input[i + 1]);
-          a = Math.max(a, input[i + 2]);
-          b = Math.max(b, input[i + 3]);
-        }
+      const lo = first + x * scale;
+      if (lo >= frames) break;
+      const start = narrow
+        ? Math.floor((lo + scale / 2) / step)
+        : Math.ceil(lo / step);
+      if (start >= count) break;
+      const stop = narrow
+        ? start + 1
+        : Math.min(count, Math.ceil((lo + scale) / step));
+      const pos = start * 4;
+      let l = input[pos],
+        r = input[pos + 1],
+        a = input[pos + 2],
+        b = input[pos + 3];
+      for (let i = pos + 4; i < stop * 4; i += 4) {
+        if (input[i] > l) l = input[i];
+        if (input[i + 1] > r) r = input[i + 1];
+        if (input[i + 2] > a) a = input[i + 2];
+        if (input[i + 3] > b) b = input[i + 3];
       }
       if (stereo) {
         out[j++] = l;
@@ -102,8 +103,8 @@ export function waveReader(fetch: Fetch) {
         out[j++] = a;
         out[j++] = b;
       } else {
-        out[j++] = Math.max(l, r);
-        out[j++] = Math.max(a, b);
+        out[j++] = l > r ? l : r;
+        out[j++] = a > b ? a : b;
       }
     }
     return out.buffer;

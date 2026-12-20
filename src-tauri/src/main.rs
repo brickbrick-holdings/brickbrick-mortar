@@ -280,8 +280,19 @@ async fn choose_media() -> R<Vec<PathBuf>> {
         .collect())
 }
 #[tauri::command]
-async fn import_media(st: State<'_, Studio>, path: PathBuf) -> R<Asset> {
-    media::ingest(&st, &path).await
+async fn import_media(
+    st: State<'_, Studio>,
+    path: PathBuf,
+    window: tauri::WebviewWindow,
+) -> R<Asset> {
+    let asset = media::ingest(&st, &path).await?;
+    #[cfg(windows)]
+    if asset.has_audio {
+        let _ = waves::offer(&window, &st, &asset.id).await;
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    Ok(asset)
 }
 #[tauri::command]
 async fn media_paths(st: State<'_, Studio>, app: AppHandle, id: String) -> R<Value> {
@@ -1060,6 +1071,7 @@ fn main() {
             native::preview::preview_frame,
             native::preview::preview_frame_nv12,
             native::preview::sync_preview_project,
+            native::preview::preview_metrics,
             native::graphics_driver,
             native::index_shots,
             template_video,

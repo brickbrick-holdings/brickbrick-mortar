@@ -246,13 +246,17 @@ enum Output {
     Nv12,
     P010(u8),
 }
+mod stack;
 #[derive(Default)]
 struct Scene {
     preview: bool,
     resident: HashMap<String, (String, SurfaceHandle, usize)>,
     cpu_only: bool,
     bus: Bus,
-    readers: HashMap<String, mortar_codecs::Reader>,
+    readers: stack::Bank,
+    metrics: stack::Metrics,
+    opaque: HashMap<String, bool>,
+    paths: HashMap<String, PathBuf>,
     titles: HashMap<String, RgbaImage>,
     grades: HashMap<String, Vec<f32>>,
 }
@@ -324,8 +328,9 @@ impl Scene {
         {
             self.resident.clear()
         }
-        if self.readers.len() > 12 {
-            self.readers.clear()
+        if self.paths.len() > 128 {
+            self.paths.clear();
+            self.opaque.clear();
         }
         if self.titles.len() > 6 {
             self.titles.clear()
@@ -333,252 +338,211 @@ impl Scene {
         if self.grades.len() > 128 {
             self.grades.clear()
         }
-        for track in p.tracks.iter().filter(|v| v.kind == "visual" && !v.muted) {
-            let mut active: Vec<_> = track
-                .clips
-                .iter()
-                .filter_map(|c| timing(p, c, frame as f64).map(|t| (c, t)))
-                .collect();
-            active.sort_by_key(|(c, _)| c.start);
-            for (c, t) in active {
-                if c.caption && !captions {
-                    continue;
-                }
-                let at = self.bus.source(c, t.frame, p.fps);
-                let surface;
-                let interpolated;
+        let (active, skip) = stack::visible(st, p, frame, w, h, captions, &mut self.opaque);
+        if self.preview {
+            if self.metrics.size != [w, h] {
+                self.metrics = stack::Metrics {
+                    size: [w, h],
+                    ..Default::default()
+                };
+            }
+            self.metrics.culled += skip as u64;
+        }
+        let mut plans = self.plan(st, p, &active, w, h)?;
+        for (c, t) in active {
+            let at = plans
+                .get(&c.id)
+                .map(|x| x.at)
+                .unwrap_or_else(|| self.bus.source(c, t.frame, p.fps));
+            let surface;
+            let interpolated;
+            let parallel;
+            let mut identity = String::new();
+            let img = if let Some(id) = &c.asset_id {
+                let r = plans.get_mut(&c.id).ok_or("Missing layer plan")?;
+                parallel = r.receive()?;
                 #[cfg(windows)]
-                let quick;
-
-                let mut identity = String::new();
-                let img = if let Some(id) = &c.asset_id {
-                    let proxy = if self.preview {
-                        match p.proxy_mode.as_deref() {
-                            Some(mode @ ("half" | "quarter")) => {
-                                Some(st.dir(id)?.join(format!("scrub-v2-{mode}-{}.mp4", p.fps)))
-                                    .filter(|v| v.is_file())
-                            }
-                            _ => None,
-                        }
+                let quick_frame = r.quick.as_ref().map(|q| q.surface());
+                #[cfg(not(windows))]
+                let quick_frame: Option<FrameSurface<'_>> = None;
+                if r.interpolate {
+                    let reader = self.readers.local(&r.key, &r.path, true)?;
+                    let cadence = reader.frame_period().unwrap_or(1. / p.fps);
+                    let base = (at / cadence + 1e-7).floor() * cadence;
+                    let phase = ((at - base) / cadence).clamp(0., 1.) as f32;
+                    let end = p.assets.iter().find(|a| a.id == *id).unwrap().duration_sec;
+                    let a = reader.at(base)?.clone();
+                    let (sw, sh) = a.dimensions();
+                    let flow = c.interpolation.as_deref() == Some("flow");
+                    interpolated = if phase < 0.0001 || base + cadence >= end - 0.0001 {
+                        a
                     } else {
-                        None
-                    };
-                    #[cfg(windows)]
-                    let quick_frame = if self.preview
-                        && proxy.is_none()
-                        && w.max(h) <= 960
-                        && c.scale <= 1.
-                        && c.curves.get("scale").is_none_or(Vec::is_empty)
-                        && c.motion.is_empty()
-                    {
-                        quick = scrub::read(id, at, w, h);
-                        quick.as_ref().map(|sample| sample.surface())
-                    } else {
-                        None
-                    };
-                    #[cfg(not(windows))]
-                    let quick_frame: Option<FrameSurface<'_>> = None;
-                    if matches!(c.interpolation.as_deref(), Some("blend" | "flow"))
-                        && (c.speed < 1. || c.curves.contains_key("speed"))
-                        && p.assets.iter().any(|a| a.id == *id && a.kind == "video")
-                    {
-                        let key = format!("interpolate:{id}");
-                        if !self.readers.contains_key(&key) {
-                            self.readers
-                                .insert(key.clone(), mortar_codecs::Reader::open(&st.source(id)?)?);
-                        }
-                        let reader = self.readers.get_mut(&key).unwrap();
-                        let cadence = reader.frame_period().unwrap_or(1. / p.fps);
-                        let base = (at / cadence + 1e-7).floor() * cadence;
-                        let phase = ((at - base) / cadence).clamp(0., 1.) as f32;
-                        let end = p.assets.iter().find(|a| a.id == *id).unwrap().duration_sec;
-                        let a = reader.at(base)?.clone();
-                        let (sw, sh) = a.dimensions();
-                        let flow = c.interpolation.as_deref() == Some("flow");
-                        interpolated = if phase < 0.0001 || base + cadence >= end - 0.0001 {
-                            a
-                        } else {
-                            let b = reader.at(base + cadence)?;
-                            let pixels = match device {
-                                Some(g) => g.interpolate(&a, b, sw, sh, phase, flow)?,
-                                None => {
-                                    mortar_render::flow::interpolate(&a, b, sw, sh, phase, flow)?
-                                }
-                            };
-                            RgbaImage::from_raw(sw, sh, pixels).ok_or("Flow output invalid")?
+                        let b = reader.at(base + cadence)?;
+                        let pixels = match device {
+                            Some(g) => g.interpolate(&a, b, sw, sh, phase, flow)?,
+                            None => mortar_render::flow::interpolate(&a, b, sw, sh, phase, flow)?,
                         };
-                        FrameSurface::rgba(&interpolated)
-                    } else if let Some(sample) = quick_frame {
-                        identity = format!("scrub:{id}:{}", at.to_bits());
-                        sample
+                        RgbaImage::from_raw(sw, sh, pixels).ok_or("Flow output invalid")?
+                    };
+                    FrameSurface::rgba(&interpolated)
+                } else if let Some(sample) = quick_frame {
+                    identity = format!("scrub:{id}:{}", at.to_bits());
+                    sample
+                } else {
+                    let still = p.assets.iter().any(|a| a.id == *id && a.kind == "image");
+                    identity = format!("asset:{}:{}", r.key, if still { 0 } else { at.to_bits() });
+                    if let Some(pic) = &parallel {
+                        pic.surface()
                     } else {
-                        let key = if let Some(path) = &proxy {
-                            format!("{id}:{}", path.display())
-                        } else {
-                            id.clone()
-                        };
-                        if !self.readers.contains_key(&key) {
-                            let path = if let Some(path) = proxy {
-                                path
-                            } else {
-                                st.source(id)?
-                            };
-                            self.readers
-                                .insert(key.clone(), mortar_codecs::Reader::surface(&path)?);
-                        }
-                        let reader = self.readers.get_mut(&key).unwrap();
-
-                        let still = p.assets.iter().any(|a| a.id == *id && a.kind == "image");
-                        identity = format!("asset:{key}:{}", if still { 0 } else { at.to_bits() });
-                        reader.frame_surface(at)?
+                        self.readers
+                            .local(&r.key, &r.path, false)?
+                            .frame_surface(at)?
                     }
-                } else if let Some(slot) = &c.placeholder {
-                    let key = format!("slot:{w}:{h}:{}:{}", slot.index, slot.label);
-                    if !self.titles.contains_key(&key) {
-                        let mut slate = RgbaImage::from_pixel(w, h, image::Rgba([25, 26, 28, 255]));
-                        let glyph = fonts::glyphs(
+                }
+            } else if let Some(slot) = &c.placeholder {
+                let key = format!("slot:{w}:{h}:{}:{}", slot.index, slot.label);
+                if !self.titles.contains_key(&key) {
+                    let mut slate = RgbaImage::from_pixel(w, h, image::Rgba([25, 26, 28, 255]));
+                    let glyph = fonts::glyphs(
+                        &st.root,
+                        "",
+                        &format!("#{}  /  {}", slot.index, slot.label),
+                        "#eceae6",
+                        h as f32 / 16.,
+                        w,
+                        h,
+                        &c.title_style,
+                    )?;
+                    image::imageops::overlay(
+                        &mut slate,
+                        &glyph,
+                        (w as i64 - glyph.width() as i64) / 2,
+                        (h as i64 - glyph.height() as i64) / 2,
+                    );
+                    self.titles.insert(key.clone(), slate);
+                }
+                identity = key.clone();
+                FrameSurface::rgba(&self.titles[&key])
+            } else if let Some(s) = &c.text {
+                let key = format!(
+                    "{w}:{h}:{}:{}:{}:{:?}:{s}",
+                    c.font_id, c.color, c.font_size, c.title_style
+                );
+                if !self.titles.contains_key(&key) {
+                    self.titles.insert(
+                        key.clone(),
+                        fonts::glyphs(
                             &st.root,
-                            "",
-                            &format!("#{}  /  {}", slot.index, slot.label),
-                            "#eceae6",
-                            h as f32 / 16.,
+                            &c.font_id,
+                            s,
+                            &c.color,
+                            c.font_size as f32 * h as f32 / 1080.,
                             w,
                             h,
                             &c.title_style,
-                        )?;
-                        image::imageops::overlay(
-                            &mut slate,
-                            &glyph,
-                            (w as i64 - glyph.width() as i64) / 2,
-                            (h as i64 - glyph.height() as i64) / 2,
-                        );
-                        self.titles.insert(key.clone(), slate);
-                    }
-                    identity = key.clone();
-                    FrameSurface::rgba(&self.titles[&key])
-                } else if let Some(s) = &c.text {
-                    let key = format!(
-                        "{w}:{h}:{}:{}:{}:{:?}:{s}",
-                        c.font_id, c.color, c.font_size, c.title_style
+                        )?,
                     );
-                    if !self.titles.contains_key(&key) {
-                        self.titles.insert(
-                            key.clone(),
-                            fonts::glyphs(
-                                &st.root,
-                                &c.font_id,
-                                s,
-                                &c.color,
-                                c.font_size as f32 * h as f32 / 1080.,
-                                w,
-                                h,
-                                &c.title_style,
-                            )?,
-                        );
-                    }
-                    identity = format!("text:{key}");
-                    FrameSurface::rgba(&self.titles[&key])
-                } else if let Some(group) = c.compound.as_ref() {
-                    let child = Project {
-                        tracks: group.tracks.clone(),
-                        markers: group.markers.clone(),
-                        transitions: group.transitions.clone(),
-                        ..p.clone()
-                    };
-                    let rgba =
-                        self.image(st, &child, (at * p.fps).round() as i64, w, h, captions)?;
-                    surface =
-                        RgbaImage::from_raw(w, h, rgba).ok_or("Invalid child sequence surface")?;
-                    FrameSurface::rgba(&surface)
-                } else if c.adjustment {
-                    canvas = flatten(canvas, &mut pending)?;
-                    surface = RgbaImage::from_raw(w, h, canvas.clone())
-                        .ok_or("Invalid adjustment dimensions")?;
-                    FrameSurface::rgba(&surface)
-                } else {
-                    continue;
-                };
-                let animated;
-                let c = if [
-                    "contrast",
-                    "exposure",
-                    "saturation",
-                    "temperature",
-                    "intensity",
-                    "liftY",
-                    "gammaY",
-                    "gainY",
-                ]
-                .iter()
-                .any(|k| c.curves.contains_key(*k))
-                {
-                    let mut active = c.clone();
-                    active.exposure = value(c, "exposure", t.frame, c.exposure).clamp(-3., 3.);
-                    active.temperature =
-                        value(c, "temperature", t.frame, c.temperature).clamp(-1., 1.);
-                    active.contrast = value(c, "contrast", t.frame, c.contrast).clamp(0., 3.);
-                    active.saturation = value(c, "saturation", t.frame, c.saturation).clamp(0., 3.);
-                    active.intensity = value(c, "intensity", t.frame, c.intensity).clamp(0., 1.);
-                    for (i, k) in ["liftY", "gammaY", "gainY"].into_iter().enumerate() {
-                        if c.curves.get(k).is_some_and(|v| !v.is_empty()) {
-                            let pt = &mut active.wheels.get_or_insert([[0.; 3]; 3])[i];
-                            pt[2] = value(c, k, t.frame, pt[2] as f64).clamp(-1., 1.) as f32;
-                        }
-                    }
-                    animated = active;
-                    &animated
-                } else {
-                    c
-                };
-                // Only imported cubes use the 3D sampler. Editable adjustments run per pixel.
-                let grade = if !c.look.is_empty() {
-                    let key = format!("{}:{}", c.look, c.intensity);
-                    if !self.grades.contains_key(&key) {
-                        let mut table = c.clone();
-                        table.color_curves = None;
-                        table.wheels = None;
-                        table.exposure = 0.;
-                        table.temperature = 0.;
-                        table.contrast = 1.;
-                        table.saturation = 1.;
-                        self.grades
-                            .insert(key.clone(), looks::grade(&st.root, &table)?);
-                    }
-                    self.grades[&key].as_slice()
-                } else {
-                    &[]
-                };
-                let mut params = params(c, &t, w, h, img.width, img.height, grade);
-                params[14] = img.format;
-                if let Some(g) = device {
-                    let bytes = img.bytes;
-                    let handle = if identity.is_empty() {
-                        g.upload_surface(bytes)?
-                    } else {
-                        if let Some((old, handle, size)) = self.resident.get_mut(&c.id) {
-                            if *old != identity {
-                                g.update_surface(handle, bytes)?;
-                                *old = identity;
-                                *size = bytes.len();
-                            }
-                            handle.clone()
-                        } else {
-                            let handle = g.upload_surface(bytes)?;
-                            self.resident
-                                .insert(c.id.clone(), (identity, handle.clone(), bytes.len()));
-                            handle
-                        }
-                    };
-                    if pending.len() == 8 {
-                        canvas = flatten(canvas, &mut pending)?
-                    }
-                    pending.push((handle, params));
-                } else {
-                    if canvas.is_empty() {
-                        canvas = black()
-                    }
-                    canvas = mortar_render::reference::layer(&canvas, img.bytes, &params)?;
                 }
+                identity = format!("text:{key}");
+                FrameSurface::rgba(&self.titles[&key])
+            } else if let Some(group) = c.compound.as_ref() {
+                let child = Project {
+                    tracks: group.tracks.clone(),
+                    markers: group.markers.clone(),
+                    transitions: group.transitions.clone(),
+                    ..p.clone()
+                };
+                let rgba = self.image(st, &child, (at * p.fps).round() as i64, w, h, captions)?;
+                surface =
+                    RgbaImage::from_raw(w, h, rgba).ok_or("Invalid child sequence surface")?;
+                FrameSurface::rgba(&surface)
+            } else if c.adjustment {
+                canvas = flatten(canvas, &mut pending)?;
+                surface = RgbaImage::from_raw(w, h, canvas.clone())
+                    .ok_or("Invalid adjustment dimensions")?;
+                FrameSurface::rgba(&surface)
+            } else {
+                continue;
+            };
+            let animated;
+            let c = if [
+                "contrast",
+                "exposure",
+                "saturation",
+                "temperature",
+                "intensity",
+                "liftY",
+                "gammaY",
+                "gainY",
+            ]
+            .iter()
+            .any(|k| c.curves.contains_key(*k))
+            {
+                let mut active = c.clone();
+                active.exposure = value(c, "exposure", t.frame, c.exposure).clamp(-3., 3.);
+                active.temperature = value(c, "temperature", t.frame, c.temperature).clamp(-1., 1.);
+                active.contrast = value(c, "contrast", t.frame, c.contrast).clamp(0., 3.);
+                active.saturation = value(c, "saturation", t.frame, c.saturation).clamp(0., 3.);
+                active.intensity = value(c, "intensity", t.frame, c.intensity).clamp(0., 1.);
+                for (i, k) in ["liftY", "gammaY", "gainY"].into_iter().enumerate() {
+                    if c.curves.get(k).is_some_and(|v| !v.is_empty()) {
+                        let pt = &mut active.wheels.get_or_insert([[0.; 3]; 3])[i];
+                        pt[2] = value(c, k, t.frame, pt[2] as f64).clamp(-1., 1.) as f32;
+                    }
+                }
+                animated = active;
+                &animated
+            } else {
+                c
+            };
+            // Only imported cubes use the 3D sampler. Editable adjustments run per pixel.
+            let grade = if !c.look.is_empty() {
+                let key = format!("{}:{}", c.look, c.intensity);
+                if !self.grades.contains_key(&key) {
+                    let mut table = c.clone();
+                    table.color_curves = None;
+                    table.wheels = None;
+                    table.exposure = 0.;
+                    table.temperature = 0.;
+                    table.contrast = 1.;
+                    table.saturation = 1.;
+                    self.grades
+                        .insert(key.clone(), looks::grade(&st.root, &table)?);
+                }
+                self.grades[&key].as_slice()
+            } else {
+                &[]
+            };
+            let mut params = params(c, &t, w, h, img.width, img.height, grade);
+            params[14] = img.format;
+            if let Some(g) = device {
+                let bytes = img.bytes;
+                let handle = if identity.is_empty() {
+                    g.upload_surface(bytes)?
+                } else {
+                    if let Some((old, handle, size)) = self.resident.get_mut(&c.id) {
+                        if *old != identity {
+                            g.update_surface(handle, bytes)?;
+                            *old = identity;
+                            *size = bytes.len();
+                        }
+                        handle.clone()
+                    } else {
+                        let handle = g.upload_surface(bytes)?;
+                        self.resident
+                            .insert(c.id.clone(), (identity, handle.clone(), bytes.len()));
+                        handle
+                    }
+                };
+                if pending.len() == 8 {
+                    canvas = flatten(canvas, &mut pending)?
+                }
+                pending.push((handle, params));
+            } else {
+                if canvas.is_empty() {
+                    canvas = black()
+                }
+                canvas = mortar_render::reference::layer(&canvas, img.bytes, &params)?;
             }
         }
         // Keep intermediate batches, adjustments and nested sequences in RGBA.

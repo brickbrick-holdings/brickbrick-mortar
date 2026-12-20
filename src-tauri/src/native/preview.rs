@@ -66,78 +66,75 @@ pub async fn sync_preview_project(app: AppHandle, revision: String, project: Pro
         return Err("Invalid revision".into());
     }
     project.validate()?;
-    #[cfg(windows)]
-    {
-        let st = app.state::<Studio>();
-        for c in project
-            .tracks
-            .iter()
-            .filter(|t| t.kind == "visual" && !t.muted)
-            .flat_map(|t| &t.clips)
-            .filter(|c| c.start == 0)
-            .take(2)
-        {
-            if let Some(a) = project
-                .assets
-                .iter()
-                .find(|a| Some(&a.id) == c.asset_id.as_ref())
+    let warm = app.clone();
+    let initial = Arc::new(project.clone());
+    preview_queue()?
+        .try_send(Box::new(move |scene| {
+            scene.metrics = Default::default();
+            scene.paths.clear();
+            scene.opaque.clear();
+            #[cfg(windows)]
             {
-                if let Ok(path) = st.source(&a.id) {
-                    super::scrub::schedule(a, path.clone(), c.source_in);
-                    // Create COM objects on the persistent preview apartment only.
-                    // Prime the first source surface, never a future composed seek.
-                    let proxy = project
-                        .proxy_mode
-                        .as_deref()
-                        .filter(|m| matches!(*m, "half" | "quarter"))
-                        .and_then(|m| {
-                            st.dir(&a.id)
-                                .ok()
-                                .map(|d| d.join(format!("scrub-v2-{m}-{}.mp4", project.fps)))
-                        })
-                        .filter(|p| p.is_file());
-                    let id = a.id.clone();
-                    let key = proxy
-                        .as_ref()
-                        .map(|p| format!("{id}:{}", p.display()))
-                        .unwrap_or(id);
-                    let clip = c.id.clone();
-                    let at = c.source_in;
-                    let _ = preview_queue()?.try_send(Box::new(move |scene| {
-                        if scene.readers.contains_key(&key) {
-                            return;
-                        }
-                        if let Ok(mut reader) =
-                            mortar_codecs::Reader::surface(&proxy.unwrap_or(path))
-                        {
-                            if let Ok(pic) = reader.frame_surface(at) {
-                                if let Ok(handle) = gpu().and_then(|g| g.upload_surface(pic.bytes))
-                                {
-                                    scene.resident.insert(
-                                        clip,
-                                        (
-                                            format!("asset:{key}:{}", at.to_bits()),
-                                            handle,
-                                            pic.bytes.len(),
-                                        ),
-                                    );
+                let st = warm.state::<Studio>();
+                let (w, h) = super::dimensions(&initial, 0).unwrap_or((1920, 1080));
+                let (active, _) =
+                    super::stack::visible(&st, &initial, 0, w, h, true, &mut scene.opaque);
+                let visual: Vec<_> = active
+                    .iter()
+                    .filter_map(|(c, _)| {
+                        initial
+                            .assets
+                            .iter()
+                            .find(|a| Some(&a.id) == c.asset_id.as_ref() && a.kind == "video")
+                            .map(|a| (*c, a))
+                    })
+                    .collect();
+                for (c, a) in visual.iter().take(2) {
+                    if let Ok(path) = st.source(&a.id) {
+                        super::scrub::schedule(a, path.clone(), c.source_in);
+                        if visual.len() == 1 {
+                            let key = format!("{}:surface:{}", c.id, path.display());
+                            if let Ok(r) = scene.readers.local(&key, &path, false) {
+                                *scene.metrics.decodes.entry(c.id.clone()).or_default() += 1;
+                                if let Ok(pic) = r.frame_surface(c.source_in) {
+                                    if let Ok(handle) =
+                                        gpu().and_then(|g| g.upload_surface(pic.bytes))
+                                    {
+                                        scene.resident.insert(
+                                            c.id.clone(),
+                                            (
+                                                format!("asset:{key}:{}", c.source_in.to_bits()),
+                                                handle,
+                                                pic.bytes.len(),
+                                            ),
+                                        );
+                                    }
                                 }
                             }
-                            scene.readers.insert(key, reader);
                         }
-                    }));
+                    }
                 }
             }
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = app;
+            #[cfg(not(windows))]
+            let _ = (warm, initial);
+        }))
+        .map_err(|_| "Preview queue busy".to_string())?;
     *lock() = Timeline {
         revision,
         edits: Some(Arc::new(project)),
         ..Default::default()
     };
     Ok(())
+}
+#[tauri::command]
+pub async fn preview_metrics() -> R<serde_json::Value> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    preview_queue()?
+        .try_send(Box::new(move |scene| {
+            let _ = tx.send(serde_json::to_value(&scene.metrics).map_err(msg));
+        }))
+        .map_err(|_| "Preview queue busy".to_string())?;
+    rx.await.map_err(msg)?
 }
 async fn render(
     app: AppHandle,
@@ -158,12 +155,13 @@ async fn render(
         return Err("Invalid preview request".into());
     }
     let lane = raw as usize;
-    let (project, ticket, hit) = {
+    let (project, ticket, hit, changed) = {
         let mut active = lock();
         if active.revision != revision || active.edits.is_none() {
             return Err("Preview changed".into());
         }
-        if active.view != Some(view) {
+        let changed = active.view != Some(view);
+        if changed {
             active.ring.clear();
             active.view = Some(view);
         }
@@ -177,9 +175,65 @@ async fn render(
             .unwrap()
             .clone();
         active.requests[lane] = active.requests[lane].wrapping_add(1);
-        (project, active.requests[lane], active.hit(frame, raw))
+        (
+            project,
+            active.requests[lane],
+            active.hit(frame, raw),
+            changed,
+        )
     };
     let (tx, rx) = tokio::sync::oneshot::channel::<R<Arc<Vec<u8>>>>();
+    if changed && view.w.max(view.h) <= 960 {
+        let st = app.state::<Studio>();
+        let (visible, _) = super::stack::visible(
+            &st,
+            &project,
+            frame,
+            view.w,
+            view.h,
+            true,
+            &mut HashMap::new(),
+        );
+        let mut seen = std::collections::HashSet::new();
+        for (c, t) in visible {
+            let Some(a) = project
+                .assets
+                .iter()
+                .find(|a| Some(&a.id) == c.asset_id.as_ref() && a.kind == "video")
+            else {
+                continue;
+            };
+            let z = pose(c, t.frame)[2];
+            let s = z
+                * (view.w as f64 / a.width.max(1) as f64)
+                    .min(view.h as f64 / a.height.max(1) as f64);
+            let mode = if s <= 0.25 {
+                "quarter"
+            } else if s <= 0.5 {
+                "half"
+            } else {
+                continue;
+            };
+            let id = a.id.clone();
+            if !seen.insert((id.clone(), mode)) {
+                continue;
+            }
+            let app = app.clone();
+            let rev = revision.clone();
+            let fps = project.fps;
+            tauri::async_runtime::spawn(async move {
+                // Avoid starting a transcode for a transient quality change.
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                {
+                    let a = lock();
+                    if a.revision != rev || a.view != Some(view) {
+                        return;
+                    }
+                }
+                let _ = crate::build_proxy(app.state::<Studio>(), id, mode.into(), fps).await;
+            });
+        }
+    }
     let cached = hit.is_some();
     let job = move |scene: &mut Scene| {
         let st = app.state::<Studio>();
@@ -252,12 +306,12 @@ async fn render(
 // All WebView2 interfaces, including buffer mapping and release, stay on the UI apartment.
 // Slots are leased by JS until its completion IPC resolves and the view has been copied.
 #[cfg(windows)]
-mod shared {
+pub(crate) mod shared {
     use super::*;
     use std::cell::RefCell;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use windows_core::{Interface, HSTRING};
-    pub(super) async fn send_binary(
+    pub(crate) async fn send_binary(
         window: &tauri::WebviewWindow,
         meta: serde_json::Value,
         pictures: Vec<Arc<[u8]>>,
