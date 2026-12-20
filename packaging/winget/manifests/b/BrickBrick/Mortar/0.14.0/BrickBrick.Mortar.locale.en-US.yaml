@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: BrickBrick.Mortar
+PackageVersion: 0.14.0
+PackageLocale: en-US
+Publisher: BrickBrick LLC
+PublisherUrl: https://brick-brick.org
+PackageName: Mortar
+PackageUrl: https://mortar.brick-brick.org
+License: MIT
+LicenseUrl: https://github.com/brickbrick-holdings/brickbrick-mortar/blob/main/LICENSE
+PublisherSupportUrl: https://github.com/brickbrick-holdings/brickbrick-mortar/issues
+ReleaseNotesUrl: https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.14.0
+ShortDescription: Local video editor with timeline, captions and review tools.
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

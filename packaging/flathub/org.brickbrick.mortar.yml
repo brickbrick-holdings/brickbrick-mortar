@@ -1,0 +1,43 @@
+app-id: org.brickbrick.mortar
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+command: mortar
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-videos
+  - --filesystem=xdg-music:ro
+  - --filesystem=xdg-pictures:ro
+  - --filesystem=xdg-download
+  - --talk-name=org.freedesktop.secrets
+modules:
+  - name: mortar
+    buildsystem: simple
+    build-commands:
+      - ar x mortar.deb
+      - tar -xf data.tar.*
+      - install -Dm755 usr/bin/mortar /app/bin/mortar
+      - install -Dm644 org.brickbrick.mortar.metainfo.xml /app/share/metainfo/org.brickbrick.mortar.metainfo.xml
+      - install -Dm644 org.brickbrick.mortar.desktop /app/share/applications/org.brickbrick.mortar.desktop
+      - install -Dm644 usr/share/icons/hicolor/scalable/apps/org.brickbrick.mortar.svg /app/share/icons/hicolor/scalable/apps/org.brickbrick.mortar.svg
+      - install -Dm644 usr/share/icons/hicolor/256x256/apps/org.brickbrick.mortar.png /app/share/icons/hicolor/256x256/apps/org.brickbrick.mortar.png
+    sources:
+      - type: file
+        path: org.brickbrick.mortar.metainfo.xml
+      - type: file
+        path: org.brickbrick.mortar.desktop
+      - type: file
+        only-arches: [x86_64]
+        dest-filename: mortar.deb
+        url: https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.14.0/Mortar-0.14.0-linux-x64.deb
+        sha256: a4bdbc5a729ff9cb0d1c22260990d768dd29e14508bbb134ff48ebfb378a50ec
+      - type: file
+        only-arches: [aarch64]
+        dest-filename: mortar.deb
+        url: https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v0.14.0/Mortar-0.14.0-linux-arm64.deb
+        sha256: bd9c4c7039d9d714a62928e05d2474a49c9ac5a544dfa7540cd767c187b64b33

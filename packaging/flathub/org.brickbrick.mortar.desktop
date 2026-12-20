@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mortar
+Comment=Edit video, mix audio and create captions
+Exec=mortar
+Icon=org.brickbrick.mortar
+Categories=AudioVideo;Video;AudioVideoEditing;
+Terminal=false

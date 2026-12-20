@@ -1,6 +1,6 @@
 cask "mortar" do
   version "0.14.0"
-  sha256 "@SHA256_DMG@"
+  sha256 "d8384465c9b2a6e93ec759bc01374842fb6068014b4c488e937fc70fb931ed79"
 
   url "https://github.com/brickbrick-holdings/brickbrick-mortar/releases/download/v#{version}/Mortar-#{version}-macos-universal.dmg"
   name "Mortar"
