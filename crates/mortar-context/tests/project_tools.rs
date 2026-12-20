@@ -164,3 +164,23 @@ fn locks_unsupported_actions_and_kinetic_text() {
     assert_eq!(word.text.as_deref(), Some("STORY"));
     assert_eq!(word.curves["scale"].len(), 3);
 }
+
+#[cfg(not(feature = "system-media"))]
+#[test]
+fn portable_draft_rejects_unavailable_decoders_atomically() {
+    for op in [
+        json!({"op":"auto_reframe","id":"v0"}),
+        json!({"op":"set_audio","id":"song","normalizeLufs":-16}),
+        json!({"op":"set_modulator","id":"v0","audio":"song","source":"subBass"}),
+    ] {
+        let mut s = Session::new(base()).unwrap();
+        let before = json!(s.project.tracks);
+        let result = apply(
+            &mut s,
+            &[json!({"op":"set_transform","id":"v0","scale":0.5}), op],
+            None,
+        );
+        assert!(result.is_err());
+        assert_eq!(json!(s.project.tracks), before);
+    }
+}

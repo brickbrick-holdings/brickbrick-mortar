@@ -443,6 +443,7 @@ fn animate(p: &mut Project, a: &Value) -> R<()> {
     }
     Ok(())
 }
+#[cfg(feature = "system-media")]
 fn track_motion(p: &mut Project, op: &str, a: &Value, root: Option<&Path>) -> R<()> {
     let c = clip(p, text(a, "id")?)?;
     let target = if op == "auto_reframe" {
@@ -604,10 +605,20 @@ fn execute(p: &mut Project, a: &Value, root: Option<&Path>) -> R<()> {
             let mut result = macros::run(p.clone(), &key, a, root)?;
             *p = serde_json::from_value(result["project"].take()).map_err(|e| e.to_string())?;
         }
+        #[cfg(not(feature = "system-media"))]
+        "track_and_pin" | "auto_reframe" => {
+            return Err("Motion tracking requires a media-enabled build".into())
+        }
+        #[cfg(feature = "system-media")]
         "track_and_pin" | "auto_reframe" => track_motion(p, op, a, root)?,
         "set_audio" if a["autoDuck"] == true || a["normalizeLufs"].is_number() => {
             let id = text(a, "id")?;
             let mut opts = a.clone();
+            #[cfg(not(feature = "system-media"))]
+            if a["normalizeLufs"].is_number() {
+                return Err("Loudness measurement requires a media-enabled build".into());
+            }
+            #[cfg(feature = "system-media")]
             if let Some(target) = a["normalizeLufs"].as_f64() {
                 let c = clip(p, id)?;
                 if !(-40.0..=-5.).contains(&target) {
@@ -634,8 +645,18 @@ fn execute(p: &mut Project, a: &Value, root: Option<&Path>) -> R<()> {
             stage(p, &opts)?;
         }
         "set_modulator" => {
+            let analyze =
+                matches!(a["source"].as_str(), Some("subBass" | "sub")) && !a["bass"].is_array();
+            #[cfg(not(feature = "system-media"))]
+            let spec = if analyze {
+                return Err("Provide a bass envelope in this build".into());
+            } else {
+                a.clone()
+            };
+            #[cfg(feature = "system-media")]
             let mut spec = a.clone();
-            if matches!(a["source"].as_str(), Some("subBass" | "sub")) && !a["bass"].is_array() {
+            #[cfg(feature = "system-media")]
+            if analyze {
                 let c = clip(p, text(a, "audio")?)?;
                 let seconds = c.duration as f64 * c.speed / p.fps;
                 if seconds > 600. {
