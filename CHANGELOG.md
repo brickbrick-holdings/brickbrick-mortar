@@ -7,7 +7,7 @@
 - Arrange effects in the Inspector, draw a mask in the Program monitor and follow a point with a title, mask or mosaic. Reframe a shot or a sequence for portrait video.
 - Compare the original cut and the Director draft before applying edits. Silence cleanup can bring the next shot’s sound in just before the picture changes.
 - Keep alternate cuts in a single project. Align a second recording by waveform and export an individual track as WAV, FLAC or AAC.
-- Export HEVC Main 10 on supported hardware, or set CRF and a bitrate target for software H.264.
+- Export HEVC Main 10 on supported hardware, or set CRF and a bitrate target for software H.264. Balanced uses Main Profile CABAC. High and Archival add High Profile and B-frames.
 
 ## [0.10.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0)
 

@@ -339,31 +339,20 @@ pub fn search(
         for [dx, dy] in [[0, 4], [0, -4], [4, 0], [-4, 0]] {
             test([a + dx, b + dy], &mut best, &mut score)
         }
-        let [a, b] = best;
-        for dy in [-2, 0, 2] {
-            for dx in [-2, 0, 2] {
-                if dx != 0 || dy != 0 {
-                    test([a + dx, b + dy], &mut best, &mut score)
+        // Refine one axis at a time. Keep the accepted horizontal move
+        // when searching vertically, including diagonal half-pel positions.
+        for step in [2, 1] {
+            if step == 1 && pmv != INTRA {
+                test(pmv, &mut best, &mut score)
+            }
+            for axis in 0..2 {
+                let origin = best;
+                for sign in [-1, 1] {
+                    let mut probe = origin;
+                    probe[axis] += step * sign;
+                    test(probe, &mut best, &mut score)
                 }
             }
-        }
-    }
-    if score >= 100 {
-        if pmv != INTRA {
-            test(pmv, &mut best, &mut score);
-        }
-        let [a, b] = best;
-        for [dx, dy] in [
-            [0, 1],
-            [0, -1],
-            [1, 0],
-            [-1, 0],
-            [1, 1],
-            [-1, -1],
-            [1, -1],
-            [-1, 1],
-        ] {
-            test([a + dx, b + dy], &mut best, &mut score)
         }
     }
     (best, copy(planes, x, y, best))

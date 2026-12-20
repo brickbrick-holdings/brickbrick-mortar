@@ -78,3 +78,56 @@ fn fractional_rate_b_frames() {
     }
     std::fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn entropy_modes_and_profiles() {
+    for (quality, profile, cabac) in [
+        (Quality::Draft, 77, false),
+        (Quality::Balanced, 77, true),
+        (Quality::High, 100, true),
+        (Quality::Archival, 100, true),
+        (Quality::Custom { crf: 18, kbps: 0 }, 77, true),
+    ] {
+        let file = std::env::temp_dir().join(format!("mortar-profile-{}.mp4", std::process::id()));
+        let mut writer = Writer::new(&file, 256, 144, 30.).unwrap().quality(quality);
+        for frame in 0usize..19 {
+            let mut rgb = vec![0u8; 256 * 144 * 3];
+            for (p, px) in rgb.chunks_exact_mut(3).enumerate() {
+                let x = p % 256;
+                let y = p / 256;
+                let phase = if x < 128 { y / 8 % 2 } else { x / 8 % 2 };
+                let u = (x + 192 + frame * (if phase == 1 { 7 } else { 1 })) % 256;
+                let l = ((u * 23 + y * 13 + (u / 19 + y / 21) * 57) % 128 + 40) as u8;
+                if frame == 0 || x < 48 {
+                    px.fill(63)
+                } else if x > 220 && frame % 4 < 2 {
+                    px.fill(187)
+                } else {
+                    px.copy_from_slice(&[l, l + 35, 210 - l]);
+                }
+            }
+            writer.frame(&rgb, &[]).unwrap();
+        }
+        writer.finish().unwrap();
+        let data = std::fs::read(&file).unwrap();
+        let c = data.windows(4).position(|tag| tag == b"avcC").unwrap() + 4;
+        assert_eq!(data[c + 1], profile);
+        let pps = c + 11 + data[c + 7] as usize;
+        assert_eq!(data[pps] & 31, 8);
+        assert_eq!(data[pps + 1] & 0x20 != 0, cabac);
+        if let Some(ffmpeg) = std::env::var_os("MORTAR_STRICT_DECODER") {
+            let result = std::process::Command::new(ffmpeg)
+                .args(["-v", "warning", "-xerror", "-i"])
+                .arg(&file)
+                .args(["-f", "null", "-"])
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success() && result.stderr.is_empty(),
+                "{quality:?}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+}

@@ -64,7 +64,7 @@ impl Edge {
 }
 pub(super) struct Choice {
     modes: [u8; 16],
-    predicted: [u8; 16],
+    pub(super) predicted: [u8; 16],
     pixels: Mb,
     levels: [[i32; 16]; 16],
     cbp: usize,
@@ -72,17 +72,19 @@ pub(super) struct Choice {
 impl Choice {
     pub fn emit(
         self,
-        b: &mut Bits,
+        b: Option<&mut Bits>,
         modes: &mut [u8; 16],
         dst: &mut Mb,
         coeff: &mut transform::Coeff,
     ) {
         *modes = self.modes;
-        for k in ORDER {
-            let (m, p) = (self.modes[k], self.predicted[k]);
-            b.push((m == p) as usize, 1);
-            if m != p {
-                b.push((m - u8::from(m > p)) as usize, 3)
+        if let Some(b) = b {
+            for k in ORDER {
+                let (m, p) = (self.modes[k], self.predicted[k]);
+                b.push((m == p) as usize, 1);
+                if m != p {
+                    b.push((m - u8::from(m > p)) as usize, 3)
+                }
             }
         }
         dst[..256].copy_from_slice(&self.pixels[..256]);

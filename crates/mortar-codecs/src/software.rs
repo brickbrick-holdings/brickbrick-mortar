@@ -143,7 +143,10 @@ impl Writer {
         self
     }
     pub fn quality(mut self, q: Quality) -> Self {
-        self.video.quality = q;
+        if self.mux.frames() == 0 {
+            self.video.quality = q;
+            self.mux.config = self.video.config();
+        }
         self
     }
     pub fn frame(&mut self, rgb: &[u8], pcm: &[f32]) -> Result<(), String> {

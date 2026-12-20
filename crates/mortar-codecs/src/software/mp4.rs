@@ -210,7 +210,7 @@ pub struct Index {
     h: u32,
     rate: u32,
     step: u32,
-    config: Vec<u8>,
+    pub(super) config: Vec<u8>,
     base: u64,
     pos: u64,
 }

@@ -39,7 +39,7 @@ Open **Assistant > Director**. Select video shots and add music with audible tra
 4. Drag a tile from **Transitions** onto a cut between adjacent clips. Resize its two-sided block by dragging either edge. Select it and press Delete to remove it. Constant power applies to audio.
 5. Choose **Text** or **Captions** to add editable layers. Drag a layer in the program monitor to position it. Open **Clip** to edit its text, scale, opacity or position.
 6. Click the project title to switch, create, rename or duplicate a project. Project Settings accepts four aspect presets, custom dimensions and decimal frame rates. Save a .mortar file for this library or export a .mortar.zip with original media to move between computers. Opening a v0.2 or v0.3 file creates a sibling .pre-v04.bak before migration. Keep the v0.2 assets directory beside its project.json. Older project data is archived inside the migrated document.
-7. Choose **Export**, select MP4/H.264 or WebM/VP8, choose a canvas and frame rate and choose the destination. Optional controls burn captions and normalize audio. The top bar tracks the render. Editing can continue. Cancel discards the temporary file.
+7. Choose **Export**, select MP4/H.264, hardware HEVC Main 10 on supported devices, or WebM/VP8, then choose a frame rate and destination. The current compositor is SDR. Audio-only exports support WAV 24-bit, FLAC and AAC. Optional controls burn captions and normalize audio. The top bar tracks the render. Editing can continue. Cancel discards the temporary file.
 
 | Key or gesture | Action |
 | --- | --- |

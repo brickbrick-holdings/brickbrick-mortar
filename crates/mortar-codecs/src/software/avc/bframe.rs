@@ -1,6 +1,6 @@
 //! One non-reference B picture between two anchors. A closed GOP never
 //! references across a cut. Frame numbers count references, POC counts time.
-use super::{me, rc, transform, write_coeff, Bits, Mb, Quality, Stream, P_CBP};
+use super::{me, rc, transform, Bits, Mb, Quality, Stream};
 impl Stream {
     pub fn can_delay(&self) -> bool {
         matches!(self.quality, Quality::High | Quality::Archival)
@@ -44,12 +44,13 @@ impl Stream {
         bits.push((self.age + self.reordered - 2) * 2, 10);
         bits.push(1, 1); // spatial direct
         bits.push(0, 3); // default reference counts and list ordering
+        bits.ue(0);
         bits.se(q as i32 - 26);
         bits.ue(0);
         bits.se(0);
         bits.se(0);
         let mut counts = vec![[0; 24]; src.len()];
-        let mut skip = 0;
+        let mut coder = super::cabac::Encoder::new(&mut bits, 1, q, w);
         let mut direct = true;
         for (i, m) in src.iter().enumerate() {
             let k = first + i;
@@ -73,25 +74,11 @@ impl Stream {
             direct &= kind == 0;
             let v = transform::residual(m, &mut pred, q, false);
             if kind == 0 && v.cbp == 0 {
-                skip += 1;
+                coder.start(true);
                 continue;
             }
-            bits.ue(skip);
-            skip = 0;
-            bits.ue(kind);
-            for _ in 0..kind.count_ones() {
-                bits.se(0);
-                bits.se(0);
-            }
-            bits.ue(P_CBP.iter().position(|&x| x == v.cbp).unwrap());
-            if v.cbp != 0 {
-                bits.se(0);
-                write_coeff(&mut bits, &v, &mut counts, i, w, false);
-            }
+            coder.bidirectional(kind, &v, &mut counts[i]);
         }
-        if skip != 0 {
-            bits.ue(skip)
-        }
-        bits.rbsp(0x01)
+        coder.finish(0x01)
     }
 }

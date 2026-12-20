@@ -1,6 +1,7 @@
 //! Mortar AVC encoder. Independent row slices share a reconstructed picture.
 use super::Bits;
 mod bframe;
+mod cabac;
 mod cavlc;
 mod deblock;
 mod intra4;
@@ -110,12 +111,22 @@ impl Stream {
             ..Default::default()
         })
     }
+    fn cabac(&self) -> bool {
+        !matches!(self.quality, Quality::Draft)
+    }
     pub fn config(&self) -> Vec<u8> {
         let mut s = Bits::default();
-        s.push(77, 8);
+        let high = matches!(self.quality, Quality::High | Quality::Archival);
+        s.push(if high { 100 } else { 77 }, 8);
         s.push(0, 8);
         s.push(self.level, 8);
         s.ue(0);
+        if high {
+            s.ue(1); // 4:2:0
+            s.ue(0);
+            s.ue(0);
+            s.push(0, 2);
+        }
         s.ue(4);
         s.ue(0);
         s.ue(6);
@@ -144,7 +155,7 @@ impl Stream {
         let mut p = Bits::default();
         p.ue(0);
         p.ue(0);
-        p.push(0, 2);
+        p.push(if self.cabac() { 2 } else { 0 }, 2);
         p.ue(0);
         p.ue(0);
         p.ue(0);
@@ -158,6 +169,9 @@ impl Stream {
         data.extend(s);
         data.extend([1, 0, p.len() as u8]);
         data.extend(p);
+        if high {
+            data.extend([253, 248, 248, 0]);
+        }
         data
     }
     fn band(
@@ -180,11 +194,17 @@ impl Stream {
         }
         b.push((self.age + self.reordered) * 2, 10);
         b.push(0, if idr { 2 } else { 3 });
+        if !idr && self.cabac() {
+            b.ue(0)
+        }
         b.se(q as i32 - 26);
         b.ue(0);
         b.se(0);
         b.se(0);
         let w = self.w.div_ceil(16);
+        let mut arith = self
+            .cabac()
+            .then(|| cabac::Encoder::new(&mut b, if idr { 2 } else { 0 }, q, w));
         let mut skip = 0;
         let mut modes = if idr {
             vec![[2; 16]; src.len()]
@@ -207,6 +227,9 @@ impl Stream {
                 if sk == [0; 2] && (same || me::sad(m, &still) < limit) {
                     dst[i] = still;
                     vectors[i] = [[0; 2]; 4];
+                    if let Some(a) = &mut arith {
+                        a.start(true)
+                    }
                     skip += 1;
                     continue;
                 }
@@ -219,6 +242,9 @@ impl Stream {
                 let cost = me::sad(m, &block);
                 if mv == sk && cost < limit {
                     dst[i] = block;
+                    if let Some(a) = &mut arith {
+                        a.start(true)
+                    }
                     skip += 1;
                     continue;
                 }
@@ -267,8 +293,15 @@ impl Stream {
             };
             let mut v = transform::residual(m, &mut recon, q, intra);
             if let Some(choice) = fine {
+                if let Some(a) = &mut arith {
+                    let pred = choice.predicted;
+                    choice.emit(None, &mut modes[i], &mut recon, &mut v);
+                    a.intra(luma, chroma, Some((modes[i], pred)), &v, &mut cnt[i]);
+                    dst[i] = recon;
+                    continue;
+                }
                 b.ue(0);
-                choice.emit(&mut b, &mut modes[i], &mut recon, &mut v);
+                choice.emit(Some(&mut b), &mut modes[i], &mut recon, &mut v);
                 b.ue(chroma);
                 b.ue(intra4::CBP.iter().position(|&cbp| cbp == v.cbp).unwrap());
                 if v.cbp != 0 {
@@ -281,11 +314,31 @@ impl Stream {
             dst[i] = recon;
             if !idr {
                 if !intra && split.is_none() && vectors[i][0] == sk && v.cbp == 0 {
+                    if let Some(a) = &mut arith {
+                        a.start(true)
+                    }
                     skip += 1;
                     continue;
                 }
-                b.ue(skip);
+                if arith.is_none() {
+                    b.ue(skip);
+                }
                 skip = 0;
+            }
+            if let Some(a) = &mut arith {
+                if intra {
+                    a.intra(luma, chroma, None, &v, &mut cnt[i]);
+                } else {
+                    let (kind, deltas) = split.unwrap_or((
+                        0,
+                        [
+                            [vectors[i][0][0] - pmv[0], vectors[i][0][1] - pmv[1]],
+                            [0; 2],
+                        ],
+                    ));
+                    a.inter(kind, deltas, &v, &mut cnt[i]);
+                }
+                continue;
             }
             if intra {
                 b.ue((if idr { 1 } else { 6 })
@@ -311,6 +364,9 @@ impl Stream {
                 b.se(0);
                 write_coeff(&mut b, &v, cnt, i, w, intra)
             }
+        }
+        if let Some(a) = arith {
+            return a.finish(if idr { 0x65 } else { 0x41 });
         }
         if skip != 0 {
             b.ue(skip)
@@ -408,7 +464,7 @@ impl Stream {
                 Quality::Custom { kbps: 0, .. } => f64::INFINITY,
                 Quality::Custom { kbps, .. } => kbps as f64 * 1000. / (self.fps * (w * h) as f64),
                 Quality::Draft => 0.045,
-                Quality::Balanced => 0.074,
+                Quality::Balanced => 0.061,
                 Quality::High => 0.34,
                 Quality::Archival => 0.75,
             };
@@ -458,7 +514,7 @@ mod verification {
         annex.extend(start);
         annex.extend(&config[8..8 + s]);
         annex.extend(start);
-        annex.extend(&config[11 + s..]);
+        annex.extend(&config[11 + s..11 + s + config[10 + s] as usize]);
         for frame in 0..16 {
             let mut bytes = vec![0; w * h * 3 / 2];
             for (i, c) in bytes.iter_mut().enumerate() {
