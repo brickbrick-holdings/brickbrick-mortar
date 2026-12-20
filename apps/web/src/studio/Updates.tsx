@@ -81,7 +81,8 @@ export function UpdateBanner({ name }: { name: string }) {
           install,
           toast: install.updated || !!(prior && prior !== running),
         });
-        hide = window.setTimeout(() => state.setState({ toast: false }), 14000);
+        if (state.getState().toast)
+          hide = window.setTimeout(() => state.setState({ toast: false }), 14000);
       })
       .catch(error);
     void check(false);
