@@ -1,6 +1,6 @@
 # What’s new in Mortar
 
-## 0.13.0
+## [0.13.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.13.0)
 
 - Show editing activity in Discord. Your project name stays private unless you turn on name sharing in Settings.
 - Pan across a zoomed timeline with the mouse wheel, including fine steps on high-resolution wheels.
