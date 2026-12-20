@@ -435,7 +435,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--accent, #c8452d);
+  background: var(--muted);
 }
 @media (max-width: 1050px) {
   .save9 span {

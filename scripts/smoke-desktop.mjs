@@ -113,7 +113,11 @@ try {
   });
   await page.locator(".bar3").waitFor({ timeout: 600000 });
   console.log("Ready (ms)", Date.now() - start);
-  if (native && process.argv.includes("--studio10")) {
+  if (native && process.argv.includes("--creative")) {
+    await import("../tests/creative-native.mjs").then((m) =>
+      m.check({ root, invoke, page }),
+    );
+  } else if (native && process.argv.includes("--studio10")) {
     await import("../tests/studio10-native.mjs").then((m) =>
       m.check({ root, invoke, page, pid: child.pid }),
     );

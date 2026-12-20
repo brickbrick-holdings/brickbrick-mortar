@@ -22,39 +22,59 @@ impl Key {
     }
 }
 pub fn valid(c: &Clip) -> bool {
-    (0.0..=100.).contains(&c.blur)
+    c.modulators.len() <= 7
+        && c.modulators.iter().all(|m| m.valid())
+        && c.pen.as_ref().is_none_or(|v| v.valid())
+        && c.effects.len() <= 10
+        && c.effects.iter().all(|v| v.valid())
+        && (0.0..=100.).contains(&c.blur)
         && c.color_curves.as_ref().is_none_or(|v| v.valid())
         && c.matte.as_ref().is_none_or(|m| m.valid())
         && c.wheels
             .is_none_or(|w| w.iter().flatten().all(|v| v.abs() <= 1.))
         && c.curves.iter().all(|(name, keys)| {
-            matches!(
-                name.as_str(),
-                "x" | "y"
-                    | "rotation"
-                    | "scale"
-                    | "stretchY"
-                    | "opacity"
-                    | "speed"
-                    | "exposure"
-                    | "contrast"
-                    | "temperature"
-                    | "saturation"
-                    | "liftY"
-                    | "gammaY"
-                    | "gainY"
-                    | "blur"
-                    | "intensity"
-                    | "feather"
-                    | "maskX"
-                    | "maskY"
-                    | "maskWidth"
-                    | "maskHeight"
-                    | "cropLeft"
-                    | "cropRight"
-                    | "cropTop"
-                    | "cropBottom"
-            ) && keys.len() <= 4096
+            (name
+                .strip_prefix("pen")
+                .and_then(|v| v.parse::<usize>().ok())
+                .is_some_and(|v| v < 128)
+                || matches!(
+                    name.as_str(),
+                    "x" | "y"
+                        | "rotation"
+                        | "scale"
+                        | "stretchY"
+                        | "opacity"
+                        | "speed"
+                        | "exposure"
+                        | "contrast"
+                        | "temperature"
+                        | "saturation"
+                        | "liftY"
+                        | "gammaY"
+                        | "gainY"
+                        | "blur"
+                        | "intensity"
+                        | "feather"
+                        | "maskX"
+                        | "maskY"
+                        | "maskWidth"
+                        | "maskHeight"
+                        | "cropLeft"
+                        | "cropRight"
+                        | "cropTop"
+                        | "cropBottom"
+                        | "fx1"
+                        | "fx2"
+                        | "fx3"
+                        | "fx4"
+                        | "fx5"
+                        | "fx6"
+                        | "fx7"
+                        | "fx8"
+                        | "fx9"
+                        | "fx10"
+                ))
+                && keys.len() <= 4096
                 && keys.windows(2).all(|w| w[0].frame < w[1].frame)
                 && keys.iter().all(|k| {
                     k.frame >= 0

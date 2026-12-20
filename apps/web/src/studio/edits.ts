@@ -509,6 +509,10 @@ export function conform(p: Project, rate: number) {
     joins.forEach((j) => (j.duration = Math.max(2, f(j.duration))));
   };
   rescale(p.tracks, p.transitions);
+  for (const s of p.sequences ?? []) {
+    rescale(s.tracks, s.transitions);
+    s.markers.forEach((m) => (m.frame = f(m.frame)));
+  }
   p.markers.forEach((m) => (m.frame = f(m.frame)));
   p.fps = rate;
   clean(p);

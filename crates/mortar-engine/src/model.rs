@@ -80,6 +80,12 @@ impl ColorCurves {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modulators: Vec<Modulator>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pen: Option<PenPath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectUnit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_curves: Option<ColorCurves>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -266,6 +272,16 @@ pub struct Project {
     pub edit_dna: Option<serde_json::Value>,
     #[serde(default, rename = "shotIndex", skip_serializing_if = "Option::is_none")]
     pub shot_index: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcripts: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequences: Option<serde_json::Value>,
+    #[serde(
+        default,
+        rename = "sequenceName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sequence_name: Option<String>,
     pub assets: Vec<Asset>,
     pub tracks: Vec<Track>,
     pub markers: Vec<Marker>,
@@ -561,5 +577,67 @@ impl Matte {
             && self.height > 0.
             && self.left + self.right < 1.
             && self.top + self.bottom < 1.
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct EffectUnit {
+    pub kind: u8,
+    pub enabled: bool,
+    pub amount: f32,
+    pub radius: f32,
+    pub color: [f32; 3],
+    pub smooth: f32,
+    pub spill: f32,
+    pub choke: f32,
+}
+impl EffectUnit {
+    pub fn valid(&self) -> bool {
+        (1..=10).contains(&self.kind)
+            && [self.amount, self.smooth, self.spill, self.choke]
+                .iter()
+                .chain(&self.color)
+                .all(|n| (0.0..=1.).contains(n))
+            && (0.0..=64.).contains(&self.radius)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct PenPath {
+    pub points: Vec<[f64; 4]>,
+    pub invert: bool,
+    pub feather: f32,
+    pub expansion: f32,
+}
+impl PenPath {
+    pub fn valid(&self) -> bool {
+        self.points.len() <= 32
+            && self.points.iter().flatten().all(|v| v.abs() <= 4.)
+            && (0.0..=0.5).contains(&self.feather)
+            && self.expansion.abs() <= 0.5
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Modulator {
+    pub audio: String,
+    pub source: String,
+    pub target: String,
+    pub threshold: f32,
+    pub amount: f32,
+    pub attack: f32,
+    pub decay: f32,
+}
+impl Modulator {
+    pub fn valid(&self) -> bool {
+        matches!(self.source.as_str(), "rms" | "kick" | "snare" | "hat")
+            && matches!(
+                self.target.as_str(),
+                "scale" | "shake" | "bloom" | "aberration" | "exposure" | "blur" | "halation"
+            )
+            && (0.0..=1.).contains(&self.threshold)
+            && (0.0..=100.).contains(&self.amount)
+            && (0.0..=500.).contains(&self.attack)
+            && (0.0..=2000.).contains(&self.decay)
     }
 }

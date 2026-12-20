@@ -75,7 +75,8 @@ fn grade(inputColor:vec3f)->vec3f{
  var color=inputColor;
  let n=u32(params[start+9u]);
  let offset=29u+3u*n*n*n;
- let len=u32(params[5u+layerIndex*3u]);
+ var len=u32(params[5u+layerIndex*3u]);
+ if(len>=offset+70u){len=offset-13u+u32(params[start+offset+68u]);}
  if(len>=offset+4u){
   let base=start+offset;
   let primaries=(color*exp2(params[base])-0.5)*params[base+1u]+0.5;
@@ -137,6 +138,63 @@ fn composite(a:vec3f,b:vec3f,mode:u32)->vec3f{
  default:{return b;}
  }
 }
+// Per-layer effects read neighbours from the unmodified source texture.
+fn rack(input:vec4f,s:vec2f,size:vec2f,k:u32,len:u32)->vec4f{
+ var rgb=input.rgb;var alpha=input.a;var inside=false;var distance2=1e9;
+ for(var j=k+83u;j+9u<=len;j+=9u){
+  let p=start+j;let kind=u32(params[p]);let amt=params[p+1u];let r=params[p+2u];
+  let key=vec3f(params[p+3u],params[p+4u],params[p+5u]);
+  if(kind==11u){
+   let a=vec2f(amt,r);let b=key.xy;let edge=b-a;let delta=s/size-a;
+   let t=clamp(dot(delta,edge)/max(dot(edge,edge),1e-12),0.,1.);
+   let d=delta-edge*t;distance2=min(distance2,dot(d,d));
+   if((a.y>s.y/size.y)!=(b.y>s.y/size.y)){if(delta.x<edge.x*delta.y/edge.y){inside=!inside;}}
+   if(params[p+8u]>0.){
+    let sd=select(-1.,1.,inside)*sqrt(distance2)+params[p+6u];
+    let edgeWidth=max(0.00001,key.z);
+    let cov=smoothstep(-edgeWidth,edgeWidth,sd);
+    alpha*=select(cov,1.-cov,params[p+7u]>0.);
+   }
+   continue;
+  }
+  if(amt==0.0){continue;}
+  if(kind==1u){
+   let d=distance(key,rgb)*0.57735027;
+   let a=smoothstep(amt+params[p+8u]*0.2,amt+params[p+8u]*0.2+max(0.001,params[p+6u]),d);
+   alpha*=a;
+   let spill=params[p+7u]*(1.-a);
+   rgb=mix(rgb,min(rgb,vec3f(dot(rgb,vec3f(0.33333333)))),key*spill);
+  }else if(kind==2u){
+   let q=(s/size-0.5)*2.;
+   rgb*=1.-amt*clamp(dot(q,q)*0.6,0.,1.);
+  }else if(kind==3u){
+   var h=u32(s.x)*1664525u+u32(s.y)*1013904223u+u32(params[start+k+82u])*2246822519u;
+   h=(h^(h>>16u))*2246822519u;h=h^(h>>13u);
+   let light=clamp(dot(rgb,vec3f(0.2126,0.7152,0.0722)),0.,1.);
+   rgb+=vec3f((f32(h&65535u)/65535.-0.5)*amt*sqrt(light*(1.-light)));
+  }else if(kind==4u){
+   let offset=(s/size-0.5)*r;
+   rgb=mix(rgb,vec3f(tex(s+offset,size).r,rgb.g,tex(s-offset,size).b),amt);
+  }else if(kind==5u){
+   let shadow=tex(s-vec2f(r),size).a*amt*(1.-alpha);
+   rgb=(rgb*alpha+key*shadow)/max(0.00001,alpha+shadow);
+   alpha+=shadow;
+  }else if(kind==6u||kind==7u){
+   let dir=select(vec2f(cos(params[p+6u]*6.2831853),sin(params[p+6u]*6.2831853)),s/size-0.5,kind==7u);
+   var acc=vec3f(0.);
+   for(var n=-4;n<=4;n++){acc+=tex(s+dir*r*f32(n)*0.25,size).rgb;}
+   rgb=mix(rgb,acc/9.,amt);
+  }else{
+   let x=vec2f(r,0.);let y=x.yx;
+   let avg=(tex(s+x,size).rgb+tex(s-x,size).rgb+tex(s+y,size).rgb+tex(s-y,size).rgb)*0.25;
+   if(kind==8u){rgb+=(rgb-avg)*amt;}
+   else if(kind==9u){rgb+=max(vec3f(0.),avg-0.42)*amt;}
+   else {rgb+=vec3f(1.,0.21,0.04)*max(0.,dot(avg-rgb,vec3f(0.3,0.6,0.1)))*amt;}
+  }
+  rgb=clamp(rgb,vec3f(0.),vec3f(1.));
+ }
+ return vec4f(rgb,alpha);
+}
 fn applyLayer(i:u32,bottom:vec3f)->vec3f{
  let wh=vec2f(params[start+0],params[start+1]);let size=vec2f(params[start+2],params[start+3]);
  let xy=vec2f(f32(i%u32(params[start+0])),f32(i/u32(params[start+0])))+0.5;
@@ -176,6 +234,8 @@ fn applyLayer(i:u32,bottom:vec3f)->vec3f{
     src=mix(mix(src,tex(base+vec2f(1,0),size),t.x),mix(tex(base+vec2f(0,1),size),tex(base+1.0,size),t.x),t.y);
  }
  if(params[start+15]>0.0){src=verticalGaussian(s,size,params[start+15]);}
+ let total=u32(params[5u+layerIndex*3u]);
+ if(total>=k+92u){src=rack(src,s,size,k,total);}
  let old=srgb(bottom);
  let col=composite(old,clamp(mix(grade(src.xyz),vec3f(params[start+13]),params[start+12]),vec3f(0),vec3f(1)),mode);
  return mix(bottom,linear(clamp(col,vec3f(0),vec3f(1))),clamp(src.a*params[start+8]*coverage,0.0,1.0));

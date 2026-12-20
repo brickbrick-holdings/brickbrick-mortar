@@ -1,3 +1,14 @@
+import { wordsFor } from "./Transcript";
+import { cleanup, transcript, kinetic, ripple } from "./speechEdit";
+import {
+  audioSources,
+  beatsFor,
+  bind,
+  settings as pulseDefaults,
+  trackSource,
+  pin,
+} from "./creative";
+import { track, clip } from "./model";
 import { TemplateTools } from "./TemplateTools";
 import { historyStep } from "./session";
 import { selectedIds } from "./session";
@@ -140,7 +151,7 @@ export function Keys({ close }: { close: () => void }) {
                   provider: managed ? "deepseek" : s.provider,
                   model: managed ? "deepseek-flash" : s.model,
                   visionModel: managed
-                    ? "gemini-2.5-flash-lite"
+                    ? "gemini-3.1-flash-lite"
                     : s.visionModel,
                   speech: managed ? "local" : s.speech,
                   speechByok: managed ? false : s.speechByok,
@@ -261,6 +272,7 @@ export function Keys({ close }: { close: () => void }) {
           </label>
           <datalist id="reason-models">
             <option value="deepseek-flash" />
+            <option value="gemini-3.1-flash-lite" />
             <option value="gemini-2.5-pro" />
             <option value="gemini-2.5-flash" />
             {!s.managed && <option value="gemini-3.5-flash-lite" />}
@@ -633,7 +645,83 @@ export function Assistant({ settings }: { settings: () => void }) {
       let ops: Op[] = [],
         summary = "";
       const recipe = recipeFor(raw);
-      if (recipe && !vision) {
+      const skill = /silence.*retake|retake.*silence/i.test(raw)
+        ? "cleanup"
+        : /kinetic|word.?pop/i.test(raw) && /caption/i.test(raw)
+          ? "captions"
+          : /kick/i.test(raw) && /scale|pulse/i.test(raw)
+            ? "pulse"
+            : /auto.?reframe|reframe.*9:16/i.test(raw)
+              ? "reframe"
+              : /b.?roll/i.test(raw) && /from (the |my )?bin/i.test(raw)
+                ? "illustrate"
+                : "";
+      if (skill && !vision) {
+        if (!found) throw Error("Select a timeline clip first");
+        const c = found.c;
+        let draft: Project;
+        if (skill === "cleanup" || skill === "captions") {
+          const words = await wordsFor(base, c),
+            spans = transcript(base, c, words);
+          summary =
+            skill === "cleanup"
+              ? "Ripple speech cuts with audio crossfades"
+              : "Bold Pop captions";
+          draft = produce(base, (d) => {
+            (d.transcripts ??= {})[c.assetId!] = words;
+            if (skill === "cleanup") ripple(d, id, cleanup(base, c, spans));
+            else kinetic(d, spans, 2);
+          });
+        } else if (skill === "pulse") {
+          const a = audioSources(base).find(
+            (a) =>
+              a.start < c.start + c.duration && a.start + a.duration > c.start,
+          );
+          if (!a) throw Error("Place music under the shot first");
+          const hits = await beatsFor(base, a, ipc);
+          draft = produce(base, (d) => {
+            bind(d, id, a.id, hits, pulseDefaults);
+            if (/halation/i.test(raw))
+              bind(d, id, a.id, hits, {
+                ...pulseDefaults,
+                target: "halation",
+                amount: 22,
+              });
+          });
+          summary =
+            "Pulse scale on detected kicks" +
+            (/halation/i.test(raw) ? " and add subtle halation" : "");
+        } else if (skill === "reframe") {
+          const path = await trackSource(base, c, 0.5, 0.5, ipc);
+          draft = produce(base, (d) => pin(d, id, "", path));
+          summary = "Follow center subject in 9:16";
+        } else {
+          const options = base.assets.filter(
+            (a) => a.id !== c.assetId && a.kind === "video",
+          );
+          if (!options.length) throw Error("Import a second video for B-roll");
+          draft = produce(base, (d) => {
+            const lane = track("visual");
+            let pos = c.start;
+            for (const asset of options) {
+              const length = Math.min(
+                Math.round(asset.durationSec * d.fps),
+                Math.round(3 * d.fps),
+                c.start + c.duration - pos,
+              );
+              if (length <= 0) break;
+              lane.clips.push({
+                ...clip(asset.name, pos, length),
+                assetId: asset.id,
+              });
+              pos += length;
+            }
+            d.tracks.push(lane);
+          });
+          summary = "Overlay silent B-roll in bin order";
+        }
+        ops = [{ op: "director", project: draft, label: summary }];
+      } else if (recipe && !vision) {
         if (
           recipe === "macro.beat_montage" ||
           recipe === "match" ||

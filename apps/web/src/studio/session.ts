@@ -1,3 +1,4 @@
+import { updateBindings } from "./creative";
 import { create } from "zustand";
 import { produce } from "immer";
 import { temporal } from "zundo";
@@ -146,6 +147,8 @@ export function edit(fn: (p: Project) => void) {
     const before = useProject.getState().project;
     const p = produce(before, (d) => {
       fn(d);
+      if (before.tracks.some((t) => t.clips.some((c) => c.modulators?.length)))
+        updateBindings(d, before);
       if (
         d.editDna?.accepted === before.editDna?.accepted &&
         d.editDna?.rejected === before.editDna?.rejected
@@ -280,6 +283,7 @@ function joinNested(child: Project, n: Nest): Project {
     };
     p.assets = child.assets;
     p.shotIndex = child.shotIndex;
+    p.transcripts = child.transcripts;
   });
 }
 export function rootProject(child: Project) {
@@ -559,6 +563,9 @@ export async function resolveMedia(doc: Project) {
             }
         };
         update(d.tracks);
+        for (const sequence of d.sequences ?? []) update(sequence.tracks);
+        if (d.transcripts && replacement.id !== asset.id)
+          delete d.transcripts[asset.id];
       });
     }
   }

@@ -818,3 +818,5 @@ pub fn assemble(
         json!({"project":p,"summary":format!("{} shots on a new video track from {:.2}s, no internal gaps. {} sequence review flags.{}",n,start as f64*frame_ticks(p.fps)as f64/mortar_engine::TPS as f64,report.len(),note),"passes":2,"issues":report}),
     )
 }
+
+pub mod tracker;

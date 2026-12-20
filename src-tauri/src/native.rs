@@ -132,7 +132,7 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
         || c.contrast != 1.
         || c.saturation != 1.
         || c.temperature != 0.;
-    if c.curves.contains_key("stretchY") || primary {
+    if c.curves.contains_key("stretchY") || primary || !c.effects.is_empty() || c.pen.is_some() {
         if c.matte.is_none() {
             p.extend([0., 0., 0., 0., 0.5, 0.5, 1., 1., 0., 0., 1., 1.]);
         }
@@ -158,6 +158,72 @@ fn params(c: &Clip, t: &Timing, w: u32, h: u32, sw: u32, sh: u32, lut: &[f32]) -
                 k.high,
             ]);
             p.extend(k.knots.iter().flatten().copied());
+        }
+    }
+    let pen = c.pen.as_ref().filter(|v| v.points.len() >= 3);
+    if pen.is_some() || c.effects.iter().any(|v| v.enabled) {
+        let offset = 16 + lut.len();
+        let len = p.len() - offset;
+        p.resize(offset + 81, 0.);
+        p.extend([len as f32, t.frame.floor() as f32]);
+        for v in c.effects.iter().filter(|v| v.enabled) {
+            let amount = value(c, &format!("fx{}", v.kind), t.frame, v.amount as f64).clamp(0., 1.);
+            p.extend([
+                v.kind as f32,
+                amount as f32,
+                v.radius,
+                v.color[0],
+                v.color[1],
+                v.color[2],
+                v.smooth,
+                v.spill,
+                v.choke,
+            ]);
+        }
+        // Flatten cubic segments once per frame for the CPU and GPU winding tests.
+        if let Some(path) = pen {
+            let pts = path
+                .points
+                .iter()
+                .enumerate()
+                .map(|(i, point)| {
+                    std::array::from_fn::<_, 4, _>(|j| {
+                        value(c, &format!("pen{}", 4 * i + j), t.frame, point[j]).clamp(-4., 4.)
+                            as f32
+                    })
+                })
+                .collect::<Vec<_>>();
+            for (i, a) in pts.iter().enumerate() {
+                let b = pts[(i + 1) % pts.len()];
+                let steps = if a[2] == 0. && a[3] == 0. && b[2] == 0. && b[3] == 0. {
+                    1
+                } else {
+                    10
+                };
+                let mut prev = [a[0], a[1]];
+                for n in 1..=steps {
+                    let u = n as f32 / steps as f32;
+                    let v = 1. - u;
+                    let next = [0, 1].map(|j| {
+                        v * v * v * a[j]
+                            + 3. * v * v * u * (a[j] + a[j + 2])
+                            + 3. * v * u * u * (b[j] - b[j + 2])
+                            + u * u * u * b[j]
+                    });
+                    p.extend([
+                        11.,
+                        prev[0],
+                        prev[1],
+                        next[0],
+                        next[1],
+                        path.feather,
+                        path.expansion,
+                        path.invert as u8 as f32,
+                        (i + 1 == pts.len() && n == steps) as u8 as f32,
+                    ]);
+                    prev = next;
+                }
+            }
         }
     }
     p
@@ -578,7 +644,8 @@ pub fn export(
         .and_then(|x| x.to_str())
         .unwrap_or_default();
     let webm = ext.eq_ignore_ascii_case("webm");
-    if !webm && !ext.eq_ignore_ascii_case("mp4") {
+    let audio_only = matches!(ext, "wav" | "flac" | "aac");
+    if !audio_only && !webm && !ext.eq_ignore_ascii_case("mp4") {
         return Err("Use MP4 or WebM".into());
     }
     let file = tempfile::Builder::new()
@@ -603,6 +670,28 @@ pub fn export(
         }
         gain = meter.gain()?;
         scene = Scene::default();
+    }
+    if audio_only {
+        let mut sink = mortar_codecs::software::stems::Sink::new(
+            std::io::BufWriter::new(std::fs::File::create(&file).map_err(msg)?),
+            ext,
+        )
+        .map_err(msg)?;
+        for f in 0..n {
+            canceled()?;
+            let mut pcm = scene.bus.mix(|id| st.source(id), &p, f)?;
+            for v in &mut pcm {
+                *v *= gain
+            }
+            sink.send(&pcm).map_err(msg)?;
+            if f % 10 == 0 {
+                let _ = app.emit("render-progress", (f + 1) as f64 / n as f64);
+            }
+        }
+        sink.finish().map_err(msg)?;
+        canceled()?;
+        file.persist(&path).map_err(msg)?;
+        return Ok(());
     }
     if webm {
         let sink = crate::webm::Sink::open(app, &file, w, h, p.fps, n as usize)?;

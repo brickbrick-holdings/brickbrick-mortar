@@ -790,6 +790,7 @@ export function Monitor() {
           <option>Transform</option>
           <option>Crop</option>
           <option>Mask</option>
+          <option>Pen mask</option>
         </select>
         <select
           value={zoom}

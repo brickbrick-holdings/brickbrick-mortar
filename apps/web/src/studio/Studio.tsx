@@ -1,3 +1,5 @@
+import { Transcript } from "./Transcript";
+import "./creative.css";
 import { rangeProject } from "./range";
 import "./studio10.css";
 import { WorkspaceButtons, Deck, Splitter } from "./WorkspaceLayout";
@@ -274,6 +276,7 @@ function Library() {
             </button>
             {s.bin === "Captions" && (
               <>
+                <Transcript key={s.selected} />
                 <button
                   onClick={() =>
                     window.dispatchEvent(new Event("mortar-captions"))
@@ -306,6 +309,9 @@ function Export({ close, p }: { close: () => void; p: Project }) {
     ref = useRef<HTMLDialogElement>(null),
     [size, S] = useState(0),
     [format, F] = useState("mp4"),
+    [stem, Stem] = useState(""),
+    [crf, Crf] = useState(22),
+    [kbps, Kbps] = useState(0),
     [cap, C] = useState(true),
     [normalize, N] = useState(false),
     [quality, SetQuality] = useState("Balanced"),
@@ -315,6 +321,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
     [err, E] = useState("");
   const { rangeIn, rangeOut } = useUI.getState(),
     [useRange, Range] = useState(false);
+  const audioOnly = ["wav", "flac", "aac"].includes(format);
   const busy = progress >= 0 && progress < 1;
   useEffect(() => {
     ref.current?.showModal();
@@ -329,7 +336,15 @@ function Export({ close, p }: { close: () => void; p: Project }) {
     try {
       E("");
       const out = useRange ? rangeProject(p, rangeIn, rangeOut) : clone(p);
-      conform(out, fps);
+      if (audioOnly && stem) {
+        if (!out.tracks.find((t) => t.id === stem)?.clips.length)
+          throw Error("That audio track is empty in this range");
+        for (const t of out.tracks) {
+          t.muted = t.id !== stem;
+          t.solo = t.id === stem;
+        }
+      }
+      conform(out, audioOnly ? p.fps : fps);
       out.aspect = aspect;
       out.width = width;
       out.height = height;
@@ -363,6 +378,7 @@ function Export({ close, p }: { close: () => void; p: Project }) {
           normalize,
           portable,
           quality,
+          ...(portable && quality === "Custom" ? { crf, kbps } : {}),
         })
           .then(() => ui({ status: "Exported " + path }))
           .catch((e) => ui({ status: String(e) }))
@@ -482,11 +498,33 @@ function Export({ close, p }: { close: () => void; p: Project }) {
           Format
           <select value={format} onChange={(e) => F(e.target.value)}>
             <option value="mp4">MP4 / H.264</option>
+            {!useUI.getState().legacy && (
+              <>
+                <option value="wav">WAV / 24-bit PCM</option>
+                <option value="flac">FLAC / 24-bit</option>
+                <option value="aac">AAC / ADTS</option>
+              </>
+            )}
             <option value="webm">
               {useUI.getState().legacy ? "WebM / VP9" : "WebM / VP8 + Opus"}
             </option>
           </select>
         </label>
+        {audioOnly && (
+          <label>
+            Audio source
+            <select value={stem} onChange={(e) => Stem(e.target.value)}>
+              <option value="">Master mix</option>
+              {p.tracks
+                .filter((t) => t.kind === "audio")
+                .map((t, i) => (
+                  <option key={t.id} value={t.id}>
+                    A{i + 1} · {t.clips[0]?.name ?? "Empty"}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
         {!useUI.getState().legacy && format === "mp4" && (
           <label className="check">
             <input
@@ -504,20 +542,46 @@ function Export({ close, p }: { close: () => void; p: Project }) {
               value={quality}
               onChange={(e) => SetQuality(e.target.value)}
             >
-              {["Draft", "Balanced", "High", "Archival"].map((q) => (
+              {["Draft", "Balanced", "High", "Archival", "Custom"].map((q) => (
                 <option key={q}>{q}</option>
               ))}
             </select>
           </label>
         )}
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={cap}
-            onChange={(e) => C(e.target.checked)}
-          />
-          Burn captions
-        </label>
+        {portable && format === "mp4" && quality === "Custom" && (
+          <>
+            <label>
+              CRF (14 to 36)
+              <input
+                type="number"
+                min={14}
+                max={36}
+                value={crf}
+                onChange={(e) => Crf(+e.target.value)}
+              />
+            </label>
+            <label>
+              Target kbps (0 for CRF)
+              <input
+                type="number"
+                min={0}
+                max={200000}
+                value={kbps}
+                onChange={(e) => Kbps(+e.target.value)}
+              />
+            </label>
+          </>
+        )}
+        {!audioOnly && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={cap}
+              onChange={(e) => C(e.target.checked)}
+            />
+            Burn captions
+          </label>
+        )}
         <label className="check">
           <input
             type="checkbox"
@@ -668,7 +732,7 @@ export default function Studio() {
         modal ||
         document.querySelector("dialog[open]") ||
         (e.target as HTMLElement)?.closest(
-          "input,textarea,select,[contenteditable=true]",
+          "input,textarea,select,[contenteditable=true],.words11",
         )
       )
         return;

@@ -1,0 +1,135 @@
+.speech11,
+.bind11 {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-block: 8px;
+  border-block: 1px solid var(--line);
+}
+.speech11 h3,
+.bind11 summary,
+.speech11 summary {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 560;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.speech11 details,
+.bind11 summary {
+  cursor: pointer;
+}
+.speech11 label,
+.bind11 label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-block: 4px;
+}
+.speech11 input,
+.bind11 input {
+  max-width: 76px;
+}
+.speech11 select,
+.bind11 select,
+.speech11 button,
+.bind11 button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 26px;
+}
+.words11 {
+  padding: 4px;
+  border-radius: 6px;
+  background: var(--well);
+  max-height: 220px;
+  overflow: auto;
+}
+.library3 .words11 button {
+  display: inline-block;
+  width: auto;
+  min-width: 0;
+  padding: 2px 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border: 1px solid transparent;
+  font-size: 13px;
+}
+.words11 button[aria-pressed="true"] {
+  background: var(--panel-elevated);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.sequences11 {
+  display: flex;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--well);
+  padding: 2px;
+  max-width: 28vw;
+  overflow-x: auto;
+  flex-shrink: 0;
+  align-items: center;
+}
+.nle .sequences11 button[aria-pressed="true"] {
+  background: var(--panel-elevated);
+  color: var(--ink);
+  font-weight: 560;
+  opacity: 1;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  box-shadow: var(--rise);
+  cursor: default;
+}
+.nle .sequences11 select {
+  width: 30px;
+  min-width: 30px;
+  padding: 0;
+}
+canvas.pick11 {
+  cursor: crosshair !important;
+}
+.bind11[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.unit11 {
+  border-top: 1px solid var(--line);
+  padding: 4px 0;
+}
+.unit11 > div {
+  display: flex;
+  gap: 4px;
+}
+.unit11 > div > button:first-child {
+  flex: 1;
+}
+.unit11 button {
+  padding: 2px 5px;
+}
+.unit11 input[type="range"] {
+  min-width: 0;
+  flex: 1;
+}
+
+.overlay10.pen11 {
+  pointer-events: all;
+  touch-action: none;
+  cursor: crosshair;
+}
+.overlay10.pen11 path {
+  pointer-events: none;
+  stroke-width: 1.5px;
+}
+.overlay10.pen11 circle {
+  cursor: move;
+  pointer-events: all;
+}

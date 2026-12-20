@@ -452,7 +452,7 @@ async fn probe_media(st: State<'_, Studio>, id: String) -> R<Value> {
 }
 #[tauri::command]
 async fn choose_export(name: String, format: String) -> R<Option<PathBuf>> {
-    if !["mp4", "webm"].contains(&format.as_str()) {
+    if !["mp4", "webm", "wav", "flac", "aac"].contains(&format.as_str()) {
         return Err("Unknown format".into());
     }
     Ok(rfd::AsyncFileDialog::new()
@@ -477,6 +477,8 @@ async fn export_project(
     normalize: bool,
     portable: Option<bool>,
     quality: Option<String>,
+    crf: Option<u8>,
+    kbps: Option<u32>,
 ) -> R<()> {
     let _lock = st
         .render
@@ -495,7 +497,15 @@ async fn export_project(
                 captions,
                 normalize,
                 portable.unwrap_or(false),
-                mortar_codecs::software::Quality::parse(quality.as_deref().unwrap_or("Balanced"))?,
+                match (crf, kbps.unwrap_or(0)) {
+                    (Some(crf @ 14..=36), kbps @ 0..=200000) => {
+                        mortar_codecs::software::Quality::Custom { crf, kbps }
+                    }
+                    (None, 0) => mortar_codecs::software::Quality::parse(
+                        quality.as_deref().unwrap_or("Balanced"),
+                    )?,
+                    _ => return Err("Invalid CRF or bitrate".into()),
+                },
             )
         })
         .await
@@ -595,6 +605,78 @@ async fn detect_beats(st: State<'_, Studio>, id: String, start: f64, duration: f
         .iter()
         .map(|v| v.seconds)
         .collect())
+}
+#[tauri::command]
+async fn align_audio(
+    st: State<'_, Studio>,
+    a: String,
+    b: String,
+    start_a: f64,
+    start_b: f64,
+    duration: f64,
+) -> R<f64> {
+    if !(0.5..=90.).contains(&duration)
+        || ![start_a, start_b].iter().all(|v| v.is_finite() && *v >= 0.)
+    {
+        return Err("Invalid audio range".into());
+    }
+    let (a, b) = (st.source(&a)?, st.source(&b)?);
+    tokio::task::spawn_blocking(move || {
+        let a = mortar_codecs::pcm(&a, start_a, duration)?;
+        let b = mortar_codecs::pcm(&b, start_b, duration)?;
+        mortar_context::tracker::offset(&a, &b)
+    })
+    .await
+    .map_err(msg)?
+}
+#[tauri::command]
+async fn track_point(
+    st: State<'_, Studio>,
+    id: String,
+    start: f64,
+    frames: usize,
+    step: f64,
+    x: f32,
+    y: f32,
+) -> R<Vec<[f32; 3]>> {
+    if !(1..=4096).contains(&frames)
+        || !(0.00001..=4.).contains(&step)
+        || !start.is_finite()
+        || start < 0.
+    {
+        return Err("Track a continuous shot up to 4096 frames".into());
+    }
+    let path = st.source(&id)?;
+    tokio::task::spawn_blocking(move || {
+        let mut reader = mortar_codecs::Reader::open(&path)?;
+        let mut tracker = None;
+        let mut result = Vec::with_capacity(frames);
+        for n in 0..frames {
+            let frame = reader.at(start + step * n as f64)?;
+            let w = 320usize;
+            let h =
+                ((frame.height() as usize * w / frame.width() as usize).clamp(32, 640)) as usize;
+            let mut pixels = Vec::with_capacity(w * h);
+            for b in 0..h {
+                for a in 0..w {
+                    let v = frame.get_pixel(
+                        (a * frame.width() as usize / w) as u32,
+                        (b * frame.height() as usize / h) as u32,
+                    );
+                    pixels.push(
+                        ((v[0] as u32 * 54 + v[1] as u32 * 183 + v[2] as u32 * 19) >> 8) as u8,
+                    );
+                }
+            }
+            if tracker.is_none() {
+                tracker = Some(mortar_context::tracker::Tracker::new(&pixels, w, x, y)?)
+            }
+            result.push(tracker.as_mut().unwrap().step(&pixels)?);
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(msg)?
 }
 #[tauri::command]
 async fn classify_beats(
@@ -963,6 +1045,8 @@ fn main() {
             test_provider,
             assistant_edits,
             inspect_frame,
+            align_audio,
+            track_point,
             transcribe_clip,
             detect_beats,
             classify_beats,

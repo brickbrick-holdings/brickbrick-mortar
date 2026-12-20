@@ -113,7 +113,7 @@ impl Settings {
                 speech: "local".into(),
                 speech_model: tiny(),
                 speech_byok: false,
-                vision_model: "gemini-2.5-flash-lite".into(),
+                vision_model: "gemini-3.1-flash-lite".into(),
                 keys: BTreeMap::new(),
             });
         }
@@ -614,6 +614,11 @@ pub async fn grade_vision(root: &Path, s: &Settings, images: Vec<Vec<u8>>) -> R<
         return Err("Invalid vision model ID".into());
     }
     let local = s.provider == "local" && s.local_url.trim_end_matches('/').ends_with("/v1beta");
+    let model = if !local && model == "gemini-2.5-flash-lite" {
+        "gemini-3.1-flash-lite"
+    } else {
+        model
+    };
     let endpoint = if local {
         let u = reqwest::Url::parse(&s.local_url).map_err(msg)?;
         if !matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))

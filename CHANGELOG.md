@@ -1,5 +1,12 @@
 # What’s new in Mortar
 
+## In development
+
+- Click a transcript word to hear the cut at that point. Select a phrase and press Delete to ripple linked audio and video together.
+- Turn speech into word-timed titles, or map a kick, snare, hi-hat or the energy of a recording to editable visual keyframes.
+- Arrange effects in the Inspector, draw a mask in the Program monitor and follow a point with a title or portrait crop.
+- Keep alternate cuts in a single project. Align a second recording by waveform and export an individual track as WAV, FLAC or AAC.
+
 ## [0.10.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0)
 
 **Play the cut at full resolution.** The new preview pipeline keeps the picture moving as you grade, scrub and compare shots. Use the split view to see the original beside your adjustments.

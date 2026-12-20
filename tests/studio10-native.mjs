@@ -420,6 +420,93 @@ export async function check({ root, invoke, page, pid }) {
         .poll(async () => track(await state()).clips[0].look)
         .toEqual(current.look);
       console.log("PASS photo grade and single undo", ext);
+      if (ext === "png" && process.argv.includes("--live-grade")) {
+        const localUrl = process.env.MORTAR_QA_GEMINI_URL;
+        assert.match(localUrl, /^http:\/\/127\.0\.0\.1:\d+\/v1beta$/);
+        await invoke("set_settings", {
+          settings: {
+            provider: "local",
+            localUrl,
+            visionModel: "gemini-3.1-flash-lite",
+            model: "local",
+            speech: "local",
+            speechModel: "tiny.en",
+            keys: {},
+            managed: false,
+            thinkingBudget: -1,
+          },
+        });
+        await btn("Video").click();
+        await btn("Color").click();
+        await page.getByLabel("AI Refine Grade").check();
+        await btn("Match Reference Image").click();
+        dialog(ref);
+        const selected = async () => track(await state()).clips[0];
+        await expect
+          .poll(async () => (await selected()).look, { timeout: 90000 })
+          .toEqual(matched.look);
+        const live = await selected();
+        assert.notDeepEqual(
+          [
+            live.exposure,
+            live.temperature,
+            live.contrast,
+            live.saturation,
+            live.wheels,
+          ],
+          [
+            matched.exposure,
+            matched.temperature,
+            matched.contrast,
+            matched.saturation,
+            matched.wheels,
+          ],
+          "Live response did not change the offline grade",
+        );
+        await btn("Export as .cube LUT").click();
+        dialog("refined.cube");
+        await expect
+          .poll(() => existsSync(join(root, "refined.cube")))
+          .toBe(true);
+        const parse = async (name) =>
+          (await readFile(join(root, name), "utf8"))
+            .trim()
+            .split(/\r?\n/)
+            .slice(3)
+            .map((line) => line.split(" ").map(Number));
+        const lab = (rgb) => {
+          const [r, g, b] = rgb.map((v) =>
+            v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4,
+          );
+          const [x, y, z] = [
+            (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047,
+            0.2126729 * r + 0.7151522 * g + 0.072175 * b,
+            (0.0193339 * r + 0.119192 * g + 0.9503041 * b) / 1.08883,
+          ].map((n) =>
+            n > 216 / 24389 ? Math.cbrt(n) : (n * 841) / 108 + 4 / 29,
+          );
+          return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+        };
+        const before = (await parse("match.cube")).map(lab),
+          after = (await parse("refined.cube")).map(lab);
+        assert.equal(after.length, 17 ** 3);
+        const delta =
+          before.reduce(
+            (a, v, i) => a + Math.hypot(...v.map((x, j) => x - after[i][j])),
+            0,
+          ) / before.length;
+        assert.ok(delta > 0.001 && Number.isFinite(delta));
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.keyboard.press("Control+z");
+        await expect.poll(selected).toEqual(current);
+        console.log(
+          "PASS live reference photo, one undo, cube entries",
+          after.length,
+          "mean CIE76 change",
+          delta.toFixed(4),
+        );
+        return;
+      }
     }
     console.log("PASS 4913 LUT entries, PNG, JPEG and WebP via native pickers");
     await (

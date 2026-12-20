@@ -1,3 +1,4 @@
+import { Sequences } from "./CreativeControls";
 import { replaceSlot } from "./template";
 import { marks, drumColors, type Filter } from "./rhythm";
 import { flushSync } from "react-dom";
@@ -1696,7 +1697,7 @@ export function Timeline() {
             <b>{s.nest}</b>
           </div>
         ) : (
-          <strong>Timeline</strong>
+          <Sequences />
         )}
         {p.tracks.some((t) => t.clips.some((c) => c.beatMarks?.length)) && (
           <select

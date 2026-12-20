@@ -76,7 +76,25 @@ export type ColorCurves = {
   low: number;
   high: number;
 };
+export type EffectUnit = {
+  kind: number;
+  enabled: boolean;
+  amount: number;
+  radius: number;
+  color: number[];
+  smooth: number;
+  spill: number;
+  choke: number;
+};
 export type Clip = {
+  modulators?: (import("./creative").Binding & { audio: string })[];
+  pen?: {
+    points: number[][];
+    feather: number;
+    expansion: number;
+    invert: boolean;
+  };
+  effects?: EffectUnit[];
   colorCurves?: ColorCurves;
   placeholder?: PlaceholderMeta;
   matte?: Matte;
@@ -182,6 +200,18 @@ export type Join = {
 export type Project = {
   master?: Strip;
   editDna?: Record<string, string | number>;
+  transcripts?: Record<string, { word: string; start: number; end: number }[]>;
+  sequences?: {
+    name: string;
+    tracks: Track[];
+    markers: Marker[];
+    transitions: Join[];
+    width: number;
+    height: number;
+    aspect: Project["aspect"];
+    master?: Strip;
+  }[];
+  sequenceName?: string;
   shotIndex?: Record<string, Shot[]>;
   version: 3;
   schemaVersion: 4;

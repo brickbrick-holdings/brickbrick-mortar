@@ -291,7 +291,122 @@ pub fn layer(bg: &[u8], src: &[u8], p: &[f32]) -> Result<Vec<u8>, String> {
             }
             fg[3] = sum[3] / total;
         }
-        let fg_rgb = grade(p, [fg[0], fg[1], fg[2]]);
+        let mut base = p;
+        if extra.len() >= 92 {
+            base = &p[..p.len() - extra.len() + (extra[81] as usize).min(81)];
+            let mut inside = false;
+            let mut dist = 1e9f32;
+            for v in extra[83..].chunks_exact(9) {
+                if v[0] == 11. {
+                    let (dx, dy) = (x / sw as f32 - v[1], y / sh as f32 - v[2]);
+                    let (ex, ey) = (v[3] - v[1], v[4] - v[2]);
+                    let t = ((dx * ex + dy * ey) / (ex * ex + ey * ey).max(1e-12)).clamp(0., 1.);
+                    dist = dist.min((dx - ex * t).powi(2) + (dy - ey * t).powi(2));
+                    if (v[2] > y / sh as f32) != (v[4] > y / sh as f32) && dx < ex * dy / ey {
+                        inside = !inside;
+                    }
+                    if v[8] > 0. {
+                        let sd = if inside { dist.sqrt() } else { -dist.sqrt() } + v[6];
+                        let f = (0.5 + sd / (2. * v[5].max(0.00001))).clamp(0., 1.);
+                        let a = f * f * (3. - 2. * f);
+                        fg[3] *= if v[7] > 0. { 1. - a } else { a };
+                    }
+                    continue;
+                }
+                let kind = v[0] as u8;
+                let amt = v[1];
+                let r = v[2];
+                let key = &v[3..6];
+                if amt == 0. {
+                    continue;
+                }
+                let (u, vv) = (x / sw as f32 - 0.5, y / sh as f32 - 0.5);
+                match kind {
+                    1 => {
+                        let d = ((0..3).map(|i| (fg[i] - key[i]).powi(2)).sum::<f32>()).sqrt()
+                            * 0.57735027;
+                        let z = ((d - amt - v[8] * 0.2) / v[6].max(0.001)).clamp(0., 1.);
+                        let a = z * z * (3. - 2. * z);
+                        fg[3] *= a;
+                        let avg = (fg[0] + fg[1] + fg[2]) / 3.;
+                        for i in 0..3 {
+                            fg[i] = mix(fg[i], fg[i].min(avg), key[i] * v[7] * (1. - a))
+                        }
+                    }
+                    2 => {
+                        for c in &mut fg[..3] {
+                            *c *= 1. - amt * ((u * u + vv * vv) * 2.4).clamp(0., 1.)
+                        }
+                    }
+                    3 => {
+                        let mut h = (x as u32)
+                            .wrapping_mul(1664525)
+                            .wrapping_add((y as u32).wrapping_mul(1013904223))
+                            .wrapping_add((extra[82] as u32).wrapping_mul(2246822519));
+                        h = (h ^ (h >> 16)).wrapping_mul(2246822519);
+                        h ^= h >> 13;
+                        let l = (fg[0] * 0.2126 + fg[1] * 0.7152 + fg[2] * 0.0722).clamp(0., 1.);
+                        for c in &mut fg[..3] {
+                            *c += ((h & 65535) as f32 / 65535. - 0.5) * amt * (l * (1. - l)).sqrt()
+                        }
+                    }
+                    4 => {
+                        fg[0] = mix(fg[0], sample(x + u * r, y + vv * r)[0], amt);
+                        fg[2] = mix(fg[2], sample(x - u * r, y - vv * r)[2], amt)
+                    }
+                    5 => {
+                        let a = sample(x - r, y - r)[3] * amt * (1. - fg[3]);
+                        for i in 0..3 {
+                            fg[i] = (fg[i] * fg[3] + key[i] * a) / (fg[3] + a).max(0.00001)
+                        }
+                        fg[3] += a;
+                    }
+                    6 | 7 => {
+                        let t = v[6] * std::f32::consts::TAU;
+                        let (dx, dy) = if kind == 7 {
+                            (u, vv)
+                        } else {
+                            (t.cos(), t.sin())
+                        };
+                        let mut acc = [0.; 3];
+                        for n in -4..=4 {
+                            let a =
+                                sample(x + dx * r * n as f32 * 0.25, y + dy * r * n as f32 * 0.25);
+                            for i in 0..3 {
+                                acc[i] += a[i]
+                            }
+                        }
+                        for i in 0..3 {
+                            fg[i] = mix(fg[i], acc[i] / 9., amt)
+                        }
+                    }
+                    _ => {
+                        let a = sample(x + r, y);
+                        let b = sample(x - r, y);
+                        let c = sample(x, y + r);
+                        let d = sample(x, y - r);
+                        let avg: [f32; 3] =
+                            std::array::from_fn(|i| (a[i] + b[i] + c[i] + d[i]) * 0.25);
+                        let halo = ((avg[0] - fg[0]) * 0.3
+                            + (avg[1] - fg[1]) * 0.6
+                            + (avg[2] - fg[2]) * 0.1)
+                            .max(0.);
+                        for i in 0..3 {
+                            fg[i] += amt
+                                * match kind {
+                                    8 => fg[i] - avg[i],
+                                    9 => (avg[i] - 0.42).max(0.),
+                                    _ => halo * [1., 0.21, 0.04][i],
+                                }
+                        }
+                    }
+                }
+                for c in &mut fg[..3] {
+                    *c = c.clamp(0., 1.)
+                }
+            }
+        }
+        let fg_rgb = grade(base, [fg[0], fg[1], fg[2]]);
         let rgb = blend(
             std::array::from_fn(|k| dst[k] as f32 / 255.),
             fg_rgb.map(|v| mix(v, p[13], p[12]).clamp(0., 1.)),

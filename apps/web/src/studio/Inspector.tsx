@@ -1,3 +1,4 @@
+import { CreativeControls } from "./CreativeControls";
 import { MatchReference } from "./MatchReference";
 import { MatteControls } from "./MatteControls";
 import { openNest, paths } from "./session";
@@ -171,117 +172,60 @@ export function Inspector() {
           </button>
         ))}
       </div>
-      <details key={active} open className="section11"><summary>{active} controls</summary><fieldset disabled={t.locked}>
-        {active === "Audio" ? (
-          <>
-            <label>
-              Fill channel
-              <select
-                aria-label="Fill channel"
-                value={target.fill}
-                onChange={(e) => field("fill", e.target.value)}
-              >
-                {Object.entries({
-                  stereo: "Stereo (Default)",
-                  leftFromRight: "Fill Left with Right",
-                  rightFromLeft: "Fill Right with Left",
-                  mono: "Mix to Mono",
-                }).map(([v, n]) => (
-                  <option value={v} key={v}>
-                    {n}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {range("Gain (dB)", "gainDb", -24, 24, 0.1)}
-            {range("Pan", "pan", -1, 1, 0.01)}
-            <label>
-              Fade curve
-              <select
-                value={target.fadeCurve || "linear"}
-                onChange={(e) => field("fadeCurve", e.target.value)}
-              >
-                <option value="linear">Linear</option>
-                <option value="exponential">Exponential</option>
-                <option value="logarithmic">Logarithmic</option>
-              </select>
-            </label>
-            {fades}{" "}
-            <button
-              disabled={busy}
-              onClick={async () => {
-                B(true);
-                try {
-                  const gain = await ipc<number>("normal_gain", {
-                    id: target.assetId,
-                    start: target.sourceIn,
-                    duration: (target.duration * target.speed) / p.fps,
-                    fill: target.fill,
-                    pan: target.pan,
-                  });
-                  field("gainDb", gain);
-                } catch (e) {
-                  error(e);
-                } finally {
-                  B(false);
-                }
-              }}
-            >
-              {busy ? "Measuring…" : "Normalize to -1 dBFS"}
-            </button>
-            <details>
-              <summary>Voice master</summary>
-              {(
-                [
-                  ["hz", "EQ frequency (Hz)", 30, 16000, 1],
-                  ["q", "Q", 0.1, 12, 0.1],
-                  ["gain", "EQ gain (dB)", -18, 18, 0.1],
-                  ["threshold", "Compressor threshold (dB)", -60, 0, 1],
-                ] as const
-              ).map(([k, name, min, max, step]) => (
-                <ScrubInput
-                  key={k}
-                  label={name}
-                  min={min}
-                  max={max}
-                  step={step}
-                  reset={{ hz: 2700, q: 1, gain: 2, threshold: -18 }[k]}
-                  value={eq[k]}
-                  change={(v) => Eq({ ...eq, [k]: v })}
-                />
-              ))}
-              <p>
-                4:1 compression, -1 dB ceiling. Creates an editable copy and
-                measures the full source.
-              </p>
+      {active === "Video" && !t.locked && (
+        <CreativeControls key={id} c={c} p={p} />
+      )}
+      <details key={active} open className="section11">
+        <summary>{active} controls</summary>
+        <fieldset disabled={t.locked}>
+          {active === "Audio" ? (
+            <>
+              <label>
+                Fill channel
+                <select
+                  aria-label="Fill channel"
+                  value={target.fill}
+                  onChange={(e) => field("fill", e.target.value)}
+                >
+                  {Object.entries({
+                    stereo: "Stereo (Default)",
+                    leftFromRight: "Fill Left with Right",
+                    rightFromLeft: "Fill Right with Left",
+                    mono: "Mix to Mono",
+                  }).map(([v, n]) => (
+                    <option value={v} key={v}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {range("Gain (dB)", "gainDb", -24, 24, 0.1)}
+              {range("Pan", "pan", -1, 1, 0.01)}
+              <label>
+                Fade curve
+                <select
+                  value={target.fadeCurve || "linear"}
+                  onChange={(e) => field("fadeCurve", e.target.value)}
+                >
+                  <option value="linear">Linear</option>
+                  <option value="exponential">Exponential</option>
+                  <option value="logarithmic">Logarithmic</option>
+                </select>
+              </label>
+              {fades}{" "}
               <button
                 disabled={busy}
                 onClick={async () => {
                   B(true);
                   try {
-                    const { asset, lufs } = await ipc<{
-                      asset: Asset;
-                      lufs: number | null;
-                    }>("master_audio", { id: target.assetId, ...eq });
-                    await paths([asset]);
-                    if (useProject.getState().project !== p)
-                      throw Error("Timeline changed. Try again.");
-                    if (
-                      edit((d) => {
-                        const h = locate(d, target.id)!;
-                        if (h.t.locked) throw Error("Unlock the audio track");
-                        if (!d.assets.some((a) => a.id === asset.id))
-                          d.assets.push(asset);
-                        h.c.assetId = asset.id;
-                        h.c.name = asset.name;
-                      })
-                    )
-                      ui({
-                        status:
-                          lufs == null
-                            ? "Too short or silent for integrated loudness"
-                            : lufs.toFixed(1) + " LUFS integrated",
-                      });
+                    const gain = await ipc<number>("normal_gain", {
+                      id: target.assetId,
+                      start: target.sourceIn,
+                      duration: (target.duration * target.speed) / p.fps,
+                      fill: target.fill,
+                      pan: target.pan,
+                    });
+                    field("gainDb", gain);
                   } catch (e) {
                     error(e);
                   } finally {
@@ -289,322 +233,389 @@ export function Inspector() {
                   }
                 }}
               >
-                Apply to a copy
+                {busy ? "Measuring…" : "Normalize to -1 dBFS"}
               </button>
-            </details>
-          </>
-        ) : active === "Speed" ? (
-          <>
-            <Graph
-              key={"speed" + c.id}
-              c={c}
-              frame={relative}
-              speed
-              write={field}
-            />
-            <label>
-              Speed multiplier
-              <input
-                aria-label="Speed multiplier"
-                type="number"
-                min={0.25}
-                max={4}
-                step={0.05}
-                key={c.id + c.speed}
-                defaultValue={c.speed}
-                onBlur={(e) => {
-                  if (!edit((p) => retime(p, id, { speed: +e.target.value })))
-                    e.target.value = String(c.speed);
-                }}
-              />
-            </label>
-            {(["maintainPitch", "reverse"] as const).map((k) => (
-              <label className="check" key={k}>
-                <input
-                  type="checkbox"
-                  checked={c[k]}
-                  onChange={(e) =>
-                    edit((p) => retime(p, id, { [k]: e.target.checked }))
-                  }
-                />
-                {k === "reverse" ? "Reverse clip" : "Maintain pitch"}
-              </label>
-            ))}
-          </>
-        ) : active === "Color" ? (
-          <>
-            {c.assetId && (
-              <MatchReference key={c.id} c={c} p={p} at={relative} />
-            )}
-            <label>
-              Film look
-              <select
-                value={c.look || ""}
-                onChange={(e) => field("look", e.target.value)}
-              >
-                <option value="">None</option>
-                {Object.entries({
-                  clean: "Clean Rec.709",
-                  warm: "Warm Film",
-                  cool: "Cool Matte",
-                  mono: "High Contrast B&W",
-                  ...(c.lookName && c.look?.length === 64
-                    ? { [c.look]: c.lookName }
-                    : {}),
-                }).map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              onClick={async () => {
-                try {
-                  const v = await ipc<[string, string] | null>("import_look");
-                  if (v)
-                    edit((p) => {
-                      const h = locate(p, c.id);
-                      if (!h || h.t.locked) throw Error("Unlock the track");
-                      h.c.look = v[0];
-                      h.c.lookName = v[1];
-                    });
-                } catch (e) {
-                  error(e);
-                }
-              }}
-            >
-              Import .cube LUT
-            </button>
-            {c.look && (
-              <AnimatedInput
-                c={c}
-                axis="intensity"
-                write={field}
-                frame={relative}
-                label="LUT intensity"
-                min={0}
-                max={1}
-                step={0.01}
-                reset={1}
-                value={c.intensity ?? 1}
-                change={(v) => field("intensity", v)}
-              />
-            )}
-            {c.adjustment && (
-              <button
-                onClick={() =>
-                  edit((p) => {
-                    const h = locate(p, c.id)!;
-                    if (h.t.locked) throw Error("Unlock the track");
-                    const span = Math.min(h.c.duration, Math.round(p.fps));
-                    for (let i = 0; i < span; i += 2)
-                      setTransform(h.c, {
-                        frame: i,
-                        x: 0.5 + Math.sin(i * 7) * 0.019 * (1 - i / span),
-                        y: 0.5 + Math.cos(i * 11) * 0.013 * (1 - i / span),
-                        rotation: Math.sin(i) * 1.2 * (1 - i / span),
-                        scale: 1.06,
-                      });
-                    setTransform(h.c, {
-                      frame: span - 1,
-                      x: 0.5,
-                      y: 0.5,
-                      scale: 1,
-                      rotation: 0,
-                    });
-                  })
-                }
-              >
-                Apply camera shake
-              </button>
-            )}
-            <ColorSplines c={c} write={field} />
-            <Wheels c={c} write={field} frame={relative} />
-            {range("Exposure (EV)", "exposure", -3, 3, 0.05)}
-            {range("Contrast", "contrast", 0, 3, 0.01)}
-            {range("Saturation", "saturation", 0, 3, 0.01)}
-            {range("Temperature", "temperature", -1, 1, 0.01)}
-          </>
-        ) : (
-          <>
-            {c.text !== null && (
-              <>
-                <label>
-                  Layer text
-                  <textarea
-                    aria-label="Layer text"
-                    value={c.text}
-                    onChange={(e) =>
-                      field("text", e.target.value.slice(0, 2000))
-                    }
+              <details>
+                <summary>Voice master</summary>
+                {(
+                  [
+                    ["hz", "EQ frequency (Hz)", 30, 16000, 1],
+                    ["q", "Q", 0.1, 12, 0.1],
+                    ["gain", "EQ gain (dB)", -18, 18, 0.1],
+                    ["threshold", "Compressor threshold (dB)", -60, 0, 1],
+                  ] as const
+                ).map(([k, name, min, max, step]) => (
+                  <ScrubInput
+                    key={k}
+                    label={name}
+                    min={min}
+                    max={max}
+                    step={step}
+                    reset={{ hz: 2700, q: 1, gain: 2, threshold: -18 }[k]}
+                    value={eq[k]}
+                    change={(v) => Eq({ ...eq, [k]: v })}
                   />
-                </label>
-                <FontPicker
-                  id={c.fontId || ""}
-                  choose={(id) => field("fontId", id)}
-                />
-                {range("Size", "fontSize", 8, 300, 1)}
-                <input
-                  type="color"
-                  aria-label="Text color"
-                  value={c.color}
-                  onChange={(e) => field("color", e.target.value)}
-                />
-              </>
-            )}
-            {!!c.motion?.length && (
-              <select
-                aria-label="Transform keyframes"
-                value={
-                  c.motion.some((k) => k.frame === relative) ? relative : ""
-                }
-                onChange={(e) =>
-                  ui({
-                    frame: c.start + Number(e.target.value),
-                    playing: false,
-                  })
-                }
-              >
-                <option value="" disabled>
-                  Motion keys
-                </option>
-                {c.motion.map((k) => (
-                  <option key={k.frame} value={k.frame}>
-                    Frame {c.start + k.frame}
-                  </option>
                 ))}
-              </select>
-            )}
-            {(["scale", "rotation", "x", "y"] as const).map((k) => {
-              const label = {
-                scale: "Scale",
-                rotation: "Rotation",
-                x: "Horizontal position",
-                y: "Vertical position",
-              }[k];
-              const [min, max, step] =
-                k === "scale"
-                  ? [0.05, 8, 0.01]
-                  : k === "rotation"
-                    ? [-360, 360, 0.1]
-                    : [-8, 9, 0.01];
-              return (
-                <AnimatedInput
-                  key={k}
-                  c={c}
-                  axis={k}
-                  write={field}
-                  frame={keyframe}
-                  label={label}
-                  min={min}
-                  max={max}
-                  step={step}
-                  reset={k === "scale" ? 1 : k === "rotation" ? 0 : 0.5}
-                  value={pose[k]}
-                  change={(v) => {
-                    if (k !== "rotation") field(k, v);
+                <p>
+                  4:1 compression, -1 dB ceiling. Creates an editable copy and
+                  measures the full source.
+                </p>
+                <button
+                  disabled={busy}
+                  onClick={async () => {
+                    B(true);
+                    try {
+                      const { asset, lufs } = await ipc<{
+                        asset: Asset;
+                        lufs: number | null;
+                      }>("master_audio", { id: target.assetId, ...eq });
+                      await paths([asset]);
+                      if (useProject.getState().project !== p)
+                        throw Error("Timeline changed. Try again.");
+                      if (
+                        edit((d) => {
+                          const h = locate(d, target.id)!;
+                          if (h.t.locked) throw Error("Unlock the audio track");
+                          if (!d.assets.some((a) => a.id === asset.id))
+                            d.assets.push(asset);
+                          h.c.assetId = asset.id;
+                          h.c.name = asset.name;
+                        })
+                      )
+                        ui({
+                          status:
+                            lufs == null
+                              ? "Too short or silent for integrated loudness"
+                              : lufs.toFixed(1) + " LUFS integrated",
+                        });
+                    } catch (e) {
+                      error(e);
+                    } finally {
+                      B(false);
+                    }
+                  }}
+                >
+                  Apply to a copy
+                </button>
+              </details>
+            </>
+          ) : active === "Speed" ? (
+            <>
+              <Graph
+                key={"speed" + c.id}
+                c={c}
+                frame={relative}
+                speed
+                write={field}
+              />
+              <label>
+                Speed multiplier
+                <input
+                  aria-label="Speed multiplier"
+                  type="number"
+                  min={0.25}
+                  max={4}
+                  step={0.05}
+                  key={c.id + c.speed}
+                  defaultValue={c.speed}
+                  onBlur={(e) => {
+                    if (!edit((p) => retime(p, id, { speed: +e.target.value })))
+                      e.target.value = String(c.speed);
                   }}
                 />
-              );
-            })}
-            <AnimatedInput
-              c={c}
-              write={field}
-              frame={relative}
-              axis="blur"
-              label="Gaussian blur"
-              min={0}
-              max={100}
-              step={0.25}
-              unit=" px"
-              reset={0}
-              value={c.blur ?? 0}
-              change={(v) => field("blur", v)}
-            />
-            <MatteControls c={c} frame={relative} write={field} />
-            <Graph key={c.id} c={c} frame={relative} write={field} />
-            {range("Opacity", "opacity", 0, 1, 0.01)}
-            {fades}
-            <label>
-              Fade to
-              <select
-                value={c.fadeBlack ? "black" : "transparent"}
-                onChange={(e) => field("fadeBlack", e.target.value === "black")}
+              </label>
+              {(["maintainPitch", "reverse"] as const).map((k) => (
+                <label className="check" key={k}>
+                  <input
+                    type="checkbox"
+                    checked={c[k]}
+                    onChange={(e) =>
+                      edit((p) => retime(p, id, { [k]: e.target.checked }))
+                    }
+                  />
+                  {k === "reverse" ? "Reverse clip" : "Maintain pitch"}
+                </label>
+              ))}
+            </>
+          ) : active === "Color" ? (
+            <>
+              {c.assetId && (
+                <MatchReference key={c.id} c={c} p={p} at={relative} />
+              )}
+              <label>
+                Film look
+                <select
+                  value={c.look || ""}
+                  onChange={(e) => field("look", e.target.value)}
+                >
+                  <option value="">None</option>
+                  {Object.entries({
+                    clean: "Clean Rec.709",
+                    warm: "Warm Film",
+                    cool: "Cool Matte",
+                    mono: "High Contrast B&W",
+                    ...(c.lookName && c.look?.length === 64
+                      ? { [c.look]: c.lookName }
+                      : {}),
+                  }).map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                onClick={async () => {
+                  try {
+                    const v = await ipc<[string, string] | null>("import_look");
+                    if (v)
+                      edit((p) => {
+                        const h = locate(p, c.id);
+                        if (!h || h.t.locked) throw Error("Unlock the track");
+                        h.c.look = v[0];
+                        h.c.lookName = v[1];
+                      });
+                  } catch (e) {
+                    error(e);
+                  }
+                }}
               >
-                <option value="transparent">Transparent</option>
-                <option value="black">Black</option>
-              </select>
-            </label>
-            {c.text != null && (
-              <>
-                {slider("Drop shadow", "shadow", 1, 0.01)}
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={!!style.outline}
-                    onChange={(e) =>
-                      patch({
-                        outline: e.target.checked ? "#161616" : null,
-                        stroke: style.stroke || 3,
-                      })
-                    }
+                Import .cube LUT
+              </button>
+              {c.look && (
+                <AnimatedInput
+                  c={c}
+                  axis="intensity"
+                  write={field}
+                  frame={relative}
+                  label="LUT intensity"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  reset={1}
+                  value={c.intensity ?? 1}
+                  change={(v) => field("intensity", v)}
+                />
+              )}
+              {c.adjustment && (
+                <button
+                  onClick={() =>
+                    edit((p) => {
+                      const h = locate(p, c.id)!;
+                      if (h.t.locked) throw Error("Unlock the track");
+                      const span = Math.min(h.c.duration, Math.round(p.fps));
+                      for (let i = 0; i < span; i += 2)
+                        setTransform(h.c, {
+                          frame: i,
+                          x: 0.5 + Math.sin(i * 7) * 0.019 * (1 - i / span),
+                          y: 0.5 + Math.cos(i * 11) * 0.013 * (1 - i / span),
+                          rotation: Math.sin(i) * 1.2 * (1 - i / span),
+                          scale: 1.06,
+                        });
+                      setTransform(h.c, {
+                        frame: span - 1,
+                        x: 0.5,
+                        y: 0.5,
+                        scale: 1,
+                        rotation: 0,
+                      });
+                    })
+                  }
+                >
+                  Apply camera shake
+                </button>
+              )}
+              <ColorSplines c={c} write={field} />
+              <Wheels c={c} write={field} frame={relative} />
+              {range("Exposure (EV)", "exposure", -3, 3, 0.05)}
+              {range("Contrast", "contrast", 0, 3, 0.01)}
+              {range("Saturation", "saturation", 0, 3, 0.01)}
+              {range("Temperature", "temperature", -1, 1, 0.01)}
+            </>
+          ) : (
+            <>
+              {c.text !== null && (
+                <>
+                  <label>
+                    Layer text
+                    <textarea
+                      aria-label="Layer text"
+                      value={c.text}
+                      onChange={(e) =>
+                        field("text", e.target.value.slice(0, 2000))
+                      }
+                    />
+                  </label>
+                  <FontPicker
+                    id={c.fontId || ""}
+                    choose={(id) => field("fontId", id)}
                   />
-                  Outline
-                </label>
-                {style.outline && (
-                  <>
-                    <label>
-                      Outline color
-                      <input
-                        type="color"
-                        value={style.outline}
-                        onChange={(e) => patch({ outline: e.target.value })}
-                      />
-                    </label>
-                    {slider("Stroke (px)", "stroke", 12)}
-                  </>
-                )}
-                <label>
+                  {range("Size", "fontSize", 8, 300, 1)}
                   <input
-                    type="checkbox"
-                    checked={!!style.background}
-                    onChange={(e) =>
-                      patch({
-                        background: e.target.checked ? "#181818" : null,
-                        alpha: style.alpha || 0.8,
-                        padding: style.padding || 16,
-                        radius: style.radius || 8,
-                      })
-                    }
+                    type="color"
+                    aria-label="Text color"
+                    value={c.color}
+                    onChange={(e) => field("color", e.target.value)}
                   />
-                  Background box
-                </label>
-                {style.background && (
-                  <>
-                    <label>
-                      Box color
-                      <input
-                        type="color"
-                        value={style.background}
-                        onChange={(e) => patch({ background: e.target.value })}
-                      />
-                    </label>
-                    {slider("Box opacity", "alpha", 1, 0.01)}
-                    {slider("Padding", "padding", 128)}
-                    {slider("Corner radius", "radius", 128)}
-                  </>
-                )}
-              </>
-            )}
-          </>
-        )}
-        {c.link && (
-          <button onClick={() => edit((p) => linkClips(p, [id]))}>
-            Unlink audio and video
-          </button>
-        )}
-      </fieldset></details>
+                </>
+              )}
+              {!!c.motion?.length && (
+                <select
+                  aria-label="Transform keyframes"
+                  value={
+                    c.motion.some((k) => k.frame === relative) ? relative : ""
+                  }
+                  onChange={(e) =>
+                    ui({
+                      frame: c.start + Number(e.target.value),
+                      playing: false,
+                    })
+                  }
+                >
+                  <option value="" disabled>
+                    Motion keys
+                  </option>
+                  {c.motion.map((k) => (
+                    <option key={k.frame} value={k.frame}>
+                      Frame {c.start + k.frame}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {(["scale", "rotation", "x", "y"] as const).map((k) => {
+                const label = {
+                  scale: "Scale",
+                  rotation: "Rotation",
+                  x: "Horizontal position",
+                  y: "Vertical position",
+                }[k];
+                const [min, max, step] =
+                  k === "scale"
+                    ? [0.05, 8, 0.01]
+                    : k === "rotation"
+                      ? [-360, 360, 0.1]
+                      : [-8, 9, 0.01];
+                return (
+                  <AnimatedInput
+                    key={k}
+                    c={c}
+                    axis={k}
+                    write={field}
+                    frame={keyframe}
+                    label={label}
+                    min={min}
+                    max={max}
+                    step={step}
+                    reset={k === "scale" ? 1 : k === "rotation" ? 0 : 0.5}
+                    value={pose[k]}
+                    change={(v) => {
+                      if (k !== "rotation") field(k, v);
+                    }}
+                  />
+                );
+              })}
+              <AnimatedInput
+                c={c}
+                write={field}
+                frame={relative}
+                axis="blur"
+                label="Gaussian blur"
+                min={0}
+                max={100}
+                step={0.25}
+                unit=" px"
+                reset={0}
+                value={c.blur ?? 0}
+                change={(v) => field("blur", v)}
+              />
+              <MatteControls c={c} frame={relative} write={field} />
+              <Graph key={c.id} c={c} frame={relative} write={field} />
+              {range("Opacity", "opacity", 0, 1, 0.01)}
+              {fades}
+              <label>
+                Fade to
+                <select
+                  value={c.fadeBlack ? "black" : "transparent"}
+                  onChange={(e) =>
+                    field("fadeBlack", e.target.value === "black")
+                  }
+                >
+                  <option value="transparent">Transparent</option>
+                  <option value="black">Black</option>
+                </select>
+              </label>
+              {c.text != null && (
+                <>
+                  {slider("Drop shadow", "shadow", 1, 0.01)}
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!style.outline}
+                      onChange={(e) =>
+                        patch({
+                          outline: e.target.checked ? "#161616" : null,
+                          stroke: style.stroke || 3,
+                        })
+                      }
+                    />
+                    Outline
+                  </label>
+                  {style.outline && (
+                    <>
+                      <label>
+                        Outline color
+                        <input
+                          type="color"
+                          value={style.outline}
+                          onChange={(e) => patch({ outline: e.target.value })}
+                        />
+                      </label>
+                      {slider("Stroke (px)", "stroke", 12)}
+                    </>
+                  )}
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!style.background}
+                      onChange={(e) =>
+                        patch({
+                          background: e.target.checked ? "#181818" : null,
+                          alpha: style.alpha || 0.8,
+                          padding: style.padding || 16,
+                          radius: style.radius || 8,
+                        })
+                      }
+                    />
+                    Background box
+                  </label>
+                  {style.background && (
+                    <>
+                      <label>
+                        Box color
+                        <input
+                          type="color"
+                          value={style.background}
+                          onChange={(e) =>
+                            patch({ background: e.target.value })
+                          }
+                        />
+                      </label>
+                      {slider("Box opacity", "alpha", 1, 0.01)}
+                      {slider("Padding", "padding", 128)}
+                      {slider("Corner radius", "radius", 128)}
+                    </>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          {c.link && (
+            <button onClick={() => edit((p) => linkClips(p, [id]))}>
+              Unlink audio and video
+            </button>
+          )}
+        </fieldset>
+      </details>
     </>
   );
 }

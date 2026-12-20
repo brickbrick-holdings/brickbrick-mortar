@@ -620,6 +620,65 @@ pub mod gpu {
         }
     }
     #[test]
+    fn effect_rack_parity() {
+        let gpu = pollster::block_on(Compositor::new()).unwrap();
+        let bg = [32, 50, 98, 255].repeat(256);
+        let src = (0..256)
+            .flat_map(|i| {
+                [
+                    i as u8,
+                    255 - i as u8,
+                    (i % 17 * 14) as u8,
+                    if i % 5 == 0 { 0 } else { 255 },
+                ]
+            })
+            .collect::<Vec<_>>();
+        for kind in 1..=11 {
+            let mut p = vec![
+                16., 16., 16., 16., 0.5, 0.5, 1., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+                0., 0.5, 0.5, 1., 1., 0., 0., 1., 1., 1.,
+            ];
+            p.resize(97, 0.);
+            p.extend([
+                13.,
+                3.,
+                kind as f32,
+                0.37,
+                3.25,
+                0.,
+                1.,
+                0.,
+                0.17,
+                0.6,
+                0.02,
+            ]);
+            if kind == 11 {
+                p.truncate(99);
+                for edge in [
+                    [0.1, 0.1, 0.8, 0.2, 0.],
+                    [0.8, 0.2, 0.4, 0.9, 0.],
+                    [0.4, 0.9, 0.1, 0.1, 1.],
+                ] {
+                    p.extend([
+                        11., edge[0], edge[1], edge[2], edge[3], 0.02, -0.01, 1., edge[4],
+                    ]);
+                }
+            }
+            let cpu = reference::layer(&bg, &src, &p).unwrap();
+            let actual = gpu.layer(&bg, &src, &p).unwrap();
+            let error = cpu
+                .iter()
+                .zip(&actual)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(
+                error <= 3,
+                "effect {kind} maximum channel difference {error}"
+            );
+        }
+    }
+    #[test]
     fn parity() {
         let gpu = pollster::block_on(Compositor::new()).unwrap();
         let bg = [0, 0, 0, 255].repeat(177);

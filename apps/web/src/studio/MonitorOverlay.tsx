@@ -67,6 +67,11 @@ export function MonitorOverlay({
 }) {
   const drag = useRef<Drag | null>(null),
     [guides, guide] = useState<number[]>([]);
+  const penDrag = useRef<{
+    index: number;
+    handle: boolean;
+    anchor: number[];
+  } | null>(null);
   const hit = locate(project, id);
   if (
     !hit ||
@@ -106,6 +111,163 @@ export function MonitorOverlay({
     }
   }
   const size = Math.max(7, w / 100);
+  if (mode === "Pen mask") {
+    const pts = (c.pen?.points ?? []).map((pt, i) =>
+      pt.map((n, j) => at(c.curves?.["pen" + (4 * i + j)] ?? [], f, n)[0]),
+    );
+    const position = (e: React.PointerEvent<SVGSVGElement>) => {
+      const [sx, sy] = local(e),
+        a = (pose.rotation * Math.PI) / 180;
+      return [
+        clamp(
+          0.5 + ((sx - x) * Math.cos(a) + (sy - y) * Math.sin(a)) / width,
+          0,
+          1,
+        ),
+        clamp(
+          0.5 + ((sy - y) * Math.cos(a) - (sx - x) * Math.sin(a)) / height,
+          0,
+          1,
+        ),
+      ];
+    };
+    const path = pts
+      .map(([u, v, dx, dy], i) => {
+        const b = pts[(i + 1) % pts.length];
+        return (
+          (i === 0 ? "M" + u + " " + v : "") +
+          " C" +
+          (u + dx) +
+          " " +
+          (v + dy) +
+          " " +
+          (b[0] - b[2]) +
+          " " +
+          (b[1] - b[3]) +
+          " " +
+          b[0] +
+          " " +
+          b[1]
+        );
+      })
+      .join(" ");
+    const stop = (cancel: boolean) => {
+      if (penDrag.current) {
+        penDrag.current = null;
+        commitTransaction(cancel);
+      }
+    };
+    return (
+      <svg
+        className="overlay10 pen11"
+        aria-label="Draw pen mask"
+        viewBox={"0 0 " + w + " " + h}
+        preserveAspectRatio="none"
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const k = (e.target as SVGElement).dataset.point;
+          const index = k === undefined ? pts.length : +k;
+          if (index >= 32) return;
+          beginTransaction();
+          const anchor = pts[index] ?? position(e);
+          penDrag.current = {
+            index,
+            anchor,
+            handle: k === undefined || e.shiftKey,
+          };
+          e.currentTarget.setPointerCapture(e.pointerId);
+          if (k === undefined)
+            edit((d) => {
+              const clip = locate(d, id)!.c;
+              (clip.pen ??= {
+                points: [],
+                feather: 0.005,
+                expansion: 0,
+                invert: false,
+              }).points.push([...anchor, 0, 0]);
+            });
+        }}
+        onPointerMove={(e) => {
+          const drag = penDrag.current;
+          if (!drag) return;
+          const [u, v] = position(e),
+            { index, anchor, handle } = drag;
+          const vals = handle ? [u - anchor[0], v - anchor[1]] : [u, v];
+          edit((d) => {
+            const clip = locate(d, id)!.c;
+            for (let n = 0; n < 2; n++) {
+              const j = n + (handle ? 2 : 0),
+                axis = "pen" + (4 * index + j),
+                point = clip.pen!.points[index];
+              if (f > 0 && !clip.curves?.[axis]?.length)
+                (clip.curves ??= {})[axis] = [
+                  { frame: 0, value: point[j], mode: "Linear" },
+                ];
+              set(clip, axis, f, vals[n], () => (point[j] = vals[n]));
+            }
+          });
+        }}
+        onPointerUp={() => stop(false)}
+        onLostPointerCapture={() => stop(false)}
+        onPointerCancel={() => stop(true)}
+      >
+        <g
+          transform={
+            "translate(" + x + " " + y + ") rotate(" + pose.rotation + ")"
+          }
+        >
+          <path
+            d={path}
+            transform={
+              "translate(" +
+              -width / 2 +
+              " " +
+              -height / 2 +
+              ") scale(" +
+              width +
+              " " +
+              height +
+              ")"
+            }
+          />
+          {pts.map(([u, v, dx, dy], i) => (
+            <g
+              key={i}
+              transform={
+                "translate(" +
+                (u - 0.5) * width +
+                " " +
+                (v - 0.5) * height +
+                ")"
+              }
+            >
+              <path
+                d={
+                  "M" +
+                  -dx * width +
+                  " " +
+                  -dy * height +
+                  "L" +
+                  dx * width +
+                  " " +
+                  dy * height
+                }
+                strokeDasharray="5 4"
+              />
+              <circle
+                data-point={i}
+                r={size * 0.55}
+                fill="var(--ink)"
+                stroke="var(--bg)"
+              />
+            </g>
+          ))}
+        </g>
+      </svg>
+    );
+  }
   const handle = (kind: string, x: number, y: number) => (
     <rect
       key={kind}

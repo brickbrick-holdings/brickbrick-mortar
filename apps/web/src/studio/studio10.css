@@ -286,7 +286,7 @@ button[data-recording="true"]::after {
   stroke: white;
 }
 .overlay10 [data-handle]:hover:not(.move10) {
-  fill: #c8452d;
+  fill: var(--ink);
 }
 .font10 {
   position: fixed;
