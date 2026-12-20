@@ -1,0 +1,20 @@
+# What’s new in Mortar
+
+## [0.10.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0)
+
+**Play the cut at full resolution.** The new preview pipeline keeps the picture moving as you grade, scrub and compare shots. Use the split view to see the original beside your adjustments.
+
+- Match a shot to a reference photo locally, then fine-tune the result with color wheels and curves.
+- Animate blur, mask edges and wheel lightness. Drag points and handles in the graph to adjust timing.
+- Turn an example edit into a reusable timing template. Drop in your own footage to try a new cut.
+- Exchange speed, opacity, dissolves and overlapping captions through OpenTimelineIO.
+
+If you installed a 0.10.0 preview, download the stable build manually.
+
+## [0.9.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.9.0)
+
+**Mix audio by track.** Set levels, pan, mute or solo individual tracks and monitor the master bus while you play.
+
+- Check color and exposure with video scopes.
+- Animate a mask or crop, then group related clips in a nested timeline.
+- Save the current project with Ctrl+S and reopen it from the project menu.
