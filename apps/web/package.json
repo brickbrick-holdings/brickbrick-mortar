@@ -1,7 +1,7 @@
 {
   "name": "@mortar/web",
   "private": true,
-  "version": "0.12.0",
+  "version": "0.13.0",
   "type": "module",
   "scripts": {
     "build": "node ../../scripts/build-voice.mjs && tsc --noEmit && vite build",

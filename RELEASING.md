@@ -29,7 +29,7 @@ The Linux job validates AppStream, sets the package maintainer and vendor, and c
 
 ## Desktop integrations
 
-Install the Rust wasm32-unknown-unknown target for local voice processing. Set MORTAR_DISCORD_APP_ID to the public application number, and upload the mortar-mark artwork in Discord. The IPC worker remains off without an ID.
+Install the Rust wasm32-unknown-unknown target for local voice processing. Mortar uses its public Discord application ID and the mortar-mark artwork. Forks can override MORTAR_DISCORD_APP_ID at build time or launch. Rich Presence is enabled by default. Turn it off under Settings > General. Project names stay private unless separately enabled.
 
 Local Windows signing requires SignTool on PATH, AZURE_SIGNING_DLIB pointing at Azure.CodeSigning.Dlib.dll, and the same six Azure environment variables as CI. Run scripts/sign-release.ps1 after packaging. It signs the executable before computing the updater signature. Sign the payload before creating an installer. The updater signature alone does not establish Windows publisher trust.
 

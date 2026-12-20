@@ -1,7 +1,8 @@
 # What’s new in Mortar
 
-## Unreleased
+## 0.13.0
 
+- Show editing activity in Discord. Your project name stays private unless you turn on name sharing in Settings.
 - Play stacked clips and picture-in-picture edits more smoothly. Mortar skips hidden video and reads overlapping sections of the same file independently.
 - Ask Director for a cut, preview the draft, then refine it before keeping or discarding it. Save prompts you use often as recipes.
 - Find a moment by spoken words, shot descriptions, movement or color. Drag the matching range from Media straight onto the timeline.

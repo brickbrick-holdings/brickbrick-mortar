@@ -53,14 +53,16 @@ pub fn disable() {
         tx.send_replace(None);
     }
 }
+// A public Discord application identifier, shared by local and packaged builds.
+const MORTAR_DISCORD_APP_ID: &str = match option_env!("MORTAR_DISCORD_APP_ID") {
+    Some(id) => id,
+    None => "1584102420349452350",
+};
 pub fn init() {
-    let Some(id) = std::env::var("MORTAR_DISCORD_APP_ID")
+    let id = std::env::var("MORTAR_DISCORD_APP_ID")
         .ok()
-        .or_else(|| option_env!("MORTAR_DISCORD_APP_ID").map(str::to_owned))
         .filter(|v| v.len() >= 16 && v.parse::<u64>().is_ok())
-    else {
-        return;
-    };
+        .unwrap_or_else(|| MORTAR_DISCORD_APP_ID.to_owned());
     START.get_or_init(stamp);
     let (tx, mut rx) = watch::channel(None);
     if BUS.set(tx).is_err() {
@@ -84,7 +86,7 @@ pub fn init() {
 async fn connect() -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
     (0..10).find_map(|n| {
         tokio::net::windows::named_pipe::ClientOptions::new()
-            .open(format!(r"\\?\pipe\discord-ipc-{n}"))
+            .open(format!(r"\\.\pipe\discord-ipc-{n}"))
             .ok()
     })
 }
@@ -160,6 +162,65 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "uses the signed-in local Discord desktop app for a brief private activity"]
+    async fn live_desktop_presence() {
+        let mut pipe = connect().await.expect("Discord desktop IPC unavailable");
+        write(
+            &mut pipe,
+            0,
+            json!({"v":1,"client_id":MORTAR_DISCORD_APP_ID}),
+        )
+        .await
+        .unwrap();
+        let (opcode, ready) = timeout(Duration::from_secs(6), read(&mut pipe))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            opcode == 1 && ready["evt"] == "READY",
+            "Discord handshake rejected"
+        );
+        let sample = snapshot("hidden QA name", "Editing video", false);
+        assert!(!sample.to_string().contains("hidden QA name"));
+        for (i, value) in [Some(sample), None].into_iter().enumerate() {
+            let request = activity(value);
+            let nonce = request["nonce"].clone();
+            write(&mut pipe, 1, request).await.unwrap();
+            let reply = timeout(Duration::from_secs(7), async {
+                loop {
+                    let (op, data) = read(&mut pipe).await.unwrap();
+                    if op == 3 {
+                        write(&mut pipe, 4, data).await.unwrap();
+                        continue;
+                    }
+                    assert_eq!(op, 1);
+                    if data["nonce"] == nonce {
+                        break data;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                reply["evt"] != "ERROR" && reply["cmd"] == "SET_ACTIVITY",
+                "Discord rejected activity, code {:?}",
+                reply["data"]["code"].as_i64()
+            );
+            if i == 0 {
+                assert!(
+                    reply["data"]["details"] == "Editing in Mortar",
+                    "Unexpected activity title"
+                );
+                assert!(
+                    reply["data"]["assets"]["large_image"].is_string(),
+                    "No Discord artwork"
+                );
+            }
+        }
+        write(&mut pipe, 2, json!({})).await.unwrap();
+        println!("Discord desktop acknowledged handshake, private activity, artwork and clear");
+    }
     #[tokio::test]
     async fn private_pipe_toggle_and_shutdown() {
         for drop_sender in [false, true] {
