@@ -616,6 +616,11 @@ impl Writer {
         }
         let _apartment = apartment()?;
         let p = wide(path);
+        // Some Windows drivers crash inside mfx_media_merit_64 when the
+        // H.264 and HEVC transforms negotiate simultaneously. Serialize
+        // encoder selection only. Frame delivery stays independent.
+        static NEGOTIATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _negotiation = NEGOTIATE.lock().unwrap_or_else(|e| e.into_inner());
         let open = |hardware| unsafe {
             let attr = attributes(hardware)?;
             let sink = MFCreateSinkWriterFromURL(PCWSTR(p.as_ptr()), None, &attr)?;
