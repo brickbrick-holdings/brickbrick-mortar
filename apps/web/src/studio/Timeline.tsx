@@ -620,6 +620,7 @@ export function Timeline() {
       join: "",
     });
   }
+  const panRemainder = useRef(0);
   const scroll = useRef(0),
     [, refresh] = useState(0);
   // Keep overview clips simple until the wheel stream stops. The input
@@ -726,19 +727,34 @@ export function Timeline() {
       refresh((k) => k + 1);
     };
     const wheel = (e: WheelEvent) => {
-      if (!e.altKey && !e.ctrlKey && !e.shiftKey) {
-        // Leave vertical scrolling on the fixed track controls.
-        if (e.clientX < el.getBoundingClientRect().left + gutter) return;
+      if (!e.altKey && (e.ctrlKey || !e.shiftKey)) {
+        // Keep vertical track navigation when the header has rows to scroll.
+        if (
+          !e.ctrlKey &&
+          el.scrollHeight > el.clientHeight &&
+          Math.abs(e.deltaY) > Math.abs(e.deltaX) &&
+          e.clientX < el.getBoundingClientRect().left + gutter
+        )
+          return;
         e.preventDefault();
         settle();
         const units = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? base : 1;
-        el.scrollLeft +=
-          units *
-          (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY);
+        const delta =
+          Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        // WebView rounds scrollLeft to device pixels. Carry fine wheel deltas
+        // forward and publish the offset before a pending zoom layout runs.
+        const wanted = el.scrollLeft + panRemainder.current + units * delta;
+        el.scrollLeft = wanted;
+        const x = el.scrollLeft;
+        panRemainder.current = Math.abs(wanted - x) < 1 ? wanted - x : 0;
+        if (Math.floor(scroll.current / 128) !== Math.floor(x / 128))
+          refresh((k) => k + 1);
+        scroll.current = x;
         return;
       }
       e.preventDefault();
       if (e.altKey) {
+        panRemainder.current = 0;
         const x = Math.max(
           0,
           e.clientX - el.getBoundingClientRect().left - gutter,
@@ -802,8 +818,7 @@ export function Timeline() {
           node.style.width = exact + gutter + "px";
           el.scrollLeft = target;
         }
-      } else if (e.ctrlKey) el.scrollLeft += e.deltaY || e.deltaX;
-      else
+      } else
         ui({
           row: Math.max(36, Math.min(110, s.row - (e.deltaY > 0 ? 4 : -4))),
         });

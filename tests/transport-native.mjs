@@ -38,6 +38,84 @@ export async function check({ root, page, invoke }) {
   await page.reload();
   await page.locator(".asset3").first().click();
   await delay(1400);
+  if (process.argv.includes("--wheel-pan")) {
+    const port = page.locator(".nle-scroll");
+    const rect = await port.boundingBox();
+    const pan = async (delta, ctrl = false) => {
+      await page.mouse.move(rect.x + rect.width * 0.58, rect.y + 55);
+      if (ctrl) await page.keyboard.down("Control");
+      await page.mouse.wheel(0, delta);
+      if (ctrl) await page.keyboard.up("Control");
+      await delay(280);
+      return port.evaluate((el) => el.scrollLeft);
+    };
+    // End an anchored zoom with an unmodified wheel before the layout commit.
+    const before = await port.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const send = (altKey, deltaY) =>
+        el.dispatchEvent(
+          new WheelEvent("wheel", {
+            bubbles: true,
+            cancelable: true,
+            altKey,
+            deltaY,
+            clientX: r.x + r.width * 0.55,
+            clientY: r.y + 60,
+          }),
+        );
+      send(true, -20);
+      const live = !!el.querySelector("[data-zooming]");
+      const start = el.scrollLeft;
+      send(false, 60);
+      return {
+        live,
+        start,
+        expected: el.scrollLeft,
+        range: el.scrollWidth - el.clientWidth,
+      };
+    });
+    await delay(350);
+    const after = await port.evaluate((el) => el.scrollLeft);
+    console.log("Pan after zoom", before, after);
+    assert(
+      before.live &&
+        before.range > 0 &&
+        before.expected > before.start &&
+        Math.abs(after - before.expected) <= 1,
+      "Pan reset on zoom settlement",
+    );
+    const micro = await port.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      for (let i = 0; i < 40; i++)
+        el.dispatchEvent(
+          new WheelEvent("wheel", {
+            bubbles: true,
+            cancelable: true,
+            deltaY: 0.25,
+            clientX: r.x + r.width * 0.55,
+            clientY: r.y + 60,
+          }),
+        );
+      return el.scrollLeft;
+    });
+    assert(Math.abs(micro - after - 10) < 1, "Lost fine wheel movement");
+    const left = await pan(-30);
+    assert(left < after);
+    assert((await pan(85)) > left);
+    const right = await pan(-60, true);
+    assert(Math.abs(right - left - 25) < 2);
+    await page.getByRole("slider", { name: "Zoom", exact: true }).focus();
+    await page.keyboard.press("End");
+    await delay(350);
+    const x = await port.evaluate((el) => el.scrollLeft);
+    assert((await pan(530)) > x + 400);
+    assert((await pan(-530)) <= x + 1);
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+    console.log(
+      "PASS immediate zoom, physical wheel navigation, Ctrl-wheel and maximum zoom",
+    );
+    return;
+  }
   await page.evaluate(() => {
     const fn = AudioParam.prototype.linearRampToValueAtTime;
     window.ramps = [];
