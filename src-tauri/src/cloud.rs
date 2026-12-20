@@ -19,7 +19,7 @@ use tokio::{
 const ORIGIN: &str = "https://mortar.brick-brick.org";
 #[cfg(any(test, debug_assertions, feature = "qa-cloud"))]
 fn qa_origin(raw: &str) -> R<String> {
-    if raw == ORIGIN {
+    if raw == ORIGIN || raw == REVIEW_HOST {
         return Ok(raw.into());
     }
     if let Some(port) = raw
@@ -30,7 +30,7 @@ fn qa_origin(raw: &str) -> R<String> {
             return Ok(raw.into());
         }
     }
-    Err("Choose the production origin or an explicit IPv4 loopback port".into())
+    Err("Choose an approved Mortar origin or an explicit IPv4 loopback port".into())
 }
 fn origin() -> R<String> {
     #[cfg(any(debug_assertions, feature = "qa-cloud"))]
@@ -43,6 +43,8 @@ fn session_file(root: &Path) -> R<std::path::PathBuf> {
     let host = origin()?;
     Ok(root.join(if host == ORIGIN {
         "cloud-session.bin".to_string()
+    } else if host == REVIEW_HOST {
+        "cloud-session-firebase-qa.bin".to_string()
     } else {
         format!("cloud-session-qa-{}.bin", host.rsplit(':').next().unwrap())
     }))
@@ -224,7 +226,7 @@ mod origin_tests {
     use super::*;
     #[test]
     fn qa_is_restricted_to_exact_origins() {
-        for valid in [ORIGIN, "http://127.0.0.1:8020"] {
+        for valid in [ORIGIN, REVIEW_HOST, "http://127.0.0.1:8020"] {
             assert_eq!(qa_origin(valid).unwrap(), valid);
         }
         for invalid in [
@@ -233,6 +235,7 @@ mod origin_tests {
             "http://127.0.0.1:8000/login",
             "http://127.0.0.1:80@host",
             "https://mortar.brick-brick.org.test",
+            "https://brickbrick-mortar.web.app.test",
             "http://localhost:8080",
             "http://127.1:8080",
         ] {
@@ -354,6 +357,22 @@ pub async fn review_cut(
             .header("X-Mortar-Review", &token),
     )
     .await?;
-    data["url"] = json!(format!("{REVIEW_HOST}/review/{token}"));
+    // Prefer branded links once the review player is actually deployed there.
+    // The readiness probe never carries a session or review capability.
+    let branded = client
+        .head(format!("{ORIGIN}/review.js"))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .is_ok_and(|res| {
+            res.status().is_success()
+                && res
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.contains("javascript"))
+        });
+    let host = if branded { ORIGIN } else { REVIEW_HOST };
+    data["url"] = json!(format!("{host}/review/{token}"));
     Ok(data)
 }

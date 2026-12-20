@@ -10,7 +10,7 @@ plutil -extract CFBundleName raw "$plist" | grep -Fx Mortar
 plutil -extract CFBundleGetInfoString raw "$plist" | grep -F 'BrickBrick LLC'
 plutil -extract LSApplicationCategoryType raw "$plist" | grep -Fx public.app-category.video
 plutil -lint src-tauri/entitlements.plist
-plutil -extract com.apple.security.device.audio-input raw src-tauri/entitlements.plist | grep -E 'true|1'
+/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' src-tauri/entitlements.plist | grep -Fx true
 inputs=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
 configured=0
 for input in "${inputs[@]}"; do if [[ -n "${!input:-}" ]]; then configured=$((configured+1)); fi; done

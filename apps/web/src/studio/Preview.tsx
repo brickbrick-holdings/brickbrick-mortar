@@ -38,6 +38,7 @@ function hash(c: Clip) {
 function key(p: Project, f: number) {
   const parts = [
     p.proxyMode,
+    p.colorSpace,
     useUI.getState().proxyRevision,
     p.fps,
     p.aspect,
@@ -184,18 +185,13 @@ export function presenter(
       }
       const token = revision;
       const shuttle = playing ? state.shuttle : 0;
-      // Spend idle transfer slots on a nearby scrub window at reduced quality.
-      // Keep at least a quarter of the browser cache for recent history.
-      const fill =
-        pool &&
-        playing &&
-        state.previewFactor < 1 &&
-        shuttle === 1 &&
-        !compare &&
-        width * height <= 960 * 540;
+      // Absorb decode and WebView jitter without evicting recent history.
+      // Reduced resolution leaves room for a larger nearby scrub window.
+      const fill = pool && playing && shuttle === 1 && !compare;
+      const scrub = state.previewFactor < 1 && width * height <= 960 * 540;
       const ahead = fill
         ? Math.min(
-            Math.ceil(p.fps * 8),
+            Math.ceil(p.fps * (scrub ? 8 : 0.4)),
             Math.floor(limit / (width * height * 2)),
           )
         : 2;
