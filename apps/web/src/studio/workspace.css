@@ -582,3 +582,13 @@
 }
 .diff11 small, .diff11 svg {display:block; margin-top:4px}
 .diff11 small {color:var(--muted)}
+
+.nle-toolbar .waveform-mode {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 26px;
+}
+.nle-toolbar .waveform-mode[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--surface);
+}

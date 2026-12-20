@@ -1,22 +1,15 @@
 # What’s new in Mortar
 
-## 0.12.0 in development
+## [0.12.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.12.0)
 
-- Share a private cut for seven days and bring timecoded comments back as timeline markers.
-- Smooth slow shots with Frame Blend or Optical Flow. Choose a film stock and adjust grain and halation separately.
-- Reduce hum and background noise with local Voice Isolation on a clip or audio track.
-- Export timeline cuts as FCPXML or CMX 3600 EDL. Choose Rec.2020 PQ or Display P3 for Main 10 output.
-- Unlink several clips at once. Ask the assistant to mark kicks and snares in different colors.
-- Press F11 for fullscreen. Share your editing status with Discord when configured. Project names stay private by default.
+**Cut to the beat, down to the hit.** Zoom in to see individual transients, expand a track to separate left and right channels, or switch to rectified waveforms to spot quiet dialogue. Half and quarter resolution previews respond faster when you jump around a sequence.
 
-## Earlier changes in development
-
-- Click a transcript word to hear the cut at that point. Select a phrase and press Delete to ripple linked audio and video together.
-- Turn speech into word-timed titles, or map a kick, snare, hi-hat, sub-bass or the energy of a recording to editable visual keyframes.
-- Arrange effects in the Inspector, draw a mask in the Program monitor and follow a point with a title, mask or mosaic. Reframe a shot or a sequence for portrait video.
-- Compare the original cut and the Director draft before applying edits. Silence cleanup can bring the next shot’s sound in just before the picture changes.
-- Keep alternate cuts in a single project. Align a second recording by waveform and export an individual track as WAV, FLAC or AAC.
-- Export HEVC Main 10 on supported hardware, or set CRF and a bitrate target for software H.264. Balanced uses Main Profile CABAC. High and Archival add High Profile and B-frames.
+- **Edit from the transcript.** Click a word to hear it, delete a phrase to ripple linked clips, or turn speech into kinetic captions.
+- **Let sound drive motion.** Map kicks, snares and other audio bands to editable keyframes. Align a second recording by waveform and clean up noisy dialogue with Voice Isolation.
+- **Follow the shot.** Track a point, draw a Bézier mask or reframe for portrait video. Smooth slow motion with Optical Flow and tune film stock, grain and halation.
+- **Keep alternate cuts together.** Switch sequences in the redesigned workspace, compare Director edits and use F11 for fullscreen. Discord sharing is optional on configured builds. Project names stay private by default.
+- **Collect feedback.** Share a seven-day review link and bring timecoded comments back as markers. Exchange cuts through FCPXML, EDL or OpenTimelineIO.
+- **Choose the delivery format.** Export lossless WAV or FLAC stems and 10-bit HEVC with Rec. 2020 PQ on supported hardware. The H.264 encoder uses CABAC and adds B-frames at High and Archival quality. It produced a smaller file than x264 Veryfast on our camera sample, with a modest drop in measured fidelity.
 
 ## [0.10.0](https://github.com/brickbrick-holdings/brickbrick-mortar/releases/tag/v0.10.0)
 

@@ -1,3 +1,4 @@
+import { range as waveRange, paintDetail } from "./Waveform";
 import { Sequences } from "./CreativeControls";
 import { replaceSlot } from "./template";
 import { marks, drumColors, type Filter } from "./rhythm";
@@ -196,6 +197,7 @@ const stills = new WeakMap<Asset, { url: string; image: HTMLImageElement }>();
 const LaneRaster = memo(
   function LaneRaster({
     items,
+    rectified,
     track,
     origin,
     ppf,
@@ -206,6 +208,7 @@ const LaneRaster = memo(
     fps,
   }: {
     items: LanePaint[];
+    rectified: boolean;
     track: Track;
     origin: number;
     ppf: number;
@@ -224,7 +227,7 @@ const LaneRaster = memo(
       height: number;
       ratio: number;
     } | null>(null);
-    const ratio = Math.min(devicePixelRatio, 2);
+    const ratio = sound ? devicePixelRatio : Math.min(devicePixelRatio, 2);
     layoutEffect(() => {
       const el = ref.current!;
       const prior = previous.current;
@@ -250,6 +253,10 @@ const LaneRaster = memo(
       previous.current = { origin, ppf, track, width, height, ratio };
       const ctx = el.getContext("2d", { willReadFrequently: true })!;
       const pending = new Set<HTMLImageElement>();
+      const detail = new Map<Clip, { data: Uint16Array; start: number }>();
+      let closed = false,
+        repaint = 0;
+      const stereo = height + 9 >= 52;
       const paint = () => {
         const base = getComputedStyle(
           document.documentElement,
@@ -265,13 +272,25 @@ const LaneRaster = memo(
           ctx.fillStyle = base;
           ctx.fillRect(left, 0, right - left, height);
           if (sound) {
-            ctx.drawImage(
-              raster(asset, c, fps, (right - left) * ratio),
-              left,
-              0,
-              right - left,
-              height,
-            );
+            const peak = detail.get(c);
+            if (peak)
+              paintDetail(
+                ctx,
+                peak.data,
+                peak.start,
+                stereo,
+                !!c.reverse,
+                rectified,
+                getComputedStyle(document.documentElement),
+              );
+            else
+              ctx.drawImage(
+                raster(asset, c, fps, (right - left) * ratio),
+                left,
+                0,
+                right - left,
+                height,
+              );
           } else if (thumb) {
             let cached = stills.get(asset);
             if (cached?.url !== thumb) {
@@ -328,15 +347,65 @@ const LaneRaster = memo(
         }
       };
       paint();
+      if (sound) {
+        el.dataset.detail = "overview";
+        el.dataset.channels = stereo ? "2" : "1";
+      }
+      // Zoom gestures use the existing overview. Rebuild just the visible
+      // physical columns after the last wheel event, never the full source.
+      const timer =
+        sound && !zooming
+          ? window.setTimeout(() => {
+              const scale = el.width / width;
+              for (const { asset, c, x, w } of items) {
+                const left = Math.max(0, Math.round(x * scale)),
+                  right = Math.min(el.width, Math.round((x + w) * scale));
+                const columns = right - left;
+                if (columns < 2 || !asset.hasAudio || w <= 0) continue;
+                const first = Math.max(0, (left / scale - x) / w),
+                  last = Math.min(1, (right / scale - x) / w);
+                void waveRange(asset, c, first, last, columns, fps, stereo)
+                  .then((data) => {
+                    if (closed) return;
+                    detail.set(c, { data, start: left });
+                    if (!repaint)
+                      repaint = requestAnimationFrame(() => {
+                        repaint = 0;
+                        if (closed) return;
+                        paint();
+                        el.dataset.detail = "ready";
+                      });
+                  })
+                  .catch(() => {
+                    /* Legacy-only audio retains its stored overview. */
+                  });
+              }
+            }, 55)
+          : 0;
       const palette = new MutationObserver(paint);
       palette.observe(document.documentElement, {
         attributeFilter: ["data-theme"],
       });
       return () => {
+        closed = true;
+        clearTimeout(timer);
+        cancelAnimationFrame(repaint);
         palette.disconnect();
         for (const img of pending) img.removeEventListener("load", paint);
       };
-    }, [items, sound, width, height, fps, ratio, track, origin, ppf, zooming]);
+    }, [
+      items,
+      sound,
+      width,
+      height,
+      fps,
+      ratio,
+      track,
+      origin,
+      ppf,
+      zooming,
+      rectified,
+    ]);
     return (
       <canvas
         ref={ref}
@@ -356,6 +425,7 @@ const LaneRaster = memo(
     a.width === b.width &&
     a.height === b.height &&
     a.sound === b.sound &&
+    a.rectified === b.rectified &&
     a.fps === b.fps &&
     a.items.length === b.items.length &&
     a.items.every((x, i) => {
@@ -465,6 +535,9 @@ function anchoredScale(
 }
 export function Timeline() {
   const [timelineZoom, setZoom] = useState(1);
+  const [rectified, setRectified] = useState(
+    () => localStorage.getItem("mortar-rectified") === "1",
+  );
   const p = useProject((s) => s.project),
     s = {
       zoom: timelineZoom,
@@ -1635,6 +1708,7 @@ export function Timeline() {
             })}
             {paint.length > 0 && (
               <LaneRaster
+                rectified={sound && rectified}
                 sound={sound}
                 items={paint}
                 track={t}
@@ -1736,6 +1810,34 @@ export function Timeline() {
         ) : (
           <Sequences />
         )}
+        <button
+          className="waveform-mode"
+          title="Switch between centered and rectified waveforms"
+          aria-label="Rectified waveforms"
+          aria-pressed={rectified}
+          onClick={() => {
+            setRectified(!rectified);
+            localStorage.setItem("mortar-rectified", rectified ? "0" : "1");
+          }}
+        >
+          <svg
+            width="17"
+            height="16"
+            viewBox="0 0 18 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            aria-hidden="true"
+          >
+            <path
+              d={
+                rectified
+                  ? "M2 14V9M5 14V5M8 14V2M11 14V8M14 14V4M17 14V10"
+                  : "M2 10V6M5 12V4M8 15V1M11 11V5M14 13V3M17 10V6"
+              }
+            />
+          </svg>
+        </button>
         {p.tracks.some((t) => t.clips.some((c) => c.beatMarks?.length)) && (
           <select
             aria-label="Snap to percussion"

@@ -254,6 +254,7 @@ pub struct Reader {
     ts: i64,
     origin: Option<i64>,
     period: i64,
+    scrub_interval: i64,
     stride: i32,
     pub yuv: bool,
     packed: Vec<u8>,
@@ -304,6 +305,11 @@ impl Reader {
                 image: image::RgbaImage::new(w, h),
                 ts: -1,
                 origin: None,
+                scrub_interval: match path.file_name().and_then(|v| v.to_str()) {
+                    Some(v) if v.starts_with("scrub-v2-quarter-") => 1,
+                    Some(v) if v.starts_with("scrub-v2-half-") => 3,
+                    _ => 0,
+                },
                 period,
                 stride,
                 yuv,
@@ -350,7 +356,12 @@ impl Reader {
         }
         // Stay sequential for nearby cuts. Flushing the decoder for a small
         // forward hop costs more than discarding timestamps in the current GOP.
-        if self.ts >= 0 && (goal - self.ts < -self.period / 2 || goal - self.ts > 10_000_000) {
+        let horizon = if self.scrub_interval > 0 {
+            self.period * self.scrub_interval + self.period / 2
+        } else {
+            10_000_000
+        };
+        if self.ts >= 0 && (goal - self.ts < -self.period / 2 || goal - self.ts > horizon) {
             seek(&self.r, goal)?;
             self.ts = -1;
         }
@@ -484,6 +495,9 @@ unsafe fn tune(sink: &IMFSinkWriter, stream: u32, w: u32, h: u32, fps: f64, gop:
         let _ = set(CODECAPI_AVEncCommonMaxBitRate, avg.saturating_mul(2));
     }
     let _ = api.SetValue(&CODECAPI_AVEncH264CABACEnable, &VARIANT::from(true));
+    if gop <= 4 {
+        set(CODECAPI_AVEncMPVDefaultBPictureCount, 0)?;
+    }
     set(CODECAPI_AVEncMPVGOPSize, gop)?;
     Ok(())
 }
@@ -573,7 +587,13 @@ impl Writer {
         Self::open_gop(path, w, h, fps, None, true, 4)
     }
     pub fn proxy(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::open_gop(path, w, h, fps, Some(8), false, 0)
+        Self::scrub(path, w, h, fps, 3)
+    }
+    pub fn scrub(path: &Path, w: u32, h: u32, fps: f64, interval: u32) -> Result<Self> {
+        if !(1..=4).contains(&interval) {
+            return Err("Invalid scrub interval".into());
+        }
+        Self::open_gop(path, w, h, fps, Some(interval), false, 0)
     }
     pub fn main10_color(path: &Path, w: u32, h: u32, fps: f64, color: u8) -> Result<Self> {
         Self::open_gop(path, w, h, fps, None, true, color)

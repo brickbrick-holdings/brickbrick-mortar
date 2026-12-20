@@ -1,3 +1,4 @@
+import { scrubSource } from "./ScrubSource";
 import { useEffect, useRef } from "react";
 import { end, sample, type Project, type Clip } from "./model";
 import { previewPool } from "./PreviewPool";
@@ -68,7 +69,8 @@ export function presenter(
   refresh: () => void,
 ) {
   const gl = yuvCanvas(surface),
-    pool = gl ? previewPool(surface) : null;
+    pool = gl ? previewPool(surface) : null,
+    planes = gl ? scrubSource(surface, gl) : null;
   const screen = (gl ? document.createElement("canvas") : surface).getContext(
     "2d",
   )!;
@@ -128,11 +130,14 @@ export function presenter(
           h,
         );
     }
+    presented(k, frame.frame);
+  }
+  function presented(k: string, frame: number) {
     last = k;
     surface.dataset.presented = String(
       Number(surface.dataset.presented || 0) + 1,
     );
-    surface.dataset.frame = String(frame.frame);
+    surface.dataset.frame = String(frame);
     window.dispatchEvent(new Event("mortar-frame"));
   }
   return {
@@ -145,6 +150,7 @@ export function presenter(
       alive = false;
       unsubscribe();
       clearTimeout(notice);
+      planes?.close();
       pool?.close();
       gl?.close();
     },
@@ -163,6 +169,7 @@ export function presenter(
         "/" +
         (fraction === 1 ? "raw" : fraction > 0 ? "ab" : "color");
       if (p !== current || proxy !== proxyRevision) {
+        planes?.clear();
         current = p;
         proxy = proxyRevision;
         duration = end(p);
@@ -222,6 +229,18 @@ export function presenter(
             cache.set(k, hit);
             show(hit, k, fraction);
           }
+          continue;
+        }
+        if (
+          !playing &&
+          i === 0 &&
+          fraction === 0 &&
+          scrub &&
+          synced === token &&
+          planes?.draw(p, at, token)
+        ) {
+          surface.dataset.cache = "render";
+          presented(k, at);
           continue;
         }
         if (running.has(request) || running.size >= 3) continue;

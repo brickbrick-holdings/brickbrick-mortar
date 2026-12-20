@@ -202,6 +202,7 @@ mod render;
 mod rhythm;
 mod speech;
 mod updates;
+mod waves;
 mod webm;
 use media::{args, atomic, msg, output, Studio, R};
 use model::{Asset, Project};
@@ -1054,6 +1055,8 @@ fn main() {
             editor_fullscreen,
             legacy_media,
             native::preview::preview_pool,
+            native::preview::scrub_source,
+            native::preview::scrub_glyphs,
             native::preview::preview_frame,
             native::preview::preview_frame_nv12,
             native::preview::sync_preview_project,
@@ -1075,6 +1078,7 @@ fn main() {
             save_project,
             choose_media,
             import_media,
+            waves::waveform_detail,
             media_paths,
             prepare_scrub,
             build_proxy,
@@ -1186,7 +1190,8 @@ async fn build_proxy(st: State<'_, Studio>, id: String, mode: String, fps: f64) 
     static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let _permit = ONE.acquire().await.map_err(msg)?;
     let dir = st.dir(&id)?;
-    let target = dir.join(format!("scrub-{mode}-{fps}.mp4"));
+    let interval = if div == 4 { 1 } else { 3 };
+    let target = dir.join(format!("scrub-v2-{mode}-{fps}.mp4"));
     if target.is_file() {
         return Ok(());
     }
@@ -1206,9 +1211,10 @@ async fn build_proxy(st: State<'_, Studio>, id: String, mode: String, fps: f64) 
         let encode = |hw: bool| -> R<()> {
             let mut source = mortar_codecs::Reader::open(&src)?;
             let mut writer = if hw {
-                Ok(mortar_codecs::Writer::proxy(&tmp, w, h, fps)?)
+                Ok(mortar_codecs::Writer::scrub(&tmp, w, h, fps, interval)?)
             } else {
-                Err(mortar_codecs::software::Writer::new(&tmp, w, h, fps)?.key_interval(8))
+                Err(mortar_codecs::software::Writer::new(&tmp, w, h, fps)?
+                    .key_interval(interval as usize))
             };
             for i in 0..(info.seconds * fps).floor().max(1.) as usize {
                 let pic = source.at(i as f64 / fps)?;

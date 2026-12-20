@@ -83,7 +83,49 @@ pub async fn sync_preview_project(app: AppHandle, revision: String, project: Pro
                 .find(|a| Some(&a.id) == c.asset_id.as_ref())
             {
                 if let Ok(path) = st.source(&a.id) {
-                    super::scrub::schedule(a, path, c.source_in);
+                    super::scrub::schedule(a, path.clone(), c.source_in);
+                    // Create COM objects on the persistent preview apartment only.
+                    // Prime the first source surface, never a future composed seek.
+                    let proxy = project
+                        .proxy_mode
+                        .as_deref()
+                        .filter(|m| matches!(*m, "half" | "quarter"))
+                        .and_then(|m| {
+                            st.dir(&a.id)
+                                .ok()
+                                .map(|d| d.join(format!("scrub-v2-{m}-{}.mp4", project.fps)))
+                        })
+                        .filter(|p| p.is_file());
+                    let id = a.id.clone();
+                    let key = proxy
+                        .as_ref()
+                        .map(|p| format!("{id}:{}", p.display()))
+                        .unwrap_or(id);
+                    let clip = c.id.clone();
+                    let at = c.source_in;
+                    let _ = preview_queue()?.try_send(Box::new(move |scene| {
+                        if scene.readers.contains_key(&key) {
+                            return;
+                        }
+                        if let Ok(mut reader) =
+                            mortar_codecs::Reader::surface(&proxy.unwrap_or(path))
+                        {
+                            if let Ok(pic) = reader.frame_surface(at) {
+                                if let Ok(handle) = gpu().and_then(|g| g.upload_surface(pic.bytes))
+                                {
+                                    scene.resident.insert(
+                                        clip,
+                                        (
+                                            format!("asset:{key}:{}", at.to_bits()),
+                                            handle,
+                                            pic.bytes.len(),
+                                        ),
+                                    );
+                                }
+                            }
+                            scene.readers.insert(key, reader);
+                        }
+                    }));
                 }
             }
         }
@@ -215,6 +257,56 @@ mod shared {
     use std::cell::RefCell;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use windows_core::{Interface, HSTRING};
+    pub(super) async fn send_binary(
+        window: &tauri::WebviewWindow,
+        meta: serde_json::Value,
+        pictures: Vec<Arc<[u8]>>,
+    ) -> R<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        window
+            .with_webview(move |v| {
+                let result = (|| -> R<()> {
+                    let len = pictures.iter().map(|p| p.len()).sum::<usize>();
+                    if len == 0 || len > 8 * 1024 * 1024 {
+                        return Err("Invalid shared buffer size".into());
+                    }
+                    // Map and publish on the WebView apartment. Once posted, neither
+                    // side mutates these buffers. The view owns their last reference.
+                    unsafe {
+                        let env = v
+                            .environment()
+                            .cast::<ICoreWebView2Environment12>()
+                            .map_err(msg)?;
+                        let w = v
+                            .controller()
+                            .CoreWebView2()
+                            .map_err(msg)?
+                            .cast::<ICoreWebView2_17>()
+                            .map_err(msg)?;
+                        let buf = env.CreateSharedBuffer(len as u64).map_err(msg)?;
+                        let mut dst = std::ptr::null_mut();
+                        buf.Buffer(&mut dst).map_err(msg)?;
+                        if dst.is_null() {
+                            return Err("Scrub buffer closed".into());
+                        }
+                        for p in pictures {
+                            std::ptr::copy_nonoverlapping(p.as_ptr(), dst, p.len());
+                            dst = dst.add(p.len());
+                        }
+                        w.PostSharedBufferToScript(
+                            &buf,
+                            COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
+                            &HSTRING::from(meta.to_string()),
+                        )
+                        .map_err(msg)?;
+                    }
+                    Ok(())
+                })();
+                let _ = tx.send(result);
+            })
+            .map_err(msg)?;
+        rx.await.map_err(msg)?
+    }
     const SLOT: usize = 1920 * 1080 * 3 / 2;
     const COUNT: usize = 6;
     thread_local! {static POOL:RefCell<Option<(String,ICoreWebView2SharedBuffer)>>=const{RefCell::new(None)};}
@@ -368,4 +460,81 @@ pub async fn preview_frame(
         )
         .await?,
     )))
+}
+
+#[tauri::command]
+pub async fn scrub_source(window: tauri::WebviewWindow, revision: String, id: String) -> R<()> {
+    #[cfg(windows)]
+    {
+        let mut cursor = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            {
+                let t = lock();
+                if t.revision != revision
+                    || !t
+                        .edits
+                        .as_ref()
+                        .is_some_and(|p| p.assets.iter().any(|a| a.id == id))
+                {
+                    break;
+                }
+            }
+            match super::scrub::strip(&id, &revision, cursor) {
+                None => break,
+                Some(None) => tokio::time::sleep(std::time::Duration::from_millis(16)).await,
+                Some(Some(strip)) => {
+                    cursor += strip.pictures.len();
+                    shared::send_binary(&window, strip.meta, strip.pictures).await?;
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, revision, id);
+    Ok(())
+}
+#[tauri::command]
+pub async fn scrub_glyphs(
+    app: AppHandle,
+    revision: String,
+    id: String,
+    width: u32,
+    height: u32,
+) -> R<Response> {
+    if !(4..=960).contains(&width) || !(2..=960).contains(&height) {
+        return Err("Invalid title bounds".into());
+    }
+    let p = {
+        let t = lock();
+        if t.revision != revision {
+            return Err("Preview changed".into());
+        }
+        t.edits.clone().ok_or("No project")?
+    };
+    tokio::task::spawn_blocking(move || {
+        let c = p
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .find(|c| c.id == id)
+            .ok_or("Missing title")?;
+        let bitmap = fonts::glyphs(
+            &app.state::<Studio>().root,
+            &c.font_id,
+            c.text.as_deref().ok_or("Missing text")?,
+            &c.color,
+            c.font_size as f32 * height as f32 / 1080.,
+            width,
+            height,
+            &c.title_style,
+        )?;
+        let mut bytes = Vec::with_capacity(bitmap.as_raw().len() + 8);
+        bytes.extend(bitmap.width().to_le_bytes());
+        bytes.extend(bitmap.height().to_le_bytes());
+        bytes.extend(bitmap.as_raw());
+        Ok(Response::new(bytes))
+    })
+    .await
+    .map_err(msg)?
 }

@@ -154,16 +154,26 @@ fn half(src: &[u8], dst: &mut [u8], w: usize, h: usize) {
     let (input_y, input_uv) = src.split_at(w * h * 4);
     let (y, uv) = dst.split_at_mut(w * h);
     // Average chroma pairs independently so U never leaks into V.
-    for (input, output, step) in [(input_y, y, 1), (input_uv, uv, 2)] {
-        for (row, lines) in output.chunks_exact_mut(w).zip(input.chunks_exact(w * 4)) {
-            for (i, p) in row.iter_mut().enumerate() {
-                let x = i * 2 - i % step;
-                *p = ((lines[x] as u16
-                    + lines[x + step] as u16
-                    + lines[2 * w + x] as u16
-                    + lines[2 * w + x + step] as u16
-                    + 2)
-                    / 4) as u8;
+    for (row, lines) in y.chunks_exact_mut(w).zip(input_y.chunks_exact(w * 4)) {
+        let (top, bottom) = lines.split_at(w * 2);
+        for ((p, a), b) in row
+            .iter_mut()
+            .zip(top.chunks_exact(2))
+            .zip(bottom.chunks_exact(2))
+        {
+            *p = ((a[0] as u16 + a[1] as u16 + b[0] as u16 + b[1] as u16 + 2) / 4) as u8;
+        }
+    }
+    for (row, lines) in uv.chunks_exact_mut(w).zip(input_uv.chunks_exact(w * 4)) {
+        let (top, bottom) = lines.split_at(w * 2);
+        for ((pair, a), b) in row
+            .chunks_exact_mut(2)
+            .zip(top.chunks_exact(4))
+            .zip(bottom.chunks_exact(4))
+        {
+            for i in 0..2 {
+                pair[i] =
+                    ((a[i] as u16 + a[i + 2] as u16 + b[i] as u16 + b[i + 2] as u16 + 2) / 4) as u8;
             }
         }
     }
@@ -214,4 +224,29 @@ fn averages_planes_without_chroma_leak() {
     let mut output = vec![0; 12];
     half(&src, &mut output, 4, 2);
     assert_eq!(output, [5, 7, 9, 11, 21, 23, 25, 27, 77, 151, 77, 151]);
+}
+
+// Share ungraded NV12 source planes only. Effects and overlays are evaluated
+// at the requested time. Limit every handoff to a short, immutable strip.
+pub(super) struct Strip {
+    pub meta: serde_json::Value,
+    pub pictures: Vec<Arc<[u8]>>,
+}
+pub(super) fn strip(id: &str, revision: &str, start: usize) -> Option<Option<Strip>> {
+    let bank = index();
+    let queued = bank.queued.iter().any(|k| k == id);
+    let Some(e) = bank.entries.iter().find(|e| e.id == id) else {
+        return queued.then_some(None);
+    };
+    let available = e.tiles.len().saturating_sub(start);
+    let batch = (8 * 1024 * 1024 / e.len).clamp(1, 24);
+    if available == 0 || queued && available < batch {
+        return queued.then_some(None);
+    }
+    let end = start + available.min(batch);
+    let meta = serde_json::json!({"mortarSource":revision,"id":id,"first":e.first,"period":e.period,"w":e.width,"h":e.height,"start":start,"matrix":e.matrix});
+    Some(Some(Strip {
+        meta,
+        pictures: e.tiles[start..end].to_vec(),
+    }))
 }

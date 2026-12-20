@@ -331,9 +331,11 @@ async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
             }
             let (mut peaks, mut rms) = (vec![], vec![]);
             if info.audio {
+                let mut detail = crate::waves::Pyramid::default();
                 let bin = (info.seconds * 48000. / 65536.).ceil().max(96.) as usize;
                 let (mut n, mut peak, mut sum) = (0, 0f32, 0f64);
                 mortar_codecs::decode_pcm(&file, 0., info.seconds, |_, samples| {
+                    detail.push(samples);
                     for pair in samples.chunks_exact(2) {
                         let v = pair[0].abs().max(pair[1].abs());
                         peak = peak.max(v);
@@ -349,6 +351,7 @@ async fn ingest_as(st: &Studio, path: &Path, id: String) -> R<Asset> {
                     }
                     Ok(())
                 })?;
+                detail.save(&temp.path().join("wave.bin"))?;
                 if n > 0 {
                     peaks.push(peak);
                     rms.push((sum / n as f64).sqrt() as f32)

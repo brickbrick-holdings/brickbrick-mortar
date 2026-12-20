@@ -87,7 +87,7 @@ export async function check({ root, invoke, page, pid }) {
     } finally {
       clearTimeout(timer);
     }
-    const file = join(root, "assets", a.id, "scrub-" + mode + "-30.mp4");
+    const file = join(root, "assets", a.id, "scrub-v2-" + mode + "-30.mp4");
     const frames = JSON.parse(
       execFileSync(
         resolve(".tools/ffprobe.exe"),
@@ -97,7 +97,7 @@ export async function check({ root, invoke, page, pid }) {
           "-select_streams",
           "v",
           "-show_entries",
-          "frame=key_frame,width",
+          "frame=key_frame,width,pict_type",
           "-of",
           "json",
           file,
@@ -107,17 +107,19 @@ export async function check({ root, invoke, page, pid }) {
     ).frames;
     assert.equal(frames.length, 120);
     assert.equal(frames[0].width, mode === "half" ? 320 : 160);
-    let last = -8;
+    const interval = mode === "quarter" ? 1 : 3;
+    let last = -interval;
     frames.forEach((v, i) => {
       if (v.key_frame) last = i;
-      assert.ok(i - last < 8, "GOP at frame " + i);
+      assert.notEqual(v.pict_type, "B");
+      assert.ok(i - last < interval, "GOP at frame " + i);
     });
   }
   const demo = await invoke("demo_media");
   assert.equal(demo.length, 4);
   assert.equal(existsSync(tools), false);
   console.log(
-    "PASS native filmstrip, peak gain, 8-frame proxies and example with no external runtime",
+    "PASS native filmstrip, peak gain, all-intra quarter and short-GOP half proxies and example with no external runtime",
   );
   const plan = await invoke("template_video", {
     id: a.id,

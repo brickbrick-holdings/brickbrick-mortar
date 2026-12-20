@@ -355,7 +355,7 @@ impl Scene {
                     let proxy = if self.preview {
                         match p.proxy_mode.as_deref() {
                             Some(mode @ ("half" | "quarter")) => {
-                                Some(st.dir(id)?.join(format!("scrub-{mode}-{}.mp4", p.fps)))
+                                Some(st.dir(id)?.join(format!("scrub-v2-{mode}-{}.mp4", p.fps)))
                                     .filter(|v| v.is_file())
                             }
                             _ => None,

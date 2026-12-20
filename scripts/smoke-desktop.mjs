@@ -113,7 +113,11 @@ try {
   });
   await page.locator(".bar3").waitFor({ timeout: 600000 });
   console.log("Ready (ms)", Date.now() - start);
-  if (native && process.argv.includes("--creative")) {
+  if (native && process.argv.includes("--waveform")) {
+    await import("../tests/waveform-native.mjs").then((m) =>
+      m.check({ root, invoke, page }),
+    );
+  } else if (native && process.argv.includes("--creative")) {
     await import("../tests/creative-native.mjs").then((m) =>
       m.check({ root, invoke, page }),
     );

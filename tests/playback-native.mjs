@@ -215,14 +215,13 @@ export async function playback({ page, root, invoke }) {
   for (const report of all) {
     if (!cold) {
       assert.equal(report.commits, 0);
-      assert.ok(
-        report.fps >= (report.width === 1920 ? 29.5 : 30),
-        "Playback gate failed at " + report.width,
-      );
+      assert.ok(report.fps >= 30, "Playback gate failed at " + report.width);
     }
     if (report.width < 1920)
       assert.ok(
-        report.seeks.every((s) => s.ms <= 15),
+        report.seeks.every((s) =>
+          cold ? s.ms <= 15 : s.cache === "hit" && s.ms <= 1,
+        ),
         "Seek gate failed at " + report.width,
       );
   }

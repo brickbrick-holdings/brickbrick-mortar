@@ -168,7 +168,13 @@ impl Writer {
         Self::with_gop(path, w, h, fps, (fps * 2.).round() as i32, false)
     }
     pub fn proxy(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
-        Self::with_gop(path, w, h, fps, 8, false)
+        Self::scrub(path, w, h, fps, 3)
+    }
+    pub fn scrub(path: &Path, w: u32, h: u32, fps: f64, interval: u32) -> Result<Self> {
+        if !(1..=4).contains(&interval) {
+            return Err("Invalid scrub interval".into());
+        }
+        Self::with_gop(path, w, h, fps, interval as i32, false)
     }
     pub fn main10(path: &Path, w: u32, h: u32, fps: f64) -> Result<Self> {
         Self::with_gop(path, w, h, fps, (fps * 2.).round() as i32, true)
