@@ -61,8 +61,8 @@ def compare(label, source, height, count, reference, encoders, sound=None):
         data = dest.read_bytes()
         require(data.index(b"moov") < data.index(b"mdat"), dest.name + " fast start")
         if label == "camera":
-            require(size <= min(15000000, 1.5 * baseline), "camera size")
-            require(ssim >= .95, "camera structural similarity")
+            require(size <= min(15000000, 1.15 * baseline), "camera size")
+            require(ssim >= .965, "camera structural similarity")
         elif dest.name.startswith("portable"):
             bound, ratio = (250000, 3) if height == 1080 else (350000, 3.5)
             require(size <= min(bound, ratio * baseline), dest.name + " size")
@@ -76,7 +76,7 @@ if not args.existing:
     out.mkdir(parents=True, exist_ok=False)
     run = sp.run([exe, out], check=True, capture_output=True, text=True)
     print(run.stdout)
-    for h, target in [(1080, 35), (2160, 12)]:
+    for h, target in [(1080, 35), (2160, 14)]:
         fps = float(re.search(rf"portable {h}p \d+ frames ([\d.]+) fps", run.stdout)[1])
         require(fps >= target, f"{h}p speed")
 for h, count in [(1080, 45), (2160, 12)]:
@@ -91,7 +91,9 @@ if args.camera or args.camera_rgb:
             sp.run([ff, "-v", "error", "-n", "-i", args.camera, "-vf", "fps=30,scale=1920:1080",
                     "-frames:v", "300", "-pix_fmt", "rgb24", "-f", "rawvideo", rgb], check=True)
         with rgb.open("rb") as fd:
-            sp.run([exe, out, "--real"], stdin=fd, check=True)
+            cam = sp.run([exe, out, "--real"], stdin=fd, check=True, capture_output=True, text=True)
+            print(cam.stdout)
+            require(float(re.search(r"camera ([\d.]+) fps", cam.stdout)[1]) >= 18, "camera speed")
     compare("camera", rgb, 1080, 300, out / "reference-camera.mp4", [out / "camera.mp4"])
 else:
     print("Camera gate not evaluated")

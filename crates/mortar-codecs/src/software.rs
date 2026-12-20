@@ -1,6 +1,7 @@
 //! Portable AVC and AAC-LC writer. No platform APIs or codec dependencies.
 pub use avc::Quality;
 mod aac;
+pub mod stems;
 mod avc;
 mod mp4;
 use std::{

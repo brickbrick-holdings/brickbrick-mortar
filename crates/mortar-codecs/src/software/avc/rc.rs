@@ -6,6 +6,10 @@ pub enum Quality {
     Balanced,
     High,
     Archival,
+    Custom {
+        crf: u8,
+        kbps: u32,
+    },
 }
 impl Quality {
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -19,6 +23,7 @@ impl Quality {
     }
     pub fn crf(self) -> usize {
         match self {
+            Self::Custom { crf, .. } => crf.clamp(14, 36) as usize,
             Self::Draft => 30,
             Self::Balanced => 22,
             Self::High => 19,

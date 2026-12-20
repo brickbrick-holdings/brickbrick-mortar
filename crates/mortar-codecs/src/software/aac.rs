@@ -33,6 +33,8 @@ pub struct Stream {
     prev: [[f32; 1024]; 2],
     pub kbps: usize,
     reservoir: i32,
+    sequence: usize,
+    energy: f32,
     input: Vec<Complex>,
     out: Vec<Complex>,
     twiddle: Vec<Complex>,
@@ -44,6 +46,8 @@ impl Stream {
             prev: [[0.; 1024]; 2],
             kbps: 160,
             reservoir: 0,
+            sequence: 0,
+            energy: 0.,
             input: (0..2048)
                 .map(|n| {
                     let t = n as f32 * unit * 0.5;
@@ -58,78 +62,150 @@ impl Stream {
             twiddle: (0..1024).map(|k| phase(k as f32 * unit)).collect(),
         }
     }
-    fn spectrum(&mut self, pcm: &[f32], ch: usize) -> [f32; 864] {
-        let mut v = [(0., 0.); 2048];
-        for (i, &(a, b)) in self.input.iter().enumerate() {
-            let x = if i < 1024 {
-                self.prev[ch][i]
-            } else {
-                let x = pcm[(i - 1024) * 2 + ch].clamp(-1., 1.);
-                self.prev[ch][i - 1024] = x;
-                x
-            };
-            v[i.reverse_bits() >> (usize::BITS - 11)] = (a * x, b * x);
+    fn spectrum(&mut self, pcm: &[f32], ch: usize) -> [f32; 1024] {
+        let mut buf = [0.; 2048];
+        buf[..1024].copy_from_slice(&self.prev[ch]);
+        for i in 0..1024 {
+            buf[i + 1024] = pcm[2 * i + ch].clamp(-1., 1.)
         }
-        for stage in 0..11 {
-            let n = 1 << stage;
-            for block in v.chunks_exact_mut(2 * n) {
-                for i in 0..n {
-                    let (a, b) = block[i];
-                    let (c, d) = mul(block[n + i], self.twiddle[i * (1024 / n)]);
-                    block[i] = (a + c, b + d);
-                    block[n + i] = (a - c, b - d);
+        self.prev[ch].copy_from_slice(&buf[1024..]);
+        let short = self.sequence == 2;
+        let size = if short { 128 } else { 1024 };
+        let mut spec = [0.; 1024];
+        for (j, band) in spec.chunks_exact_mut(size).enumerate() {
+            let mut scratch = [(0., 0.); 2048];
+            let stride = 1024 / size;
+            let input = if short {
+                &buf[448 + 128 * j..]
+            } else {
+                &buf[..]
+            };
+            let bits = (size * 2).ilog2();
+            for i in 0..size * 2 {
+                let mut x = input[i];
+                let (a, b) = if short {
+                    let t = i as f32 * PI / 256.;
+                    let scale = 65536. * (t + PI / 512.).sin();
+                    let (a, b) = phase(t);
+                    (a * scale, b * scale)
+                } else {
+                    self.input[i]
+                };
+                // The long transition windows meet a bank of eight 128-bin
+                // sine windows at the centre of the following overlap.
+                if self.sequence == 1 && i >= 1024 || self.sequence == 3 && i < 1024 {
+                    let k = if self.sequence == 1 { 2047 - i } else { i };
+                    let desired = if k < 448 {
+                        0.
+                    } else if k < 576 {
+                        ((k as f32 - 447.5) * PI / 256.).sin()
+                    } else {
+                        1.
+                    };
+                    x *= desired / ((k as f32 + 0.5) * PI / 2048.).sin();
+                }
+                scratch[i.reverse_bits() >> (usize::BITS - bits)] = (a * x, b * x);
+            }
+            for stage in 0..bits {
+                let n = 1 << stage;
+                for block in scratch[..2 * size].chunks_exact_mut(2 * n) {
+                    for i in 0..n {
+                        let (a, b) = block[i];
+                        let (c, d) = mul(block[n + i], self.twiddle[i * (1024 / n)]);
+                        block[i] = (a + c, b + d);
+                        block[n + i] = (a - c, b - d);
+                    }
                 }
             }
+            for (k, v) in band.iter_mut().enumerate() {
+                let rot = if short {
+                    phase(64.5 * (k as f32 + 0.5) * PI / 128.)
+                } else {
+                    self.out[k]
+                };
+                *v = mul(scratch[k], rot).0;
+            }
+            band[if stride == 1 { 864 } else { 112 }..].fill(0.);
         }
-        std::array::from_fn(|k| {
-            let x = mul(v[k], self.out[k]).0;
-            x.signum() * x.abs().powf(0.75)
-        })
+        spec
     }
     pub fn packet(&mut self, pcm: &[f32]) -> Vec<u8> {
         let mut bits = Bits::default();
         bits.push(1, 3);
-        let l = self.spectrum(pcm, 0);
-        let r = self.spectrum(pcm, 1);
-        let ms = l == r;
-        let active = |v: &[f32]| {
-            v.iter()
-                .rposition(|x| x.abs() > 0.01)
-                .map_or(0, |j| SFB.partition_point(|&k| k <= j))
+        let mut attack = false;
+        for chunk in pcm.chunks_exact(256) {
+            let e = chunk.iter().map(|x| x * x).sum::<f32>() / 256.;
+            attack |= e > 0.00015 && e > self.energy * 12.;
+            self.energy = (self.energy * 0.52).max(e);
+        }
+        self.sequence = match (self.sequence, attack) {
+            (1, _) | (2, true) => 2,
+            (2, false) => 3,
+            (_, true) => 1,
+            _ => 0,
+        };
+        let mut l = self.spectrum(pcm, 0);
+        let mut r = self.spectrum(pcm, 1);
+        let short = self.sequence == 2;
+        let windows = if short { 8 } else { 1 };
+        let edges: &[usize] = if short { &SHORT } else { &SFB };
+        let energy = |x: &[f32]| x.iter().map(|v| v * v).sum::<f32>();
+        let side = l.iter().zip(&r).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
+        let ms = side < 0.55 * (energy(&l) + energy(&r));
+        for (a, b) in l.iter_mut().zip(&mut r) {
+            if ms {
+                (*a, *b) = ((*a + *b) * 0.5, (*a - *b) * 0.5);
+            }
+            *a = a.signum() * a.abs().powf(0.75);
+            *b = b.signum() * b.abs().powf(0.75);
+        }
+        let active = |x: &[f32]| {
+            x.chunks_exact(1024 / windows)
+                .map(|v| {
+                    v.iter()
+                        .rposition(|x| x.abs() > 0.01)
+                        .map_or(0, |j| edges.partition_point(|&k| k <= j))
+                })
+                .max()
+                .unwrap_or(0)
         };
         let n = active(&l).max(active(&r));
         let target = (self.kbps * 1024 / 48) as i32;
-        let budget = (target + self.reservoir.min(target / 8)).clamp(128, 6100) as usize;
-        bits.push(1, 5); // channel pair element 0, common long window
-        bits.push(0, 4);
-        bits.push(n, 6);
-        bits.push(0, 1);
+        let budget = (target
+            + self
+                .reservoir
+                .min(if short { target / 3 } else { target / 8 }))
+        .clamp(128, 6100) as usize;
+        bits.push(1, 5); // channel pair, common window
+        bits.push(self.sequence << 1, 4);
+        bits.push(n, if short { 4 } else { 6 });
+        bits.push(0, if short { 7 } else { 1 }); // independent groups on short blocks
         bits.push(if ms && n > 0 { 2 } else { 0 }, 2);
         let mut left = budget;
+        let ratio = if ms {
+            let a = energy(&l).sqrt();
+            (a / (a + energy(&r).sqrt()).max(1.)).clamp(0.25, 0.94)
+        } else {
+            0.5
+        };
         for (ch, x) in [l, r].iter().enumerate() {
-            let share = if ms {
-                if ch == 0 {
-                    budget.saturating_sub(32)
-                } else {
-                    32
-                }
-            } else if ch == 0 {
-                budget / 2
+            let share = if ch == 0 {
+                (budget as f32 * ratio) as usize
             } else {
                 left
             };
-            let v = if ch == 1 && ms { &[0.; 864] } else { x };
+            let plan = masking(x, n, edges, windows);
             let mut lo = 95;
             let mut hi = 235;
             while lo < hi {
                 let gain = (lo + hi) / 2;
-                if channel(v, gain, n, None) > share {
+                if channel(x, gain, &plan, n, None) > share {
                     lo = gain + 1
                 } else {
                     hi = gain
                 }
             }
-            left = left.saturating_sub(channel(v, lo, n, Some(&mut bits)));
+            left = left.saturating_sub(channel(x, lo, &plan, n, Some(&mut bits)));
         }
         self.reservoir = (self.reservoir + target - bits.len as i32 - 3).clamp(0, 6144);
         bits.push(7, 3);
@@ -141,7 +217,52 @@ const SFB: [usize; 47] = [
     176, 196, 216, 240, 264, 292, 320, 352, 384, 416, 448, 480, 512, 544, 576, 608, 640, 672, 704,
     736, 768, 800, 832, 864,
 ];
-fn channel(x: &[f32], gain: usize, n: usize, mut dst: Option<&mut Bits>) -> usize {
+const SHORT: [usize; 14] = [0, 4, 8, 12, 16, 20, 28, 36, 44, 56, 68, 80, 96, 112];
+struct Band {
+    lo: usize,
+    hi: usize,
+    delta: i32,
+    short: bool,
+}
+// Compare each band against nearby energy in Bark space. Limit scale-factor
+// steps so the DPCM stream only needs the centre three Huffman entries.
+fn masking(x: &[f32], n: usize, edges: &[usize], windows: usize) -> Vec<Band> {
+    let mut plan = vec![];
+    let size = 1024 / windows;
+    for base in (0..1024).step_by(size) {
+        let mut stats = vec![];
+        for j in 0..n {
+            let freq = (edges[j] + edges[j + 1]) as f32 * 12000. / size as f32;
+            let bark = 13. * (freq * 0.00076).atan() + 3.5 * (freq / 7500.).powi(2).atan();
+            let s = &x[base + edges[j]..base + edges[j + 1]];
+            let energy = s.iter().map(|v| v.abs().powf(8. / 3.)).sum::<f32>() / s.len() as f32;
+            stats.push((bark, energy));
+        }
+        for (j, &(z, e)) in stats.iter().enumerate() {
+            let spread = stats
+                .iter()
+                .map(|(b, p)| p * 2f32.powf(-4. * (z - b).abs()))
+                .sum::<f32>();
+            let delta = if e < spread * 0.01 {
+                2
+            } else if e < spread * 0.25 {
+                1
+            } else if (4.0..=17.).contains(&z) {
+                -1
+            } else {
+                0
+            };
+            plan.push(Band {
+                lo: base + edges[j],
+                hi: base + edges[j + 1],
+                delta,
+                short: windows == 8,
+            });
+        }
+    }
+    plan
+}
+fn channel(x: &[f32], gain: usize, plan: &[Band], n: usize, mut dst: Option<&mut Bits>) -> usize {
     let mut size = 0;
     let mut write = |v: usize, n: usize| {
         size += n;
@@ -150,37 +271,57 @@ fn channel(x: &[f32], gain: usize, n: usize, mut dst: Option<&mut Bits>) -> usiz
         }
     };
     write(gain, 8);
-    let mul = (2f32).powf((100. - gain as f32) * 0.1875);
-    if x.iter().any(|v| v.abs() * mul > 8191.) {
-        return usize::MAX;
-    }
-    let quant = |v: f32| ((v.abs() * mul + 0.4054) as usize).min(8191);
-    let mut coded = [false; 46];
-    for j in 0..n {
-        coded[j] = x[SFB[j]..SFB[j + 1]].iter().any(|&v| quant(v) > 0)
-    }
-    let mut i = 0;
-    while i < n {
-        let mut j = i + 1;
-        while j < n && coded[j] == coded[i] {
-            j += 1
+    let mut prev = 0;
+    let mut coded = vec![None; plan.len()];
+    for (j, band) in plan.iter().enumerate() {
+        let diff = (band.delta - prev).clamp(-1, 1);
+        let mul = 2f32.powf((100. - (gain as i32 + prev + diff) as f32) * 0.1875);
+        let peak = x[band.lo..band.hi]
+            .iter()
+            .map(|v| v.abs())
+            .fold(0., f32::max)
+            * mul;
+        if peak > 8191. {
+            return usize::MAX;
         }
-        write(if coded[i] { 11 } else { 0 }, 4);
-        let mut run = j - i;
-        while run >= 31 {
-            write(31, 5);
-            run -= 31
+        if peak + 0.4054 >= 1. {
+            coded[j] = Some((mul, diff));
+            prev += diff
         }
-        write(run, 5);
-        i = j;
     }
-    write(0, coded.iter().filter(|x| **x).count());
+    if n > 0 {
+        let width = if plan[0].short { 3 } else { 5 };
+        let escape = (1 << width) - 1;
+        for window in coded.chunks_exact(n) {
+            let mut i = 0;
+            while i < n {
+                let mut j = i + 1;
+                while j < n && window[j].is_some() == window[i].is_some() {
+                    j += 1
+                }
+                write(if window[i].is_some() { 11 } else { 0 }, 4);
+                let mut run = j - i;
+                while run >= escape {
+                    write(escape, width);
+                    run -= escape;
+                }
+                write(run, width);
+                i = j;
+            }
+        }
+    }
+    for (_, diff) in coded.iter().flatten() {
+        match *diff {
+            -1 => write(4, 3),
+            1 => write(10, 4),
+            _ => write(0, 1),
+        }
+    }
     write(0, 3);
-    for j in 0..n {
-        if !coded[j] {
-            continue;
-        }
-        for p in x[SFB[j]..SFB[j + 1]].chunks_exact(2) {
+    for (band, flag) in plan.iter().zip(&coded) {
+        let Some((mul, _)) = flag else { continue };
+        let quant = |v: f32| ((v.abs() * mul + 0.4054) as usize).min(8191);
+        for p in x[band.lo..band.hi].chunks_exact(2) {
             let a = quant(p[0]);
             let b = quant(p[1]);
             let code = ESC[a.min(16) * 17 + b.min(16)] as usize;
@@ -226,4 +367,21 @@ fn silence_and_stereo_rates() {
     println!("AAC stereo silence {quiet:.3} kbps, broadband noise {full:.3} kbps");
     assert!(quiet <= 12.);
     assert!((140.0..=175.).contains(&full))
+}
+
+#[test]
+fn attacks_switch_and_release() {
+    let mut enc = Stream::new();
+    let mut attack = [0.; 2048];
+    attack[1500] = 1.;
+    attack[1501] = 1.;
+    for (signal, sequence) in [
+        (&attack, 1),
+        (&[0.; 2048], 2),
+        (&[0.; 2048], 3),
+        (&[0.; 2048], 0),
+    ] {
+        assert!(!enc.packet(signal).is_empty());
+        assert_eq!(enc.sequence, sequence);
+    }
 }

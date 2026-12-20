@@ -100,18 +100,38 @@ fn sample(p: &Plane, k: usize, dx: bool, dy: bool) -> u8 {
         }
     }
 }
+// H.264 8.4.2.2.1. Diagonal odd phases average the two orthogonal
+// half samples rather than bilinearly blending four integer pixels.
+#[inline(always)]
+fn quarter(p: &Plane, k: usize, x: i32, y: i32) -> u8 {
+    let half = |a: i32, b: i32| {
+        sample(
+            p,
+            k + (a >> 2) as usize + (b >> 2) as usize * p.stride,
+            a & 2 != 0,
+            b & 2 != 0,
+        )
+    };
+    let (a, b) = match (x & 1, y & 1) {
+        (0, 0) => return half(x, y),
+        (1, 0) => (half(x - 1, y), half(x + 1, y)),
+        (0, 1) => (half(x, y - 1), half(x, y + 1)),
+        _ => (half(2, (y + 1) & 4), half((x + 1) & 4, 2)),
+    };
+    ((a as u16 + b as u16 + 1) >> 1) as u8
+}
 fn offset(p: &Plane, base: usize, [x, y]: Vector, bits: u32) -> usize {
     (base as isize + (x >> bits) as isize + (y >> bits) as isize * p.stride as isize) as usize
 }
 #[inline]
 fn luma(src: &Mb, p: &Plane, base: usize, mv: Vector, bound: i32) -> i32 {
     let start = offset(p, base, mv, 2);
-    let (dx, dy) = (mv[0] & 2 != 0, mv[1] & 2 != 0);
+    let (dx, dy) = (mv[0] & 3, mv[1] & 3);
     let mut score = 0;
     for j in [0, 8, 4, 12, 2, 6, 10, 14] {
         let k = start + j * p.stride;
         let row = &src[j * 16..j * 16 + 16];
-        score += if !dx && !dy {
+        score += if dx | dy == 0 {
             p.data[k..k + 16]
                 .iter()
                 .zip(row)
@@ -119,7 +139,7 @@ fn luma(src: &Mb, p: &Plane, base: usize, mv: Vector, bound: i32) -> i32 {
                 .sum::<i32>()
         } else {
             (0..16)
-                .map(|r| row[r].abs_diff(sample(p, k + r, dx, dy)) as i32)
+                .map(|r| row[r].abs_diff(quarter(p, k + r, dx, dy)) as i32)
                 .sum()
         };
         if score >= bound {
@@ -132,15 +152,15 @@ pub fn copy(planes: &[Plane; 3], x: usize, y: usize, v: Vector) -> Mb {
     let mut dst = [0; 384];
     let p = &planes[0];
     let start = offset(p, p.index(x, y), v, 2);
-    let (dx, dy) = (v[0] & 2 != 0, v[1] & 2 != 0);
+    let (dx, dy) = (v[0] & 3, v[1] & 3);
     for j in 0..16 {
         let k = start + j * p.stride;
         let row = &mut dst[j * 16..j * 16 + 16];
-        if !dx && !dy {
+        if dx | dy == 0 {
             row.copy_from_slice(&p.data[k..k + 16])
         } else {
             for i in 0..16 {
-                row[i] = sample(p, k + i, dx, dy)
+                row[i] = quarter(p, k + i, dx, dy)
             }
         }
     }
@@ -174,7 +194,7 @@ pub fn search(
     let (x, y) = (i % w * 16, i / w * 16);
     let p = &planes[0];
     let base = p.index(x, y);
-    let penalty = (1 << ((q.saturating_sub(12)) / 6)).max(1);
+    let penalty = ((1 << (q.saturating_sub(12) / 6)) * 2).max(1);
     let mut best = [0; 2];
     let mut score = i32::MAX;
     let test = |v: Vector, best: &mut Vector, score: &mut i32| {
@@ -223,5 +243,38 @@ pub fn search(
             }
         }
     }
+    if score >= 100 {
+        if pmv != INTRA {
+            test(pmv, &mut best, &mut score);
+        }
+        let [a, b] = best;
+        for [dx, dy] in [
+            [0, 1],
+            [0, -1],
+            [1, 0],
+            [-1, 0],
+            [1, 1],
+            [-1, -1],
+            [1, -1],
+            [-1, 1],
+        ] {
+            test([a + dx, b + dy], &mut best, &mut score)
+        }
+    }
     (best, copy(planes, x, y, best))
+}
+
+#[test]
+fn subpixel_linear_ramp_and_negative_offsets() {
+    let mut plane = Plane::default();
+    plane.stride = 16;
+    plane.data = (0..256)
+        .map(|i| ((i % 16) * 4 + (i / 16) * 8) as u8)
+        .collect();
+    for y in -5..=5 {
+        for x in -5..=5 {
+            let k = offset(&plane, 8 * 16 + 8, [x, y], 2);
+            assert_eq!(quarter(&plane, k, x & 3, y & 3) as i32, 96 + x + 2 * y);
+        }
+    }
 }

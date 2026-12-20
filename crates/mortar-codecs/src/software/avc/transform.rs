@@ -98,7 +98,14 @@ pub fn residual(src: &Mb, pred: &mut Mb, q: usize, intra: bool) -> Coeff {
     {
         let qp = if ch == 0 { q } else { chroma(q) };
         let shift = 15 + qp / 6;
-        let bias = (1 << shift) / if intra { 3 } else { 7 };
+        let bias = (1 << shift)
+            / if intra {
+                3
+            } else if ch == 0 {
+                5
+            } else {
+                4
+            };
         let quant = |v: i32, k: usize, dc: bool| {
             v.signum()
                 * ((v.abs() * MF[qp % 6][k] + (bias << dc as usize)) >> (shift + dc as usize))

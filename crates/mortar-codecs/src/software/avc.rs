@@ -191,7 +191,7 @@ impl Stream {
             } else {
                 (pmv, sk) = me::predict(&vectors[..i], w);
                 let same = self.previous_input[k] == *m;
-                let limit = 384 * ((q as i32 - 12) / 6).max(1);
+                let limit = 240 * ((q as i32 - 12) / 6).max(1);
                 let still = me::copy(&self.planes, k % w * 16, k / w * 16, [0; 2]);
                 if sk == [0; 2] && (same || me::sad(m, &still) < limit) {
                     dst[i] = still;
@@ -288,7 +288,7 @@ impl Stream {
                 >= if self.keyint > 0 {
                     self.keyint
                 } else {
-                    (self.fps * 2.).round() as usize
+                    (self.fps * 4.).round().min(250.) as usize
                 }
         {
             self.age = 0;
@@ -339,8 +339,10 @@ impl Stream {
         });
         if !idr {
             let bpp = match self.quality {
-                Quality::Draft => 0.07,
-                Quality::Balanced => 0.097,
+                Quality::Custom { kbps: 0, .. } => f64::INFINITY,
+                Quality::Custom { kbps, .. } => kbps as f64 * 1000. / (self.fps * (w * h) as f64),
+                Quality::Draft => 0.045,
+                Quality::Balanced => 0.074,
                 Quality::High => 0.34,
                 Quality::Archival => 0.75,
             };
