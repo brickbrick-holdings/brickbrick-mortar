@@ -17,7 +17,8 @@ dpkg-deb -f "$stem.deb" Maintainer | grep -Fx 'BrickBrick LLC'
 # The Linux RPM bundler has no vendor option. Preserve its payload and requirements.
 if [[ $(rpm -qp --queryformat '%{VENDOR}' "$stem.rpm") != "BrickBrick LLC" ]]; then
   mkdir -p "$scratch/payload"
-  rpm2cpio "$stem.rpm" | (cd "$scratch/payload" && cpio -idm --quiet)
+  bsdtar -xf "$stem.rpm" -C "$scratch/payload"
+  test -s "$scratch/payload/usr/bin/mortar"
   {
     printf 'Name: mortar\nVersion: %s\nRelease: 1\nSummary: Mortar video editor\nLicense: MIT\nVendor: BrickBrick LLC\nPackager: BrickBrick LLC\nAutoReqProv: no\n' "$version"
     rpm -qp --requires "$stem.rpm" | sed -e '/^rpmlib(/d' -e '/^$/d' -e 's/^/Requires: /'

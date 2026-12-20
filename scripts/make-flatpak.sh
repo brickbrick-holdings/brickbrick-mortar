@@ -41,4 +41,9 @@ org.freedesktop.secrets=talk
 EOF
 flatpak build-export --arch="$arch" "$repo" "$build" stable
 flatpak build-bundle --arch="$arch" --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo "$repo" "$2" "$app" stable
-flatpak build-import-bundle "$repo" "$2"
+test -s "$2"
+verify=$(mktemp -d)
+ostree init --mode=archive-z2 --repo="$verify"
+flatpak build-import-bundle "$verify" "$2"
+ostree --repo="$verify" fsck
+ostree --repo="$verify" cat "app/$app/$arch/stable" "/files/share/metainfo/$app.metainfo.xml" | cmp - "scripts/$app.metainfo.xml"

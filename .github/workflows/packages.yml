@@ -46,7 +46,7 @@ jobs:
       - if: steps.filter.outputs.build && runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y appstream cpio libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libfuse2t64 rpm libssl-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav flatpak ffmpeg
+          sudo apt-get install -y appstream libarchive-tools ostree libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libfuse2t64 rpm libssl-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav flatpak ffmpeg
       - if: steps.filter.outputs.build
         uses: actions/cache@v4
         with:
